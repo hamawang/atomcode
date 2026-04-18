@@ -28,6 +28,10 @@ pub struct LoopCtx {
     pub previous_dir: Option<PathBuf>,
     pub history: History,
     pub input_rx: mpsc::UnboundedReceiver<InputEvent>,
+    /// Sender clone kept around so we can respawn the input reader thread
+    /// after /login or other flows that toggle raw mode (which can kill the
+    /// crossterm event::poll loop in the reader thread).
+    pub input_tx: mpsc::UnboundedSender<InputEvent>,
     pub commands: CommandRegistry,
     pub session_manager: SessionManager,
     /// Shared "new version available" hint. Populated by the detached
@@ -2346,6 +2350,12 @@ fn build_oauth_provider() -> atomcode_core::config::provider::ProviderConfig {
 /// re-enter raw mode and redraw the welcome screen. OAuth uses stdout
 /// prints + opens a browser — mixing that with our footer-managing
 /// raw-mode renderer would collide on stdin/stdout, so we suspend.
+///
+/// The crossterm input-reader thread (reader::spawn) tends to die when
+/// raw mode is toggled externally (disable_raw_mode → enable_raw_mode
+/// leaves the internal termios snapshot in an inconsistent state on
+/// Linux/OhOS). After re-entering raw mode we respawn the reader so
+/// the event loop keeps receiving keystrokes.
 fn run_login_flow(
     renderer: &mut dyn Renderer,
     ctx: &mut LoopCtx,
@@ -2358,12 +2368,24 @@ fn run_login_flow(
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     let _ = crossterm::terminal::disable_raw_mode();
 
-    let result = atomcode_core::auth::login()
-        .and_then(|auth| atomcode_core::auth::save_auth(&auth).map(|()| auth));
+    // Run login() on a bare std thread so reqwest::blocking doesn't
+    // detect the outer tokio runtime and panic ("Cannot drop a runtime
+    // in a context where blocking is not allowed").
+    let result = std::thread::scope(|s| {
+        s.spawn(|| {
+            atomcode_core::auth::login()
+                .and_then(|auth| atomcode_core::auth::save_auth(&auth).map(|()| auth))
+        }).join().unwrap()
+    });
 
     // Re-enter raw mode + bracketed paste regardless of success/failure.
     let _ = crossterm::terminal::enable_raw_mode();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+
+    // The raw-mode toggle above can kill the background crossterm
+    // event::poll reader thread (it sees an error and returns).
+    // Respawn it so the main loop keeps receiving input events.
+    crate::input::reader::spawn(ctx.input_tx.clone());
 
     match result {
         Ok(auth) => {
