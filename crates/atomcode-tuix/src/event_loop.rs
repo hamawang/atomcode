@@ -2073,8 +2073,11 @@ fn execute_slash_command(
 ) -> Result<()> {
     match cmd {
         "quit" | "exit" => {
-            ctx.agent.cmd_tx.send(AgentCommand::Shutdown).ok();
-        }
+                    // Clear the terminal screen before exiting.
+                    let _ = std::io::Write::write_all(&mut std::io::stdout(), b"\x1b[2J\x1b[H");
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                    ctx.agent.cmd_tx.send(AgentCommand::Shutdown).ok();
+                }
         "help" => {
             renderer.render(UiLine::CommandOutput(ctx.commands.help_text()));
             renderer.flush();
