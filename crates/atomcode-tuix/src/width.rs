@@ -105,10 +105,19 @@ pub fn wrap_with_cursor(
         byte += c.len_utf8();
     }
 
-    // Cursor at end-of-buffer falls through.
+    // Cursor at end-of-buffer falls through. If the buffer exactly fills the
+    // final row, keep the cursor on a new empty continuation row rather than
+    // parked on the last visible column; the renderer owns wrapping and
+    // expects the cursor to live inside the box, not on its right border.
     if !cursor_set {
-        cursor_row = lines.len() - 1;
-        cursor_col = col;
+        if col == max_cols && !lines.last().unwrap().is_empty() {
+            lines.push(String::new());
+            cursor_row = lines.len() - 1;
+            cursor_col = 0;
+        } else {
+            cursor_row = lines.len() - 1;
+            cursor_col = col;
+        }
     }
     (lines, cursor_row, cursor_col)
 }
@@ -257,6 +266,20 @@ mod tests {
         let (lines, r, c) = wrap_with_cursor("hello", 10, 5);
         assert_eq!(lines, vec!["hello".to_string()]);
         assert_eq!((r, c), (0, 5));
+    }
+
+    #[test]
+    fn wrap_with_cursor_exact_fit_moves_cursor_to_new_row() {
+        let (lines, r, c) = wrap_with_cursor("abc", 3, 3);
+        assert_eq!(lines, vec!["abc".to_string(), String::new()]);
+        assert_eq!((r, c), (1, 0));
+    }
+
+    #[test]
+    fn wrap_with_cursor_exact_fit_cjk_moves_cursor_to_new_row() {
+        let (lines, r, c) = wrap_with_cursor("你好", 4, "你好".len());
+        assert_eq!(lines, vec!["你好".to_string(), String::new()]);
+        assert_eq!((r, c), (1, 0));
     }
 
     #[test]
