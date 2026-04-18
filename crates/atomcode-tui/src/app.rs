@@ -2174,6 +2174,14 @@ impl App {
                 }
                 return true;
             }
+            cmd if cmd == "/compact" || cmd.starts_with("/compact ") => {
+                let arg = cmd.strip_prefix("/compact").unwrap().trim();
+                let prompt = (!arg.is_empty()).then(|| arg.to_string());
+                let _ = self.agent_handle.cmd_tx.send(AgentCommand::Compact { prompt });
+                self.conversation.push_delta("(compacting conversation…)");
+                self.conversation.finalize_stream();
+                return true;
+            }
             "/undo" => {
                 if let Some(ref checkpoint) = self.last_checkpoint.clone() {
                     let (ok, msg) = atomcode_core::agent::git_checkpoint::restore_checkpoint(

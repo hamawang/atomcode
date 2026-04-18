@@ -60,6 +60,10 @@ pub enum AgentCommand {
     SetMessages(Vec<crate::conversation::message::Message>),
     /// Set plan mode (read-only exploration, no edits).
     SetPlanMode(bool),
+    /// Manually compact conversation history. `prompt` is accepted for
+    /// forward-compat with Phase 2 (LLM-backed summarization with custom
+    /// instruction); currently ignored — Phase 1 is mechanical only.
+    Compact { prompt: Option<String> },
     /// Shutdown the agent.
     Shutdown,
 }
@@ -578,6 +582,9 @@ impl AgentLoop {
                 }
                 AgentCommand::SetPlanMode(enabled) => {
                     self.plan_mode = enabled;
+                }
+                AgentCommand::Compact { prompt } => {
+                    self.run_compact(prompt).await;
                 }
                 AgentCommand::Shutdown => break,
             }
@@ -1480,10 +1487,13 @@ impl AgentLoop {
         }
 
         self.conversation.apply_compression(n_turns, summary);
+        self.inject_post_compress_state();
+    }
 
-        // Post-compression task state restoration:
-        // After compression, the model loses track of what it was doing.
-        // Inject a brief status message so it can resume without re-exploring.
+    /// Post-compression task state restoration. After compression the model
+    /// loses track of what it was doing — inject a short status so it can
+    /// resume without re-exploring. Shared by auto and manual compaction.
+    fn inject_post_compress_state(&mut self) {
         let mut state_parts: Vec<String> = Vec::new();
         if !self.current_task.is_empty() {
             let task_short: String = self.current_task.chars().take(200).collect();
@@ -1503,6 +1513,29 @@ impl AgentLoop {
                 state_parts.join("\n")
             ));
         }
+    }
+
+    /// Manual compaction entry point (triggered by `/compact`).
+    /// Phase 1: mechanical only — uses `build_compression_content`'s one-liner
+    /// summaries, no LLM call. `_prompt` is accepted for forward-compat but
+    /// unused until Phase 2 wires up LLM summarization.
+    async fn run_compact(&mut self, _prompt: Option<String>) {
+        let before_msgs = self.conversation.messages.len();
+        let (content, n_turns) = self.conversation.build_compression_content();
+        if content.is_empty() || n_turns == 0 {
+            let _ = self.event_tx.send(AgentEvent::TextDelta(
+                "(nothing to compact — conversation is short)\n".to_string()
+            ));
+            return;
+        }
+        self.conversation.apply_compression(n_turns, content);
+        self.inject_post_compress_state();
+        let after_msgs = self.conversation.messages.len();
+        let removed = before_msgs.saturating_sub(after_msgs);
+        let _ = self.event_tx.send(AgentEvent::TextDelta(
+            format!("(compacted {} turns, {} messages condensed — mechanical)\n",
+                    n_turns, removed)
+        ));
     }
 
     #[allow(dead_code)]
