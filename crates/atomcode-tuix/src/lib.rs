@@ -100,6 +100,7 @@ pub async fn run(
 
     // Input thread (only spawn when raw-mode/TTY available; pipe mode reads stdin directly)
     let (input_tx, input_rx) = mpsc::unbounded_channel();
+    let input_tx_clone = input_tx.clone();
     let reader_handle = if caps.raw_mode {
         Some(reader::spawn(input_tx.clone()))
     } else {
@@ -162,6 +163,7 @@ pub async fn run(
         previous_dir: None,
         history,
         input_rx,
+        input_tx: input_tx_clone,
         commands: CommandRegistry::builtin(),
         session_manager,
         update_hint,
