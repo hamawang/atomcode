@@ -70,6 +70,7 @@ const BUILTIN_COMMANDS: &[Command] = &[
     Command { name: "cost",    desc: "Show token cost" },
     Command { name: "undo",    desc: "Undo last change (not yet supported)" },
     Command { name: "upgrade", desc: "Upgrade atomcode to latest (subcommand: rollback)" },
+    Command { name: "compact", desc: "Compact conversation history" },
     Command { name: "help",    desc: "Show this help" },
     Command { name: "quit",    desc: "Exit AtomCode" },
 ];
