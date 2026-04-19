@@ -11,9 +11,9 @@
 //! - `restore(path, version)` → copies backup back to original location
 //! - `list_versions(path)` → returns available versions with timestamps
 
-use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 
 /// Per-file version tracker.
 struct FileVersions {
@@ -27,6 +27,8 @@ struct FileVersions {
 pub struct FileHistory {
     /// Base directory: ~/.atomcode/file-history/{session}/
     backup_dir: PathBuf,
+    /// Stable session id for fallback backup roots.
+    session_id: String,
     /// Track versions per file path.
     files: HashMap<String, FileVersions>,
 }
@@ -36,11 +38,61 @@ const MAX_VERSIONS_PER_FILE: usize = 50;
 impl FileHistory {
     pub fn new(session_id: &str) -> Self {
         let config_dir = crate::config::Config::config_dir();
-        let backup_dir = config_dir.join("file-history").join(session_id);
+        Self::with_backup_dir(config_dir.join("file-history").join(session_id), session_id)
+    }
+
+    pub fn with_backup_dir(backup_dir: PathBuf, session_id: &str) -> Self {
         Self {
             backup_dir,
+            session_id: session_id.to_string(),
             files: HashMap::new(),
         }
+    }
+
+    fn fallback_backup_dir(&self) -> PathBuf {
+        std::env::temp_dir()
+            .join("atomcode")
+            .join("file-history")
+            .join(&self.session_id)
+    }
+
+    async fn ensure_backup_dir(&mut self) -> Result<(), std::io::Error> {
+        if tokio::fs::create_dir_all(&self.backup_dir).await.is_ok() {
+            return Ok(());
+        }
+
+        let fallback_dir = self.fallback_backup_dir();
+        if fallback_dir != self.backup_dir {
+            tokio::fs::create_dir_all(&fallback_dir).await?;
+            self.backup_dir = fallback_dir;
+            return Ok(());
+        }
+
+        tokio::fs::create_dir_all(&self.backup_dir).await
+    }
+
+    async fn copy_with_fallback(
+        &mut self,
+        file_path: &str,
+        backup_name: &str,
+    ) -> Result<(), std::io::Error> {
+        let backup_path = self.backup_dir.join(backup_name);
+        if tokio::fs::copy(file_path, &backup_path).await.is_ok() {
+            return Ok(());
+        }
+
+        let fallback_dir = self.fallback_backup_dir();
+        if fallback_dir == self.backup_dir {
+            return tokio::fs::copy(file_path, &backup_path).await.map(|_| ());
+        }
+
+        tokio::fs::create_dir_all(&fallback_dir).await?;
+        let fallback_path = fallback_dir.join(backup_name);
+        tokio::fs::copy(file_path, &fallback_path)
+            .await
+            .map(|_| ())?;
+        self.backup_dir = fallback_dir;
+        Ok(())
     }
 
     /// Backup a file before it gets modified.
@@ -53,29 +105,35 @@ impl FileHistory {
         }
 
         // Ensure backup directory exists
-        if let Err(e) = tokio::fs::create_dir_all(&self.backup_dir).await {
+        if let Err(e) = self.ensure_backup_dir().await {
             eprintln!("[file-history] Failed to create backup dir: {}", e);
             return None;
         }
 
-        let versions = self.files.entry(file_path.to_string()).or_insert_with(|| {
-            FileVersions {
-                next_version: 1,
-                backups: Vec::new(),
-            }
-        });
-
-        let version = versions.next_version;
+        let version = {
+            let versions =
+                self.files
+                    .entry(file_path.to_string())
+                    .or_insert_with(|| FileVersions {
+                        next_version: 1,
+                        backups: Vec::new(),
+                    });
+            versions.next_version
+        };
         let backup_name = backup_filename(file_path, version);
-        let backup_path = self.backup_dir.join(&backup_name);
-
         // Copy file to backup (system-level copy, no memory overhead)
-        if let Err(e) = tokio::fs::copy(file_path, &backup_path).await {
+        if let Err(e) = self.copy_with_fallback(file_path, &backup_name).await {
             eprintln!("[file-history] Failed to backup {}: {}", file_path, e);
             return None;
         }
 
-        versions.backups.push((version, backup_name, std::time::SystemTime::now()));
+        let versions = self
+            .files
+            .get_mut(file_path)
+            .expect("file versions should exist after initialization");
+        versions
+            .backups
+            .push((version, backup_name, std::time::SystemTime::now()));
         versions.next_version += 1;
 
         // Evict old versions if over limit
@@ -93,21 +151,28 @@ impl FileHistory {
     /// Restore a file to a specific version.
     /// Returns Ok(version) on success, Err(message) on failure.
     pub async fn restore(&self, file_path: &str, version: Option<u32>) -> Result<u32, String> {
-        let versions = self.files.get(file_path)
+        let versions = self
+            .files
+            .get(file_path)
             .ok_or_else(|| format!("No history for {}", file_path))?;
 
         let (ver, backup_name, _) = if let Some(v) = version {
-            versions.backups.iter()
+            versions
+                .backups
+                .iter()
                 .find(|(bv, _, _)| *bv == v)
                 .ok_or_else(|| format!("Version {} not found for {}", v, file_path))?
         } else {
             // Latest version before current
-            versions.backups.last()
+            versions
+                .backups
+                .last()
                 .ok_or_else(|| format!("No backups for {}", file_path))?
         };
 
         let backup_path = self.backup_dir.join(backup_name);
-        tokio::fs::copy(&backup_path, file_path).await
+        tokio::fs::copy(&backup_path, file_path)
+            .await
             .map_err(|e| format!("Failed to restore {}: {}", file_path, e))?;
 
         Ok(*ver)
@@ -115,14 +180,16 @@ impl FileHistory {
 
     /// List all backed-up files and their version counts.
     pub fn list_files(&self) -> Vec<(String, usize)> {
-        self.files.iter()
+        self.files
+            .iter()
             .map(|(path, v)| (path.clone(), v.backups.len()))
             .collect()
     }
 
     /// Get the most recently backed-up version number for a file.
     pub fn latest_version(&self, file_path: &str) -> Option<u32> {
-        self.files.get(file_path)
+        self.files
+            .get(file_path)
             .and_then(|v| v.backups.last())
             .map(|(ver, _, _)| *ver)
     }
@@ -151,8 +218,9 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let test_file = dir.join("test.txt");
         std::fs::write(&test_file, "version 1 content").unwrap();
+        let backup_dir = dir.join("backups");
 
-        let mut fh = FileHistory::new("test-session-1");
+        let mut fh = FileHistory::with_backup_dir(backup_dir, "test-session-1");
         let file_str = test_file.to_string_lossy().to_string();
 
         // Backup before first edit
@@ -172,13 +240,19 @@ mod tests {
         // Restore to version 1
         let restored = fh.restore(&file_str, Some(1)).await.unwrap();
         assert_eq!(restored, 1);
-        assert_eq!(std::fs::read_to_string(&test_file).unwrap(), "version 1 content");
+        assert_eq!(
+            std::fs::read_to_string(&test_file).unwrap(),
+            "version 1 content"
+        );
 
         // Restore to latest (version 2)
         std::fs::write(&test_file, "broken again").unwrap();
         let restored = fh.restore(&file_str, None).await.unwrap();
         assert_eq!(restored, 2);
-        assert_eq!(std::fs::read_to_string(&test_file).unwrap(), "version 2 content");
+        assert_eq!(
+            std::fs::read_to_string(&test_file).unwrap(),
+            "version 2 content"
+        );
 
         // Cleanup
         fh.cleanup().await;
@@ -187,10 +261,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_new_file_no_backup() {
-        let mut fh = FileHistory::new("test-session-2");
+        let dir = std::env::temp_dir().join("atomcode_test_fh_new_file");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut fh = FileHistory::with_backup_dir(dir.join("backups"), "test-session-2");
         let v = fh.backup_before_write("/nonexistent/file.txt").await;
         assert_eq!(v, None);
         fh.cleanup().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -199,8 +276,9 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let test_file = dir.join("evict.txt");
         std::fs::write(&test_file, "content").unwrap();
+        let backup_dir = dir.join("backups");
 
-        let mut fh = FileHistory::new("test-session-3");
+        let mut fh = FileHistory::with_backup_dir(backup_dir, "test-session-3");
         let file_str = test_file.to_string_lossy().to_string();
 
         // Create MAX + 5 versions
@@ -210,6 +288,30 @@ mod tests {
 
         let versions = &fh.files[&file_str];
         assert_eq!(versions.backups.len(), MAX_VERSIONS_PER_FILE);
+
+        fh.cleanup().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_falls_back_to_temp_dir_when_primary_backup_root_fails() {
+        let dir = std::env::temp_dir().join("atomcode_test_fh_fallback");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let blocker = dir.join("not-a-directory");
+        std::fs::write(&blocker, "block backup root creation").unwrap();
+
+        let test_file = dir.join("test.txt");
+        std::fs::write(&test_file, "content").unwrap();
+
+        let mut fh = FileHistory::with_backup_dir(blocker.join("backups"), "test-session-4");
+        let file_str = test_file.to_string_lossy().to_string();
+
+        let version = fh.backup_before_write(&file_str).await;
+        assert_eq!(version, Some(1));
+        assert!(fh.backup_dir.starts_with(std::env::temp_dir()));
+        assert!(fh.backup_dir.exists());
 
         fh.cleanup().await;
         let _ = std::fs::remove_dir_all(&dir);
