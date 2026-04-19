@@ -29,7 +29,7 @@
   <img src="https://img.shields.io/badge/version-4.15.0-blue" alt="version">
   <img src="https://img.shields.io/badge/rust-1.75%2B-orange" alt="rust">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license">
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="platform">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows%20%7C%20HarmonyOS%20PC-lightgrey" alt="platform">
 </p>
 
 ---
@@ -127,7 +127,7 @@ cargo build --release
 产物位于 `target/release/atomcode`，将其加入 PATH：
 
 ```bash
-# macOS / Linux
+# macOS / Linux/ HarmonyOS PC
 cp target/release/atomcode ~/.local/bin/
 # 或
 sudo cp target/release/atomcode /usr/local/bin/
