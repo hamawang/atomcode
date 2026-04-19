@@ -126,7 +126,8 @@ cargo install --path crates/atomcode-cli --locked
 
 The binary will be generated at `target/release/atomcode` and installed to
 `~/.cargo/bin/atomcode` for macOS / Linux and `$env:USERPROFILE/.cargo/bin/atomcode.exe`
-for Windows.
+for Windows. Make sure that `~/.cargo/bin` (or `%USERPROFILE%\.cargo\bin` on Windows) is
+in your `PATH`.
 
 ### Requirements
 

@@ -125,7 +125,8 @@ cargo install --path crates/atomcode-cli --locked
 ```
 
 编译产物位于 `target/release/atomcode`。在 macOS / Linux 其被安装到 `~/.cargo/bin/atomcode`，
-在 Windows 系统上其被安装到 `$env:USERPROFILE/.cargo/bin/atomcode.exe`。
+在 Windows 系统上其被安装到 `$env:USERPROFILE/.cargo/bin/atomcode.exe`。请确保 `~/.cargo/bin`
+（或 `%USERPROFILE%\.cargo\bin`）已经被添加到 `PATH` 环境变量中。
 
 ### 依赖
 
