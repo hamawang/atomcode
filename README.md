@@ -129,6 +129,14 @@ The binary will be generated at `target/release/atomcode` and installed to
 for Windows. Make sure that `~/.cargo/bin` (or `%USERPROFILE%\.cargo\bin` on Windows) is
 in your `PATH`.
 
+To compile without installing, run:
+
+```bash
+cargo build --release
+```
+
+and the binary will be generated at `target/release/atomcode`.
+
 ### Requirements
 
 - Rust 1.75+ (for building)

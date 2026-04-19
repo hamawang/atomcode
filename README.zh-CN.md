@@ -128,6 +128,14 @@ cargo install --path crates/atomcode-cli --locked
 在 Windows 系统上其被安装到 `$env:USERPROFILE/.cargo/bin/atomcode.exe`。请确保 `~/.cargo/bin`
 （或 `%USERPROFILE%\.cargo\bin`）已经被添加到 `PATH` 环境变量中。
 
+如果只想要编译，不要安装，运行：
+
+```bash
+cargo build --release
+```
+
+编译产物会在 `target/release/atomcode` 生成。
+
 ### 依赖
 
 - Rust 1.75+（用于构建）
