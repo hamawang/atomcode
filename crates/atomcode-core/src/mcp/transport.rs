@@ -7,6 +7,9 @@ use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
+/// Maximum stderr lines to forward from an MCP server to prevent flooding.
+const MAX_STDERR_LINES: usize = 200;
+
 pub struct StdioTransport {
     child: Child,
     writer: BufWriter<ChildStdin>,
@@ -15,17 +18,18 @@ pub struct StdioTransport {
 
 impl StdioTransport {
     /// Spawn a subprocess and capture its stdin/stdout for JSON-RPC.
-    /// stderr is inherited so MCP server diagnostics appear in atomcode's stderr.
+    /// stderr is piped and forwarded with prefix to prevent uncontrolled output.
     pub fn spawn(
         command: &str,
         args: &[String],
         env: &HashMap<String, String>,
     ) -> Result<Self> {
+        let server_label = command.rsplit('/').next().unwrap_or(command).to_string();
         let mut cmd = tokio::process::Command::new(command);
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(Stdio::piped());
 
         for (k, v) in env {
             cmd.env(k, v);
@@ -37,6 +41,30 @@ impl StdioTransport {
 
         let stdin = child.stdin.take().context("Failed to capture stdin")?;
         let stdout = child.stdout.take().context("Failed to capture stdout")?;
+
+        // Forward stderr with prefix and line limit in background
+        if let Some(stderr) = child.stderr.take() {
+            let label = server_label.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr);
+                let mut line = String::new();
+                let mut count = 0usize;
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            count += 1;
+                            if count <= MAX_STDERR_LINES {
+                                eprint!("[mcp:{}] {}", label, line);
+                            } else if count == MAX_STDERR_LINES + 1 {
+                                eprintln!("[mcp:{}] (stderr output truncated after {} lines)", label, MAX_STDERR_LINES);
+                            }
+                        }
+                    }
+                }
+            });
+        }
 
         Ok(Self {
             child,

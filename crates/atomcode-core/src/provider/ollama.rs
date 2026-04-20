@@ -223,7 +223,13 @@ impl LlmProvider for OllamaProvider {
                             }
                         }
 
+                        // Flush any remaining text from the final chunk before Done
                         if chunk.done {
+                            if let Some(ref msg) = chunk.message {
+                                if !msg.content.is_empty() {
+                                    let _ = tx.send(Ok(StreamEvent::Delta(msg.content.clone())));
+                                }
+                            }
                             if chunk.eval_count > 0 || chunk.prompt_eval_count > 0 {
                                 let _ = tx.send(Ok(StreamEvent::Usage(
                                     crate::stream::TokenUsage {

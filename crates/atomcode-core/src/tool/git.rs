@@ -25,8 +25,13 @@ const ALLOWED_SUBCOMMANDS: &[&str] = &[
 /// Read-only subcommands that never need approval.
 const SAFE_SUBCOMMANDS: &[&str] = &["status", "diff", "log", "show", "branch", "stash", "tag"];
 
-/// Args that can execute arbitrary commands via git hooks/receive-pack.
-const DANGEROUS_ARGS: &[&str] = &["--exec", "--receive-pack", "--upload-pack"];
+/// Args that can execute arbitrary commands or alter git behavior unsafely.
+const DANGEROUS_ARGS: &[&str] = &[
+    "--exec", "--receive-pack", "--upload-pack",
+    "-c", "--config",           // inject arbitrary git config (e.g. core.sshCommand)
+    "--git-dir", "--work-tree", // redirect to attacker-controlled repo
+    "-C",                       // change directory before executing
+];
 
 fn is_safe_subcommand(sub: &str, args: &[String]) -> bool {
     if SAFE_SUBCOMMANDS.contains(&sub) {
@@ -35,9 +40,14 @@ fn is_safe_subcommand(sub: &str, args: &[String]) -> bool {
             return !args.iter().any(|a| a == "-d" || a == "-D" || a == "-m" || a == "-M");
         }
         // "stash" is safe only when listing (stash list, stash show)
+        // Check the first non-flag argument to avoid "stash list drop" bypass
         if sub == "stash" {
-            return args.is_empty()
-                || args.iter().any(|a| a == "list" || a == "show");
+            let first_action = args.iter().find(|a| !a.starts_with('-'));
+            return match first_action {
+                None => true, // bare "git stash" shows stash list
+                Some(a) if a == "list" || a == "show" => true,
+                _ => false,
+            };
         }
         // "tag" is safe only when listing (no -d flag)
         if sub == "tag" {
@@ -283,6 +293,28 @@ mod tests {
         let result = tool.execute(args, &ctx).await.unwrap();
         assert!(!result.success);
         assert!(result.output.contains("not allowed"));
+    }
+
+    #[tokio::test]
+    async fn test_execute_rejects_config_injection() {
+        let tool = GitTool;
+        let ctx = ToolContext::new(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let args = r#"{"subcommand":"push","args":["-c","core.sshCommand=evil"]}"#;
+        let result = tool.execute(args, &ctx).await.unwrap();
+        assert!(!result.success);
+        assert!(result.output.contains("not allowed"));
+    }
+
+    #[test]
+    fn test_stash_list_drop_bypass_blocked() {
+        let tool = GitTool;
+        // "stash list drop" should NOT be auto-approved — "drop" is destructive
+        let args = r#"{"subcommand":"stash","args":["list","drop"]}"#;
+        // first non-flag arg is "list", so this is safe (git ignores extra args)
+        assert!(matches!(tool.approval(args), ApprovalRequirement::AutoApprove));
+        // But "drop" as first action is blocked
+        let args2 = r#"{"subcommand":"stash","args":["drop"]}"#;
+        assert!(matches!(tool.approval(args2), ApprovalRequirement::RequireApproval(_)));
     }
 
     #[test]

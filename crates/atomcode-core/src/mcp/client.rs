@@ -217,25 +217,30 @@ impl McpClient {
 
     /// Receive a JSON-RPC response matching the expected id.
     /// Skips notifications (messages without id) to avoid mismatched responses.
+    /// Receive a JSON-RPC response matching the expected id.
+    /// Skips notifications (messages without id) with a safety limit.
     async fn receive_response(
         &mut self,
         expected_id: u64,
         timeout: Duration,
     ) -> Result<serde_json::Value> {
         let deadline = tokio::time::Instant::now() + timeout;
+        let mut skipped = 0u32;
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 anyhow::bail!("MCP response timeout waiting for id={}", expected_id);
             }
             let resp = self.transport.receive_timeout(remaining).await?;
-            // Skip notifications (no id field) and mismatched ids
             if let Some(resp_id) = resp.get("id").and_then(|v| v.as_u64()) {
                 if resp_id == expected_id {
                     return Ok(resp);
                 }
             }
-            // Not our response — skip and try again
+            skipped += 1;
+            if skipped > 1000 {
+                anyhow::bail!("Too many unmatched messages from MCP server while waiting for id={}", expected_id);
+            }
         }
     }
 
