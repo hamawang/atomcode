@@ -33,6 +33,8 @@ use atomcode_core::tool::search_replace::SearchReplaceTool;
 
 use atomcode_core::auth;
 
+mod acp;
+
 /// Set to `true` at the start of `run_headless` so the panic hook and the
 /// top-level error handler can skip TUI cleanup. In headless mode we never
 /// entered the alternate screen, so calling `LeaveAlternateScreen` would
@@ -158,6 +160,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Agent Client Protocol (ACP) — JSON-RPC over stdio for ACP-compatible editors/IDEs
+    Acp,
     /// Login to AtomCode using AtomGit OAuth
     Login,
     /// Logout from AtomCode
@@ -206,6 +210,12 @@ async fn run() -> Result<i32> {
     // Handle subcommands
     if let Some(cmd) = cli.command {
         match &cmd {
+            Commands::Acp => {
+                return acp::run_acp_stdio()
+                    .await
+                    .map(|_| 0)
+                    .map_err(|e| anyhow::anyhow!("{e}"));
+            }
             Commands::Login => {
                 // Login, then fall through to start TUI
                 HEADLESS_MODE.store(true, Ordering::Relaxed);
@@ -529,6 +539,10 @@ async fn handle_command(cmd: Commands) -> Result<()> {
     HEADLESS_MODE.store(true, Ordering::Relaxed);
 
     match cmd {
+        Commands::Acp => {
+            acp::run_acp_stdio().await?;
+            Ok(())
+        }
         Commands::Login => {
             let auth = auth::login()?;
             auth::save_auth(&auth)?;

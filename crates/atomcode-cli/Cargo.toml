@@ -12,13 +12,17 @@ path = "src/main.rs"
 atomcode-core = { path = "../atomcode-core" }
 atomcode-tui = { path = "../atomcode-tui" }
 atomcode-tuix = { path = "../atomcode-tuix" }
+agent-client-protocol = "0.10.4"
+async-trait = "0.1"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 serde = { version = "1", features = ["derive"] }
+uuid = { version = "1", features = ["v4"] }
 toml = "0.8"
 dirs = "6"
 

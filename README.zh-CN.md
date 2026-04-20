@@ -94,6 +94,7 @@ AtomCode 是一款住在你终端里的 AI 编码助手。用自然语言给它�
 - **SSO 登录** —— `/login-with-sso`，GitCode 内部用户使用
 - **Headless 模式** —— `atomcode -p "..."` 非交互式跑一条 prompt，结果直接输出到 stdout（类似 Claude Code 的 `-p`）；需要确认的 `bash` 会自动批准，其他需要确认的工具会被拒绝
 - **Daemon 模式** —— `atomcode-daemon` 提供 HTTP API，用于查询会话历史和 SSE 流式对话
+- **ACP（Agent Client Protocol）** —— `atomcode acp` 在标准输入输出上使用 JSON-RPC，供实现 [ACP](https://agentclientprotocol.com/overview/introduction) 的编辑器/IDE 嵌入 AtomCode。在客户端中将启动命令配置为 `atomcode`、参数为 `acp` 即可
 
 ### 终端 UI
 
@@ -202,6 +203,9 @@ atomcode -p "简要说明这个仓库的 agent loop"
 
 # 从文件读取 prompt
 atomcode --prompt-file task.md
+
+# ACP — 标准输入输出上的 JSON-RPC（供支持 Agent Client Protocol 的编辑器使用）
+atomcode acp
 ```
 
 在 headless 模式下，需要确认的 `bash` 会自动批准并写到 stderr；其他需要确认的工具会被拒绝。
@@ -286,8 +290,9 @@ atomcode/
       app.rs           # App 状态机
       ui/              # 渲染：聊天、输入、状态栏、Markdown
 
-    atomcode-cli/      # 可执行入口（TUI + headless -p 模式）
+    atomcode-cli/      # 可执行入口（TUI、headless -p、ACP acp）
       main.rs          # CLI 参数、首次运行向导、启动
+      acp.rs           # Agent Client Protocol（标准输入输出上的 JSON-RPC）
       auth/            # AtomGit OAuth 客户端
 
     atomcode-daemon/   # 基于 atomcode-core 的 HTTP/SSE API 服务
@@ -355,6 +360,9 @@ cargo run -p atomcode-cli -- -p "总结一下这个仓库"
 
 # Daemon（HTTP API）
 cargo run -p atomcode-daemon
+
+# ACP（标准输入输出上的 JSON-RPC，供支持 ACP 的编辑器使用）
+cargo run -p atomcode-cli -- acp
 ```
 
 ### 测试

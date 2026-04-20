@@ -94,6 +94,7 @@ Connect to any LLM that supports OpenAI's function-calling API:
 - **SSO login** — `/login-with-sso` for GitCode internal users
 - **Headless mode** — `atomcode -p "..."` runs a single prompt non-interactively and streams the reply on stdout (Claude Code `-p` style); approval-required `bash` calls are auto-approved, while other approval-required tools are denied
 - **Daemon mode** — `atomcode-daemon` exposes an HTTP API for session history and SSE streaming chat
+- **ACP (Agent Client Protocol)** — `atomcode acp` runs JSON-RPC over stdio so any ACP-compatible editor can embed AtomCode. ACP is an [open protocol](https://agentclientprotocol.com/overview/introduction) (not tied to a single vendor); configure your client to launch `atomcode` with the `acp` subcommand
 
 ### Terminal UI
 
@@ -206,6 +207,9 @@ atomcode -p "Explain the agent loop in this repo"
 
 # Read prompt from file
 atomcode --prompt-file task.md
+
+# ACP — JSON-RPC on stdio for editors that support the Agent Client Protocol
+atomcode acp
 ```
 
 In headless mode, approval-required `bash` calls are auto-approved and logged to stderr; other approval-required tools are denied.
@@ -290,8 +294,9 @@ atomcode/
       app.rs           # App state machine
       ui/              # Render: chat, input, status bar, markdown
 
-    atomcode-cli/      # Binary entry point (TUI + headless -p mode)
+    atomcode-cli/      # Binary entry point (TUI, headless -p, ACP acp)
       main.rs          # CLI args, first-run wizard, launch
+      acp.rs           # Agent Client Protocol (JSON-RPC over stdio)
       auth/            # AtomGit OAuth client
 
     atomcode-daemon/   # HTTP/SSE API server over atomcode-core
@@ -359,6 +364,9 @@ cargo run -p atomcode-cli -- -p "summarize this repo"
 
 # Daemon (HTTP API)
 cargo run -p atomcode-daemon
+
+# ACP (JSON-RPC on stdio — for ACP-compatible editors)
+cargo run -p atomcode-cli -- acp
 ```
 
 ### Testing
