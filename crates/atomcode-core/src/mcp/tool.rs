@@ -12,8 +12,9 @@ use super::client::McpClient;
 
 /// A tool backed by a remote MCP server.
 pub struct McpTool {
-    /// Registered name: mcp__<server>__<tool>
-    registered_name: String,
+    /// Leaked static name for ToolDef compatibility. Created once in new(),
+    /// lives for the process lifetime (MCP tools are never unregistered).
+    static_name: &'static str,
     /// Original tool name on the MCP server
     remote_name: String,
     /// Server name for display
@@ -34,8 +35,11 @@ impl McpTool {
         input_schema: serde_json::Value,
         client: Arc<Mutex<McpClient>>,
     ) -> Self {
+        // Leak the name once at construction time, not on every definition() call.
+        let name_string = format!("mcp__{}__{}", server_name, remote_name);
+        let static_name: &'static str = Box::leak(name_string.into_boxed_str());
         Self {
-            registered_name: format!("mcp__{}__{}", server_name, remote_name),
+            static_name,
             remote_name: remote_name.to_string(),
             server_name: server_name.to_string(),
             description: description.to_string(),
@@ -49,7 +53,7 @@ impl McpTool {
 impl Tool for McpTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
-            name: Box::leak(self.registered_name.clone().into_boxed_str()),
+            name: self.static_name,
             description: self.description.clone(),
             parameters: self.input_schema.clone(),
         }
