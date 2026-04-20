@@ -29,7 +29,7 @@
   <img src="https://img.shields.io/badge/version-4.18.1-blue" alt="version">
   <img src="https://img.shields.io/badge/rust-1.75%2B-orange" alt="rust">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license">
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="platform">
+<img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows%20%7C%20HarmonyOS%20PC-lightgrey" alt="platform">
 </p>
 
 ---
@@ -125,8 +125,11 @@ cargo install --path crates/atomcode-cli --locked
 ```
 
 编译产物位于 `target/release/atomcode`。在 macOS / Linux 其被安装到 `~/.cargo/bin/atomcode`，
-在 Windows 系统上其被安装到 `$env:USERPROFILE/.cargo/bin/atomcode.exe`。请确保 `~/.cargo/bin`
-（或 `%USERPROFILE%\.cargo\bin`）已经被添加到 `PATH` 环境变量中。
+在 Windows 系统上其被安装到 `$env:USERPROFILE/.cargo/bin/atomcode.exe`。在 HarmonyOS PC 上请先安装 Rust：
+```bash
+/bin/sh -c "$(curl -fsSL https://gitcode.com/OpenHarmonyPCDeveloper/rust/releases/download/v1.89.0/install.sh)"
+```
+请确保 `~/.cargo/bin`（或 `%USERPROFILE%\.cargo\bin`）已经被添加到 `PATH` 环境变量中。
 
 如果只想要编译，不要安装，运行：
 

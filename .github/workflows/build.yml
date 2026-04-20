@@ -47,8 +47,8 @@ jobs:
 
           mkdir -p dist
 
-          cp target/aarch64-apple-darwin/release/atomcode dist/${TAG_NAME}-macos-arm64
-          cp target/x86_64-apple-darwin/release/atomcode dist/${TAG_NAME}-macos-x86_64
+          cp target/aarch64-apple-darwin/release/atomcode dist/atomcode--darwin-arm64
+          cp target/x86_64-apple-darwin/release/atomcode dist/atomcode--darwin-x64
 
           chmod +x dist/*
 
@@ -75,20 +75,20 @@ jobs:
 
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-macos-arm64 \
-            --file-path=dist/${TAG_NAME}-macos-arm64 \
+            --file-name=atomcode--darwin-arm64 \
+            --file-path=dist/atomcode--darwin-arm64 \
             --access-token=${{ secrets.ACCESS_TOKEN }}
 
-      # 1️⃣1️⃣ 上传 x86_64
-      - name: Upload x86_64
+      # 1️⃣1️⃣ 上传 darwin-x64
+      - name: Upload darwin-x64
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
 
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-macos-x86_64 \
-            --file-path=dist/${TAG_NAME}-macos-x86_64 \
+            --file-name=atomcode--darwin-x64 \
+            --file-path=dist/atomcode--darwin-x64 \
             --access-token=${{ secrets.ACCESS_TOKEN }}
 
   build-linux:
@@ -133,15 +133,15 @@ jobs:
           CC_aarch64-unknown-linux-gnu: aarch64-linux-gnu-gcc
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
 
-      # 7️⃣ 生成带版本号的二进制
+      # 7️⃣ 生成带版本号的二进制（ohos = HarmonyOS Desktop on ARM64）
       - name: Prepare binaries
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
 
           mkdir -p dist
 
-          cp target/x86_64-unknown-linux-gnu/release/atomcode dist/${TAG_NAME}-linux-x86_64
-          cp target/aarch64-unknown-linux-gnu/release/atomcode dist/${TAG_NAME}-linux-arm64
+          cp target/x86_64-unknown-linux-gnu/release/atomcode dist/atomcode--linux-x64
+          cp target/aarch64-unknown-linux-gnu/release/atomcode dist/atomcode--ohos-arm64
 
           chmod +x dist/*
 
@@ -149,8 +149,8 @@ jobs:
       - name: Strip binaries
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
-          strip dist/${TAG_NAME}-linux-x86_64 || true
-          aarch64-linux-gnu-strip dist/${TAG_NAME}-linux-arm64 || true
+          strip dist/atomcode--linux-x64 || true
+          aarch64-linux-gnu-strip dist/atomcode--ohos-arm64 || true
 
       # 9️⃣ 安装 Python
       - name: Setup Python
@@ -158,28 +158,28 @@ jobs:
         with:
           python-version: "3.x"
 
-      # 🔟 上传 x86_64
-      - name: Upload x86_64
+      # 🔟 上传 x64
+      - name: Upload x64
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
 
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-linux-x86_64 \
-            --file-path=dist/${TAG_NAME}-linux-x86_64 \
+            --file-name=atomcode--linux-x64 \
+            --file-path=dist/atomcode--linux-x64 \
             --access-token=${{ secrets.ACCESS_TOKEN }}
 
-      # 1️⃣1️⃣ 上传 ARM64
-      - name: Upload ARM64
+      # 1️⃣1️⃣ 上传 ohos-arm64
+      - name: Upload ohos-arm64
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
 
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-linux-arm64 \
-            --file-path=dist/${TAG_NAME}-linux-arm64 \
+            --file-name=atomcode--ohos-arm64 \
+            --file-path=dist/atomcode--ohos-arm64 \
             --access-token=${{ secrets.ACCESS_TOKEN }}
 
   build-windows:
@@ -225,8 +225,8 @@ jobs:
 
           mkdir -p dist
 
-          cp target/aarch64-pc-windows-msvc/release/atomcode.exe dist/${TAG_NAME}-windows-arm64.exe
-          cp target/x86_64-pc-windows-msvc/release/atomcode.exe dist/${TAG_NAME}-windows-x86_64.exe
+          cp target/aarch64-pc-windows-msvc/release/atomcode.exe dist/atomcode--windows-arm64.exe
+          cp target/x86_64-pc-windows-msvc/release/atomcode.exe dist/atomcode--windows-x86_64.exe
 
       # 7️⃣ 安装 Python
       - name: Setup Python
@@ -243,8 +243,8 @@ jobs:
 
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-windows-arm64.exe \
-            --file-path=dist/${TAG_NAME}-windows-arm64.exe \
+            --file-name=atomcode--windows-arm64.exe \
+            --file-path=dist/atomcode--windows-arm64.exe \
             --access-token=${{ secrets.ACCESS_TOKEN }}
 
       # 9️⃣ 上传 x86_64
@@ -256,6 +256,6 @@ jobs:
 
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-windows-x86_64.exe \
-            --file-path=dist/${TAG_NAME}-windows-x86_64.exe \
+            --file-name=atomcode--windows-x86_64.exe \
+            --file-path=dist/atomcode--windows-x86_64.exe \
             --access-token=${{ secrets.ACCESS_TOKEN }}

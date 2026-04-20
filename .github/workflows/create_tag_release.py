@@ -6,29 +6,26 @@ import ssl
 import sys
 from urllib import error, parse, request
 
-REPO_OWNER = "bangxu"
-REPO_NAME = "atomcode"
+REPO_OWNER = "atomgit_atomcode"
+REPO_NAME = "atomcode-release"
 ACCESS_TOKEN = ""
-API_HOST = "https://api.gitcode.com"
+API_HOST = "https://api.atomgit.com"
 BODY_TEMPLATE = """
 Release  Note
 
-使用于mac和linux的当前最新版本，安装命令如下
+一键安装命令：
 
 ```bash
-# 进入 ~/.local/bin 目录
-cd ~/.local/bin
-
-# 通过 Finder 打开目录
-open .
-
-# 将下载后的 atomcode-xxx 文件放入到目录，重命名为 atomcode
-
-# 设置 atomcode 的运行权限
-chmod +x atomcode
+curl -fsSL https://atomgit.com/atomgit_atomcode/atomcode-release/raw/main/install.sh | sh
 ```
 
-最后，在终端中输入 atomcode 并运行即可
+支持平台：macOS (arm64/x64)、Linux (x64)、HarmonyOS Desktop (arm64)
+
+手动下载：
+- macOS ARM64: atomcode-{version}-darwin-arm64
+- macOS x64:   atomcode-{version}-darwin-x64
+- Linux x64:   atomcode-{version}-linux-x64
+- HarmonyOS:   atomcode-{version}-ohos-arm64
 """
 
 
