@@ -44,6 +44,44 @@ pub fn should_skip_dir(name: &str) -> bool {
     SKIP_DIRS.contains(&name)
         || SKIP_DIR_PREFIXES.iter().any(|p| name.starts_with(p))
 }
+
+/// Check if a file path points at a sensitive user or system location.
+/// Write-capable tools should require confirmation before touching these paths.
+pub(crate) fn is_sensitive_path(path: &str) -> bool {
+    let expanded = if path.starts_with("~/") {
+        if let Some(home) = dirs::home_dir() {
+            home.join(&path[2..]).to_string_lossy().to_string()
+        } else {
+            path.to_string()
+        }
+    } else {
+        path.to_string()
+    };
+
+    let sensitive_prefixes = ["/etc/", "/usr/", "/var/", "/System/"];
+    for prefix in &sensitive_prefixes {
+        if expanded.starts_with(prefix) {
+            return true;
+        }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        let ssh_dir = home.join(".ssh");
+        let bashrc = home.join(".bashrc");
+        let bash_profile = home.join(".bash_profile");
+        let zshrc = home.join(".zshrc");
+        let p = std::path::Path::new(&expanded);
+        if p.starts_with(&ssh_dir)
+            || p == bashrc
+            || p == bash_profile
+            || p == zshrc
+        {
+            return true;
+        }
+    }
+
+    false
+}
 use std::path::PathBuf;
 use std::sync::Arc;
 
