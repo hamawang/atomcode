@@ -538,6 +538,17 @@ fn format_tool_args(tool_name: &str, args_json: &str) -> String {
             let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
             url.to_string()
         }
+        "git" => {
+            let sub = args.get("subcommand").and_then(|v| v.as_str()).unwrap_or("");
+            let extra = args.get("args").and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            if extra.is_empty() {
+                format!("git {}", sub)
+            } else {
+                format!("git {} {}", sub, extra)
+            }
+        }
         _ => {
             if let Some(obj) = args.as_object() {
                 obj.iter()
