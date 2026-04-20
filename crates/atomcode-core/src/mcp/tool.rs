@@ -87,8 +87,6 @@ impl Tool for McpTool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn test_tool_naming() {
         let name = format!("mcp__{}__{}", "github", "create_issue");

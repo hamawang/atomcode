@@ -44,7 +44,6 @@ pub fn platform_rules() -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
 /// Configuration for an MCP (Model Context Protocol) server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerConfig {
@@ -58,6 +57,7 @@ pub struct McpServerConfig {
     pub env: HashMap<String, String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub default_provider: String,
     /// Default working directory. Saved on /cd, restored on startup.
@@ -304,6 +304,7 @@ mod tests {
             default_provider: "p".to_string(),
             default_workdir: None,
             providers: HashMap::new(),
+            mcp_servers: HashMap::new(),
             datalog: DatalogConfig { enabled: false, dir: Some("/var/log/ac".to_string()) },
         };
         cfg.providers.insert("p".to_string(), ProviderConfig {
