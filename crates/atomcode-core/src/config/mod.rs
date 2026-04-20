@@ -64,7 +64,7 @@ pub struct Config {
     pub default_workdir: Option<String>,
     pub providers: HashMap<String, ProviderConfig>,
     /// MCP server configurations. Each key is a server name.
-    #[serde(default, skip_serializing)]
+    #[serde(default)]
     pub mcp_servers: HashMap<String, McpServerConfig>,
     /// Per-turn datalog settings. Missing from older configs → defaults to
     /// enabled=true, dir=None (writes to `<cwd>/datalog/`).

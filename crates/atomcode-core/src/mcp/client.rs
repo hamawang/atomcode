@@ -107,8 +107,8 @@ impl McpClient {
         });
         self.transport.send(&req).await?;
 
-        // Wait for response
-        let resp = self.transport.receive_timeout(INIT_TIMEOUT).await
+        // Wait for response matching our request id
+        let resp = self.receive_response(id, INIT_TIMEOUT).await
             .context("MCP initialize handshake failed")?;
 
         // Check for error
@@ -137,7 +137,7 @@ impl McpClient {
         });
         self.transport.send(&req).await?;
 
-        let resp = self.transport.receive_timeout(LIST_TIMEOUT).await
+        let resp = self.receive_response(id, LIST_TIMEOUT).await
             .context("MCP tools/list failed")?;
 
         if let Some(error) = resp.get("error") {
@@ -178,7 +178,7 @@ impl McpClient {
         });
         self.transport.send(&req).await?;
 
-        let resp = self.transport.receive_timeout(CALL_TIMEOUT).await
+        let resp = self.receive_response(id, CALL_TIMEOUT).await
             .context("MCP tools/call timeout")?;
 
         if let Some(error) = resp.get("error") {
@@ -213,6 +213,30 @@ impl McpClient {
     /// Shutdown the server process.
     pub async fn shutdown(&mut self) {
         self.transport.shutdown().await;
+    }
+
+    /// Receive a JSON-RPC response matching the expected id.
+    /// Skips notifications (messages without id) to avoid mismatched responses.
+    async fn receive_response(
+        &mut self,
+        expected_id: u64,
+        timeout: Duration,
+    ) -> Result<serde_json::Value> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                anyhow::bail!("MCP response timeout waiting for id={}", expected_id);
+            }
+            let resp = self.transport.receive_timeout(remaining).await?;
+            // Skip notifications (no id field) and mismatched ids
+            if let Some(resp_id) = resp.get("id").and_then(|v| v.as_u64()) {
+                if resp_id == expected_id {
+                    return Ok(resp);
+                }
+            }
+            // Not our response — skip and try again
+        }
     }
 
     fn next_id(&self) -> u64 {

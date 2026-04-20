@@ -1543,7 +1543,7 @@ async fn process_chat_request(
 ) -> anyhow::Result<()> {
     use atomcode_core::tool::{
         bash::BashTool, read::ReadFileTool, write::WriteFileTool, edit::EditFileTool,
-        grep::GrepTool, glob::GlobTool, list_dir::ListDirTool,
+        grep::GrepTool, git::GitTool, glob::GlobTool, list_dir::ListDirTool,
         web_search::WebSearchTool, web_fetch::WebFetchTool, search_replace::SearchReplaceTool,
     };
     // Load config
@@ -1597,6 +1597,7 @@ let session_manager = SessionManager::new(&working_dir);
     tool_registry.register(Box::new(BashTool));
     tool_registry.register(Box::new(GrepTool));
     tool_registry.register(Box::new(GlobTool));
+    tool_registry.register(Box::new(GitTool));
     tool_registry.register(Box::new(ListDirTool));
     tool_registry.register(Box::new(WebSearchTool));
     tool_registry.register(Box::new(WebFetchTool));

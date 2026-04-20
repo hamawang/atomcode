@@ -15,6 +15,7 @@ pub struct StdioTransport {
 
 impl StdioTransport {
     /// Spawn a subprocess and capture its stdin/stdout for JSON-RPC.
+    /// stderr is inherited so MCP server diagnostics appear in atomcode's stderr.
     pub fn spawn(
         command: &str,
         args: &[String],
@@ -24,7 +25,7 @@ impl StdioTransport {
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::inherit());
 
         for (k, v) in env {
             cmd.env(k, v);
@@ -55,7 +56,9 @@ impl StdioTransport {
 
     /// Receive a JSON-RPC message (read one line from stdout, parse as JSON).
     /// Skips empty lines and non-JSON lines (some servers emit log messages).
+    /// Gives up after 1000 skipped lines to prevent infinite loops.
     pub async fn receive(&mut self) -> Result<serde_json::Value> {
+        let mut skip_count = 0u32;
         loop {
             let mut line = String::new();
             let bytes_read = self.reader.read_line(&mut line).await?;
@@ -64,6 +67,10 @@ impl StdioTransport {
             }
             let trimmed = line.trim();
             if trimmed.is_empty() || !trimmed.starts_with('{') {
+                skip_count += 1;
+                if skip_count > 1000 {
+                    anyhow::bail!("Too many non-JSON lines from MCP server");
+                }
                 continue;
             }
             return serde_json::from_str(trimmed)
@@ -87,6 +94,13 @@ impl StdioTransport {
     }
 }
 
+/// Best-effort cleanup: kill the child process when transport is dropped.
+impl Drop for StdioTransport {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,7 +117,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_spawn_echo_and_read() {
-        // Use a simple echo command as a mock server
         let mut transport = StdioTransport::spawn(
             "echo",
             &[r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_string()],

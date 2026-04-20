@@ -82,6 +82,7 @@ impl McpManager {
     pub async fn shutdown(&self) {
         for client_arc in &self.clients {
             let mut client = client_arc.lock().await;
+            eprintln!("[mcp] shutting down server: {}", client.server_name);
             client.shutdown().await;
         }
     }

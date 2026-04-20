@@ -39,9 +39,6 @@ impl OllamaProvider {
             .filter_map(|m| {
                 match &m.content {
                     MessageContent::Text(s) => {
-                        if matches!(m.role, Role::Tool) {
-                            return None;
-                        }
                         let role = match m.role {
                             Role::System => "system",
                             Role::User => "user",
@@ -180,7 +177,7 @@ impl LlmProvider for OllamaProvider {
 
             let mut buffer = String::new();
             let mut byte_stream = response.bytes_stream();
-            let mut tool_call_counter = 0u32;
+            let mut tool_call_counter = 0usize;
 
             while let Some(chunk) = byte_stream.next().await {
                 let text = match chunk {
