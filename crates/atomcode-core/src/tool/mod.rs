@@ -23,6 +23,9 @@ pub mod web_search;
 pub mod write;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 /// Directories to skip when scanning file trees (build artifacts, caches, VCS).
 /// Used by glob, list_dir, project_context, and collect_project_files.
@@ -48,33 +51,55 @@ pub fn should_skip_dir(name: &str) -> bool {
 /// Check if a file path points at a sensitive user or system location.
 /// Write-capable tools should require confirmation before touching these paths.
 pub(crate) fn is_sensitive_path(path: &str) -> bool {
-    let expanded = if path.starts_with("~/") {
-        if let Some(home) = dirs::home_dir() {
-            home.join(&path[2..]).to_string_lossy().to_string()
-        } else {
-            path.to_string()
-        }
-    } else {
-        path.to_string()
-    };
+    let base_dir = std::env::current_dir().ok();
+    let home_dir = dirs::home_dir();
+    is_sensitive_path_with_context(path, base_dir.as_deref(), home_dir.as_deref())
+}
 
-    let sensitive_prefixes = ["/etc/", "/usr/", "/var/", "/System/"];
-    for prefix in &sensitive_prefixes {
-        if expanded.starts_with(prefix) {
-            return true;
+fn is_sensitive_path_with_context(
+    path: &str,
+    base_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> bool {
+    if is_windows_sensitive_path(path) {
+        return true;
+    }
+
+    let mut expanded = expand_home_path(path, home_dir);
+    if !expanded.is_absolute() {
+        if let Some(base_dir) = base_dir {
+            expanded = base_dir.join(expanded);
         }
     }
 
-    if let Some(home) = dirs::home_dir() {
+    let normalized = lexical_normalize(&expanded);
+    if is_windows_sensitive_path(&normalized.to_string_lossy()) {
+        return true;
+    }
+
+    let sensitive_roots = [
+        Path::new("/etc"),
+        Path::new("/usr"),
+        Path::new("/var"),
+        Path::new("/System"),
+    ];
+    if sensitive_roots
+        .iter()
+        .any(|root| normalized == *root || normalized.starts_with(root))
+    {
+        return true;
+    }
+
+    if let Some(home) = home_dir {
+        let home = lexical_normalize(home);
         let ssh_dir = home.join(".ssh");
         let bashrc = home.join(".bashrc");
         let bash_profile = home.join(".bash_profile");
         let zshrc = home.join(".zshrc");
-        let p = std::path::Path::new(&expanded);
-        if p.starts_with(&ssh_dir)
-            || p == bashrc
-            || p == bash_profile
-            || p == zshrc
+        if normalized.starts_with(&ssh_dir)
+            || normalized == bashrc
+            || normalized == bash_profile
+            || normalized == zshrc
         {
             return true;
         }
@@ -82,8 +107,85 @@ pub(crate) fn is_sensitive_path(path: &str) -> bool {
 
     false
 }
-use std::path::PathBuf;
-use std::sync::Arc;
+
+fn expand_home_path(path: &str, home_dir: Option<&Path>) -> PathBuf {
+    if let Some(stripped) = path.strip_prefix("~/") {
+        if let Some(home_dir) = home_dir {
+            return home_dir.join(stripped);
+        }
+    }
+
+    if path == "~" {
+        if let Some(home_dir) = home_dir {
+            return home_dir.to_path_buf();
+        }
+    }
+
+    PathBuf::from(path)
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut prefix: Option<OsString> = None;
+    let mut has_root = false;
+    let mut parts: Vec<OsString> = Vec::new();
+
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix_component) => {
+                prefix = Some(prefix_component.as_os_str().to_os_string());
+                parts.clear();
+            }
+            Component::RootDir => {
+                has_root = true;
+                parts.clear();
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if parts.last().is_some_and(|part| part != OsStr::new("..")) {
+                    parts.pop();
+                } else if !has_root {
+                    parts.push(OsString::from(".."));
+                }
+            }
+            Component::Normal(part) => parts.push(part.to_os_string()),
+        }
+    }
+
+    let mut normalized = PathBuf::new();
+    if let Some(prefix) = prefix {
+        normalized.push(prefix);
+    }
+    if has_root {
+        normalized.push(std::path::MAIN_SEPARATOR.to_string());
+    }
+    for part in parts {
+        normalized.push(part);
+    }
+    normalized
+}
+
+fn is_windows_sensitive_path(path: &str) -> bool {
+    let normalized = path.replace('/', "\\");
+    let normalized = normalized.strip_prefix(r"\\?\").unwrap_or(&normalized);
+    let lowercase = normalized.to_ascii_lowercase();
+    let sensitive_roots = [
+        r"c:\windows",
+        r"c:\program files",
+        r"c:\program files (x86)",
+        r"c:\programdata",
+    ];
+
+    sensitive_roots
+        .iter()
+        .any(|root| windows_path_starts_with(&lowercase, root))
+}
+
+fn windows_path_starts_with(path: &str, root: &str) -> bool {
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -357,6 +459,48 @@ mod tests {
         let defs = reg.get_definitions();
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].name, "dummy");
+    }
+
+    #[test]
+    fn sensitive_path_detects_relative_traversal_to_unix_root() {
+        assert!(is_sensitive_path_with_context(
+            "../../../etc/passwd",
+            Some(Path::new("/home/alice/project")),
+            Some(Path::new("/home/alice")),
+        ));
+    }
+
+    #[test]
+    fn sensitive_path_detects_windows_system_roots() {
+        assert!(is_sensitive_path_with_context(
+            r"C:\Windows\System32\drivers\etc\hosts",
+            None,
+            None,
+        ));
+        assert!(is_sensitive_path_with_context(
+            r"C:\Program Files\AtomCode\config.toml",
+            None,
+            None,
+        ));
+        assert!(is_sensitive_path_with_context(
+            r"C:\ProgramData\AtomCode\config.toml",
+            None,
+            None,
+        ));
+    }
+
+    #[test]
+    fn sensitive_path_uses_path_boundaries() {
+        assert!(!is_sensitive_path_with_context(
+            "/etc-old/passwd",
+            None,
+            None,
+        ));
+        assert!(!is_sensitive_path_with_context(
+            r"C:\Windows.old\system.ini",
+            None,
+            None,
+        ));
     }
 
     #[tokio::test]
