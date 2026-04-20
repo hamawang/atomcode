@@ -417,6 +417,7 @@ impl AgentLoop {
             config: config.clone(),
             permission: interactive_permission,
             recently_edited_files: Vec::new(),
+            settings: None, // Injected by CLI after construction
         };
 
         let agent = Self {

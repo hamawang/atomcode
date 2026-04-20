@@ -155,6 +155,10 @@ struct Cli {
     /// retry against a permanently-blocked tool.
     #[arg(long, value_delimiter = ',', value_name = "NAMES")]
     disable_tools: Vec<String>,
+
+    /// Disable all hooks for this session.
+    #[arg(long)]
+    no_hooks: bool,
 }
 
 #[derive(Subcommand)]
@@ -356,6 +360,12 @@ async fn run() -> Result<i32> {
         conversation,
     );
     agent_loop.set_max_turns(cli.max_turns);
+
+    // Load settings (hooks + persistent permissions)
+    if !cli.no_hooks {
+        let settings = atomcode_core::settings::Settings::load_merged(&working_dir);
+        agent_loop.turn_runner.settings = Some(std::sync::Arc::new(settings));
+    }
 
     // Resolve effective prompt: --prompt-file reads from disk; -p is inline.
     // clap's conflicts_with ensures only one can be given at a time.

@@ -88,6 +88,7 @@ impl SubAgentTask {
             config: config.clone(),
             permission,
             recently_edited_files: Vec::new(),
+            settings: None,
         };
 
         // 4. Event channel (we drain but don't forward — sub-agent is silent)

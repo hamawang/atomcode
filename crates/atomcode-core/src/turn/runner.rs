@@ -33,6 +33,8 @@ pub struct TurnRunner {
     pub permission: Box<dyn PermissionDecider>,
     /// Files edited during the current session (tracked for context awareness).
     pub recently_edited_files: Vec<String>,
+    /// Settings for hooks and persistent permissions. None = disabled.
+    pub settings: Option<std::sync::Arc<crate::settings::Settings>>,
 }
 
 impl TurnRunner {
@@ -641,26 +643,86 @@ _ = cancel.cancelled() => {
             call
         };
 
-        // Check permission via the injected PermissionDecider.
-        // AutoApprove tools execute immediately; RequireApproval tools go through
-        // the decider which handles interactive prompts or automatic policy.
-        let approval = tool.approval(&call.arguments);
-        if let crate::tool::ApprovalRequirement::RequireApproval(ref reason) = approval {
-            let decision = self.permission.decide(call, reason).await;
-            if !matches!(decision, PermissionDecision::Allow) {
-                let output = format!("Tool '{}' was denied by the user.", call.name);
+        // Check settings-based permissions first (deny > allow).
+        if let Some(ref settings) = self.settings {
+            use crate::settings::permissions::{check_settings_permission, SettingsPermission};
+            match check_settings_permission(
+                &settings.permissions.allow,
+                &settings.permissions.deny,
+                call,
+            ) {
+                SettingsPermission::Deny => {
+                    let output = format!("Tool '{}' denied by settings.", call.name);
+                    let _ = event_tx.send(TurnEvent::ToolCallResult {
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        output: output.clone(),
+                        success: false,
+                        duration: std::time::Duration::ZERO,
+                    });
+                    return ToolResult { call_id: call.id.clone(), output, success: false };
+                }
+                SettingsPermission::Allow => {
+                    // Skip interactive permission check
+                }
+                SettingsPermission::NoMatch => {
+                    // Fall through to normal permission check
+                    let approval = tool.approval(&call.arguments);
+                    if let crate::tool::ApprovalRequirement::RequireApproval(ref reason) = approval {
+                        let decision = self.permission.decide(call, reason).await;
+                        if !matches!(decision, PermissionDecision::Allow) {
+                            let output = format!("Tool '{}' was denied by the user.", call.name);
+                            let _ = event_tx.send(TurnEvent::ToolCallResult {
+                                call_id: call.id.clone(),
+                                name: call.name.clone(),
+                                output: output.clone(),
+                                success: false,
+                                duration: std::time::Duration::ZERO,
+                            });
+                            return ToolResult { call_id: call.id.clone(), output, success: false };
+                        }
+                    }
+                }
+            }
+        } else {
+            // No settings — use existing permission check
+            let approval = tool.approval(&call.arguments);
+            if let crate::tool::ApprovalRequirement::RequireApproval(ref reason) = approval {
+                let decision = self.permission.decide(call, reason).await;
+                if !matches!(decision, PermissionDecision::Allow) {
+                    let output = format!("Tool '{}' was denied by the user.", call.name);
+                    let _ = event_tx.send(TurnEvent::ToolCallResult {
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        output: output.clone(),
+                        success: false,
+                        duration: std::time::Duration::ZERO,
+                    });
+                    return ToolResult { call_id: call.id.clone(), output, success: false };
+                }
+            }
+        }
+
+        // Run PreToolUse hooks
+        if let Some(ref settings) = self.settings {
+            use crate::settings::hooks::{run_pre_hooks, PreHookResult, HookContext};
+            let wd = self.context.working_dir.read().await.to_string_lossy().to_string();
+            let ctx = HookContext {
+                tool_name: call.name.clone(),
+                tool_args: call.arguments.clone(),
+                working_dir: wd,
+                tool_result: None,
+                tool_success: None,
+            };
+            if let PreHookResult::Block(reason) = run_pre_hooks(&settings.hooks.pre_tool_use, &ctx).await {
                 let _ = event_tx.send(TurnEvent::ToolCallResult {
                     call_id: call.id.clone(),
                     name: call.name.clone(),
-                    output: output.clone(),
+                    output: reason.clone(),
                     success: false,
                     duration: std::time::Duration::ZERO,
                 });
-                return ToolResult {
-                    call_id: call.id.clone(),
-                    output,
-                    success: false,
-                };
+                return ToolResult { call_id: call.id.clone(), output: reason, success: false };
             }
         }
 
@@ -680,6 +742,20 @@ _ = cancel.cancelled() => {
                 success: false,
             },
         };
+
+        // Run PostToolUse hooks
+        if let Some(ref settings) = self.settings {
+            use crate::settings::hooks::{run_post_hooks, HookContext};
+            let wd = self.context.working_dir.read().await.to_string_lossy().to_string();
+            let ctx = HookContext {
+                tool_name: call.name.clone(),
+                tool_args: call.arguments.clone(),
+                working_dir: wd,
+                tool_result: Some(tool_result.output.clone()),
+                tool_success: Some(tool_result.success),
+            };
+            run_post_hooks(&settings.hooks.post_tool_use, &ctx).await;
+        }
 
         let _ = event_tx.send(TurnEvent::ToolCallResult {
             call_id: call.id.clone(),

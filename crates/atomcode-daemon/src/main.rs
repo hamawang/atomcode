@@ -1613,6 +1613,7 @@ let session_manager = SessionManager::new(&working_dir);
         config: config.clone(),
         permission,
         recently_edited_files: Vec::new(),
+        settings: None,
     };
     
     // Build system prompt (minimal for API)

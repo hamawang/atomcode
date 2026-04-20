@@ -9,6 +9,7 @@ pub mod project_context;
 pub mod provider;
 pub mod semantic;
 pub mod session;
+pub mod settings;
 pub mod skill;
 pub mod stream;
 pub mod tool;
