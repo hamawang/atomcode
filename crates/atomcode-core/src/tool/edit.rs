@@ -221,7 +221,22 @@ impl Tool for EditFileTool {
         }
     }
 
-    fn approval(&self, _args: &str) -> ApprovalRequirement {
+    fn approval(&self, args: &str) -> ApprovalRequirement {
+        let parsed = match serde_json::from_str::<EditFileArgs>(args) {
+            Ok(p) => p,
+            Err(_) => {
+                return ApprovalRequirement::RequireApproval(
+                    "Could not parse edit_file arguments for safety check.".to_string(),
+                );
+            }
+        };
+
+        if super::is_sensitive_path(&parsed.file_path) {
+            return ApprovalRequirement::RequireApproval(
+                format!("Editing sensitive system path: {}", parsed.file_path),
+            );
+        }
+
         ApprovalRequirement::AutoApprove
     }
 
@@ -1372,3 +1387,48 @@ fn find_closest_match_inner(
     )
 }
 
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use crate::tool::{ApprovalRequirement, Tool};
+
+    #[test]
+    fn edit_file_requires_approval_for_sensitive_paths() {
+        let tool = EditFileTool;
+        let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+        let path = home.join(".ssh").join("config");
+        let args = serde_json::json!({
+            "file_path": path,
+            "old_string": "old",
+            "new_string": "new"
+        })
+        .to_string();
+
+        assert!(matches!(
+            tool.approval(&args),
+            ApprovalRequirement::RequireApproval(_)
+        ));
+    }
+
+    #[test]
+    fn edit_file_auto_approves_regular_paths() {
+        let tool = EditFileTool;
+        let args = serde_json::json!({
+            "file_path": "src/main.rs",
+            "old_string": "old",
+            "new_string": "new"
+        })
+        .to_string();
+
+        assert!(matches!(tool.approval(&args), ApprovalRequirement::AutoApprove));
+    }
+
+    #[test]
+    fn edit_file_requires_approval_when_args_do_not_parse() {
+        let tool = EditFileTool;
+        assert!(matches!(
+            tool.approval("{not valid json"),
+            ApprovalRequirement::RequireApproval(_)
+        ));
+    }
+}
