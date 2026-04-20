@@ -6,6 +6,7 @@ pub mod edit;
 pub mod file_deps;
 pub mod file_history;
 pub mod find_references;
+pub mod git;
 pub mod glob;
 pub mod grep;
 pub mod list_dir;
