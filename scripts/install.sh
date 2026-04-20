@@ -18,6 +18,7 @@ uname_m=$(uname -m)
 case "$uname_s" in
     Darwin) os="darwin" ;;
     Linux)  os="linux"  ;;
+    HarmonyOS) os="ohos" ;;
     *) echo "Unsupported OS: $uname_s (Windows users: download the zip from the release page)"; exit 1 ;;
 esac
 
@@ -40,8 +41,6 @@ URL="${REPO_BASE}/${VERSION}/${BIN_NAME}"
 if [ -n "${ATOMCODE_PREFIX:-}" ]; then
     PREFIX="$ATOMCODE_PREFIX"
 elif [ -w /usr/local/bin ] 2>/dev/null; then
-    PREFIX="/usr/local/bin"
-elif [ "$(id -u)" -eq 0 ]; then
     PREFIX="/usr/local/bin"
 else
     PREFIX="$HOME/.local/bin"
