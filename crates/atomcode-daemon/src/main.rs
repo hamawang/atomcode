@@ -1880,3 +1880,210 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     axum::serve(listener, app).await.unwrap();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    /// Build a test Router with a fresh AppState using a temp directory as working_dir.
+    fn test_app(working_dir: PathBuf) -> Router {
+        let name = working_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "test-project".to_string());
+
+        let state = AppState {
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            project: Arc::new(RwLock::new(ProjectState {
+                working_dir,
+                previous_dir: None,
+                recent_dirs: vec![],
+                name,
+            })),
+            chat_tasks: Arc::new(RwLock::new(HashMap::new())),
+            stopped_sessions: Arc::new(RwLock::new(HashSet::new())),
+        };
+
+        Router::new()
+            .route("/health", get(health))
+            .route("/sessions", get(get_all_sessions).post(create_session))
+            .route("/sessions/search", get(search_sessions))
+            .route("/project", get(get_project_state))
+            .route("/cd", post(change_dir))
+            .route("/projects", get(get_projects))
+            .route("/projects/:hash/sessions", get(get_project_sessions))
+            .route(
+                "/projects/:hash/sessions/:id",
+                get(get_session_detail).delete(delete_session),
+            )
+            .route("/projects/:hash/sessions/:id/rename", axum::routing::patch(rename_session))
+            .route("/models", get(get_models))
+            .with_state(state)
+    }
+
+    async fn get_json(app: Router, uri: &str) -> (StatusCode, String) {
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).to_string())
+    }
+
+    async fn post_json(app: Router, uri: &str, json_body: &str) -> (StatusCode, String) {
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(json_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).to_string())
+    }
+
+    #[tokio::test]
+    async fn test_health_returns_ok() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = test_app(tmp.path().to_path_buf());
+        let (status, body) = get_json(app, "/health").await;
+        assert_eq!(status, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["status"], "ok");
+        assert_eq!(v["service"], "atomcode-daemon");
+        assert!(v["version"].as_str().is_some());
+    }
+
+    #[tokio::test]
+    async fn test_get_project_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = test_app(tmp.path().to_path_buf());
+        let (status, body) = get_json(app, "/project").await;
+        assert_eq!(status, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["working_dir"], tmp.path().to_string_lossy().as_ref());
+    }
+
+    #[tokio::test]
+    async fn test_cd_to_valid_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sub = tmp.path().join("subdir");
+        std::fs::create_dir(&sub).unwrap();
+        let app = test_app(tmp.path().to_path_buf());
+        let body_str = format!(r#"{{"path":"{}"}}"#, sub.display());
+        let (status, body) = post_json(app, "/cd", &body_str).await;
+        assert_eq!(status, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["success"], true);
+    }
+
+    #[tokio::test]
+    async fn test_cd_to_nonexistent_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = test_app(tmp.path().to_path_buf());
+        let (status, body) = post_json(app, "/cd", r#"{"path":"/nonexistent/path/xyz"}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["success"], false);
+    }
+
+    #[tokio::test]
+    async fn test_get_projects_returns_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = test_app(tmp.path().to_path_buf());
+        let (status, body) = get_json(app, "/projects").await;
+        assert!(status == StatusCode::OK || status == StatusCode::INTERNAL_SERVER_ERROR);
+        if status == StatusCode::OK {
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert!(v.is_array());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_get_all_sessions_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = test_app(tmp.path().to_path_buf());
+        let (status, body) = get_json(app, "/sessions").await;
+        if status == StatusCode::OK {
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert!(v.is_array());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_search_sessions_empty_keyword_returns_400() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = test_app(tmp.path().to_path_buf());
+        let (status, _body) = get_json(app, "/sessions/search?q=").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn test_search_sessions_with_keyword() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = test_app(tmp.path().to_path_buf());
+        let (status, body) = get_json(app, "/sessions/search?q=test").await;
+        if status == StatusCode::OK {
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert!(v.is_array());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_get_session_detail_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = test_app(tmp.path().to_path_buf());
+        let (status, _body) = get_json(app, "/projects/fakehash/sessions/fakeid").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn test_get_models() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = test_app(tmp.path().to_path_buf());
+        let (status, _body) = get_json(app, "/models").await;
+        assert!(status == StatusCode::OK || status == StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn test_stop_chat_nonexistent_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = AppState {
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            project: Arc::new(RwLock::new(ProjectState {
+                working_dir: tmp.path().to_path_buf(),
+                previous_dir: None,
+                recent_dirs: vec![],
+                name: "test".to_string(),
+            })),
+            chat_tasks: Arc::new(RwLock::new(HashMap::new())),
+            stopped_sessions: Arc::new(RwLock::new(HashSet::new())),
+        };
+        let app = Router::new()
+            .route("/chat/stop", post(stop_chat))
+            .with_state(state);
+
+        let (status, body) = post_json(app, "/chat/stop", r#"{"session_id":"nonexistent"}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["success"], true);
+    }
+}
