@@ -315,6 +315,21 @@ async fn run() -> Result<i32> {
     if enabled("web_search")     { tool_registry.register(Box::new(WebSearchTool)); }
     if enabled("web_fetch")      { tool_registry.register(Box::new(WebFetchTool)); }
     if enabled("search_replace") { tool_registry.register(Box::new(SearchReplaceTool)); }
+
+    // MCP: connect to configured MCP servers and register their tools
+    if !config.mcp_servers.is_empty() {
+        let rt = tokio::runtime::Handle::current();
+        let mcp_servers = config.mcp_servers.clone();
+        let mcp_manager = rt.block_on(async {
+            let manager = atomcode_core::mcp::McpManager::start(&mcp_servers).await;
+            manager.register_tools(&mut tool_registry).await;
+            manager
+        });
+        // Keep manager alive — it owns the child processes.
+        // It will be dropped when main() exits, which kills the subprocesses.
+        std::mem::forget(mcp_manager);
+    }
+
     let tool_context = ToolContext::new(working_dir.clone());
 
     // Auto-continue the latest session for this working directory.

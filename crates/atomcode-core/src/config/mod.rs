@@ -45,11 +45,27 @@ pub fn platform_rules() -> &'static str {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Configuration for an MCP (Model Context Protocol) server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    /// Command to spawn the MCP server process.
+    pub command: String,
+    /// Arguments passed to the command.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment variables passed to the subprocess.
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+}
+
 pub struct Config {
     pub default_provider: String,
     /// Default working directory. Saved on /cd, restored on startup.
     pub default_workdir: Option<String>,
     pub providers: HashMap<String, ProviderConfig>,
+    /// MCP server configurations. Each key is a server name.
+    #[serde(default, skip_serializing)]
+    pub mcp_servers: HashMap<String, McpServerConfig>,
     /// Per-turn datalog settings. Missing from older configs → defaults to
     /// enabled=true, dir=None (writes to `<cwd>/datalog/`).
     ///

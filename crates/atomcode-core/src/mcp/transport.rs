@@ -1,0 +1,119 @@
+//! StdioTransport — manages a child process for MCP JSON-RPC communication.
+
+use std::collections::HashMap;
+use std::process::Stdio;
+
+use anyhow::{Context, Result};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
+use tokio::process::{Child, ChildStdin, ChildStdout};
+
+pub struct StdioTransport {
+    child: Child,
+    writer: BufWriter<ChildStdin>,
+    reader: BufReader<ChildStdout>,
+}
+
+impl StdioTransport {
+    /// Spawn a subprocess and capture its stdin/stdout for JSON-RPC.
+    pub fn spawn(
+        command: &str,
+        args: &[String],
+        env: &HashMap<String, String>,
+    ) -> Result<Self> {
+        let mut cmd = tokio::process::Command::new(command);
+        cmd.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("Failed to spawn MCP server: {}", command))?;
+
+        let stdin = child.stdin.take().context("Failed to capture stdin")?;
+        let stdout = child.stdout.take().context("Failed to capture stdout")?;
+
+        Ok(Self {
+            child,
+            writer: BufWriter::new(stdin),
+            reader: BufReader::new(stdout),
+        })
+    }
+
+    /// Send a JSON-RPC message (write JSON + newline to stdin).
+    pub async fn send(&mut self, value: &serde_json::Value) -> Result<()> {
+        let line = serde_json::to_string(value)?;
+        self.writer.write_all(line.as_bytes()).await?;
+        self.writer.write_all(b"\n").await?;
+        self.writer.flush().await?;
+        Ok(())
+    }
+
+    /// Receive a JSON-RPC message (read one line from stdout, parse as JSON).
+    /// Skips empty lines and non-JSON lines (some servers emit log messages).
+    pub async fn receive(&mut self) -> Result<serde_json::Value> {
+        loop {
+            let mut line = String::new();
+            let bytes_read = self.reader.read_line(&mut line).await?;
+            if bytes_read == 0 {
+                anyhow::bail!("MCP server closed stdout (EOF)");
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() || !trimmed.starts_with('{') {
+                continue;
+            }
+            return serde_json::from_str(trimmed)
+                .with_context(|| format!("Invalid JSON from MCP server: {}", trimmed));
+        }
+    }
+
+    /// Receive with a timeout.
+    pub async fn receive_timeout(
+        &mut self,
+        duration: std::time::Duration,
+    ) -> Result<serde_json::Value> {
+        tokio::time::timeout(duration, self.receive())
+            .await
+            .context("MCP server response timeout")?
+    }
+
+    /// Kill the child process.
+    pub async fn shutdown(&mut self) {
+        let _ = self.child.kill().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_spawn_nonexistent_command() {
+        let result = StdioTransport::spawn(
+            "nonexistent_command_xyz_12345",
+            &[],
+            &HashMap::new(),
+        );
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_spawn_echo_and_read() {
+        // Use a simple echo command as a mock server
+        let mut transport = StdioTransport::spawn(
+            "echo",
+            &[r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_string()],
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        let msg = transport.receive_timeout(std::time::Duration::from_secs(2)).await;
+        assert!(msg.is_ok(), "Should read JSON from echo: {:?}", msg);
+        let val = msg.unwrap();
+        assert_eq!(val["jsonrpc"], "2.0");
+    }
+}

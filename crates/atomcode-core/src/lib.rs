@@ -4,6 +4,7 @@ pub mod config;
 pub mod conversation;
 pub mod graph;
 pub mod input_history;
+pub mod mcp;
 pub mod project_context;
 pub mod provider;
 pub mod semantic;
