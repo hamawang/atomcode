@@ -1395,10 +1395,8 @@ mod security_tests {
     #[test]
     fn edit_file_requires_approval_for_sensitive_paths() {
         let tool = EditFileTool;
-        let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
-        let path = home.join(".ssh").join("config");
         let args = serde_json::json!({
-            "file_path": path,
+            "file_path": "/etc/hosts",
             "old_string": "old",
             "new_string": "new"
         })
