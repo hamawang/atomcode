@@ -50,6 +50,7 @@ pub struct ProviderManager {
     pub cursor_pos: usize,
     /// For the add wizard, accumulate fields here.
     pub new_name: String,
+    pub reusing_existing: bool,
     pub new_type: String,
     pub new_api_key: String,
     pub new_base_url: String,
@@ -73,6 +74,7 @@ impl ProviderManager {
             input_buf: String::new(),
             cursor_pos: 0,
             new_name: String::new(),
+            reusing_existing: false,
             new_type: String::new(),
             new_api_key: String::new(),
             new_base_url: String::new(),
@@ -128,20 +130,34 @@ impl ProviderManager {
         match key.code {
             KeyCode::Left => {
                 if self.cursor_pos > 0 {
-                    let prev = self.input_buf[..self.cursor_pos].char_indices().next_back().map(|(i, _)| i).unwrap_or(0);
+                    let prev = self.input_buf[..self.cursor_pos]
+                        .char_indices()
+                        .next_back()
+                        .map(|(i, _)| i)
+                        .unwrap_or(0);
                     self.cursor_pos = prev;
                 }
                 true
             }
             KeyCode::Right => {
                 if self.cursor_pos < self.input_buf.len() {
-                    let next = self.input_buf[self.cursor_pos..].char_indices().nth(1).map(|(i, _)| self.cursor_pos + i).unwrap_or(self.input_buf.len());
+                    let next = self.input_buf[self.cursor_pos..]
+                        .char_indices()
+                        .nth(1)
+                        .map(|(i, _)| self.cursor_pos + i)
+                        .unwrap_or(self.input_buf.len());
                     self.cursor_pos = next;
                 }
                 true
             }
-            KeyCode::Home => { self.cursor_pos = 0; true }
-            KeyCode::End => { self.cursor_pos = self.input_buf.len(); true }
+            KeyCode::Home => {
+                self.cursor_pos = 0;
+                true
+            }
+            KeyCode::End => {
+                self.cursor_pos = self.input_buf.len();
+                true
+            }
             KeyCode::Delete => {
                 if self.cursor_pos < self.input_buf.len() {
                     self.input_buf.remove(self.cursor_pos);
@@ -170,7 +186,7 @@ impl ProviderManager {
             ManagerState::List => self.handle_list_key(key, config),
             ManagerState::Adding(step) => {
                 let step = step.clone();
-                self.handle_add_key(key, &step)
+                self.handle_add_key(key, &step, config)
             }
             ManagerState::ConfirmDelete => self.handle_confirm_delete_key(key),
             ManagerState::Editing(field) => {
@@ -201,6 +217,7 @@ impl ProviderManager {
                 self.state = ManagerState::Adding(AddStep::Name);
                 self.clear_input();
                 self.new_name.clear();
+                self.reusing_existing = false;
                 self.new_type.clear();
                 self.new_api_key.clear();
                 self.new_base_url.clear();
@@ -234,7 +251,10 @@ impl ProviderManager {
                 }
                 if let Some(name) = self.selected_name() {
                     if name == config.default_provider {
-                        self.message = Some("Cannot delete the default provider. Set another as default first.".to_string());
+                        self.message = Some(
+                            "Cannot delete the default provider. Set another as default first."
+                                .to_string(),
+                        );
                         return None;
                     }
                 }
@@ -251,14 +271,17 @@ impl ProviderManager {
                 }
                 None
             }
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
-                Some(ManagerAction::Close)
-            }
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => Some(ManagerAction::Close),
             _ => None,
         }
     }
 
-    fn handle_add_key(&mut self, key: KeyEvent, step: &AddStep) -> Option<ManagerAction> {
+    fn handle_add_key(
+        &mut self,
+        key: KeyEvent,
+        step: &AddStep,
+        config: &Config,
+    ) -> Option<ManagerAction> {
         match step {
             AddStep::Name => {
                 match key.code {
@@ -272,11 +295,22 @@ impl ProviderManager {
                             self.message = Some("Name cannot be empty".to_string());
                             return None;
                         }
-                        if self.provider_names.contains(&name) {
-                            self.message = Some(format!("'{}' already exists", name));
+                        if let Some(existing) = config.providers.get(&name) {
+                            self.new_name = name;
+                            self.reusing_existing = true;
+                            self.new_type = existing.provider_type.clone();
+                            self.new_api_key = existing.api_key.clone().unwrap_or_default();
+                            self.new_base_url = existing.base_url.clone().unwrap_or_default();
+                            self.clear_input();
+                            self.state = ManagerState::Adding(AddStep::Model);
+                            self.message = Some(
+                                "Existing provider found. Enter another model to reuse its settings."
+                                    .to_string(),
+                            );
                             return None;
                         }
                         self.new_name = name;
+                        self.reusing_existing = false;
                         self.clear_input();
                         self.state = ManagerState::Adding(AddStep::Type);
                         self.type_selected = 0;
@@ -291,7 +325,9 @@ impl ProviderManager {
                             self.insert_at_cursor(c);
                         }
                     }
-                    _ => { self.handle_cursor_key(&key); }
+                    _ => {
+                        self.handle_cursor_key(&key);
+                    }
                 }
                 None
             }
@@ -353,7 +389,9 @@ impl ProviderManager {
                     KeyCode::Char(c) => {
                         self.insert_at_cursor(c);
                     }
-                    _ => { self.handle_cursor_key(&key); }
+                    _ => {
+                        self.handle_cursor_key(&key);
+                    }
                 }
                 None
             }
@@ -376,15 +414,25 @@ impl ProviderManager {
                     KeyCode::Char(c) => {
                         self.insert_at_cursor(c);
                     }
-                    _ => { self.handle_cursor_key(&key); }
+                    _ => {
+                        self.handle_cursor_key(&key);
+                    }
                 }
                 None
             }
             AddStep::Model => {
                 match key.code {
                     KeyCode::Esc => {
-                        self.state = ManagerState::Adding(AddStep::BaseUrl);
-                        self.clear_input();
+                        self.state = if self.reusing_existing {
+                            ManagerState::Adding(AddStep::Name)
+                        } else {
+                            ManagerState::Adding(AddStep::BaseUrl)
+                        };
+                        if self.reusing_existing {
+                            self.set_input(self.new_name.clone());
+                        } else {
+                            self.clear_input();
+                        }
                         return None;
                     }
                     KeyCode::Enter => {
@@ -393,9 +441,21 @@ impl ProviderManager {
                             self.message = Some("Model cannot be empty".to_string());
                             return None;
                         }
+                        let provider_name = if self.reusing_existing {
+                            derive_provider_key(
+                                &self.new_name,
+                                &self.new_model,
+                                &self.provider_names,
+                            )
+                        } else {
+                            self.new_name.clone()
+                        };
                         self.clear_input();
                         self.state = ManagerState::List;
-                        self.message = Some(format!("Provider '{}' added", self.new_name));
+                        self.message = Some(format!(
+                            "Provider '{}' added with model '{}'",
+                            provider_name, self.new_model
+                        ));
 
                         let provider = ProviderConfig {
                             provider_type: self.new_type.clone(),
@@ -412,11 +472,14 @@ impl ProviderManager {
                             },
                             system_prompt: None,
                             user_agent: None,
-                            context_window: atomcode_core::config::provider::default_context_window_for(&self.new_type),
+                            context_window:
+                                atomcode_core::config::provider::default_context_window_for(
+                                    &self.new_type,
+                                ),
                             max_tokens: None,
                             ephemeral: false,
                         };
-                        return Some(ManagerAction::Add(self.new_name.clone(), provider));
+                        return Some(ManagerAction::Add(provider_name, provider));
                     }
                     KeyCode::Backspace => {
                         self.backspace_at_cursor();
@@ -424,7 +487,9 @@ impl ProviderManager {
                     KeyCode::Char(c) => {
                         self.insert_at_cursor(c);
                     }
-                    _ => { self.handle_cursor_key(&key); }
+                    _ => {
+                        self.handle_cursor_key(&key);
+                    }
                 }
                 None
             }
@@ -548,7 +613,10 @@ impl ProviderManager {
                         self.insert_at_cursor(c);
                         None
                     }
-                    _ => { self.handle_cursor_key(&key); None }
+                    _ => {
+                        self.handle_cursor_key(&key);
+                        None
+                    }
                 }
             }
         }
@@ -564,4 +632,144 @@ pub enum ManagerAction {
     UpdateField(String, String, String),
     /// Trigger AtomGit OAuth login; saves provider with the given name on success.
     StartAtomGitOAuth(String),
+}
+
+fn derive_provider_key(base_name: &str, model: &str, existing_names: &[String]) -> String {
+    let model_slug = slugify_model_name(model);
+    let preferred = if model_slug.is_empty() {
+        format!("{base_name}-2")
+    } else {
+        format!("{base_name}-{model_slug}")
+    };
+    if !existing_names.iter().any(|name| name == &preferred) {
+        return preferred;
+    }
+
+    let mut index = 2usize;
+    loop {
+        let candidate = format!("{preferred}-{index}");
+        if !existing_names.iter().any(|name| name == &candidate) {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+fn slugify_model_name(model: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for c in model.chars() {
+        let normalized = if c.is_ascii_alphanumeric() {
+            Some(c.to_ascii_lowercase())
+        } else if matches!(c, '-' | '_' | '.') {
+            Some('-')
+        } else {
+            None
+        };
+
+        match normalized {
+            Some('-') => {
+                if !slug.is_empty() && !prev_dash {
+                    slug.push('-');
+                    prev_dash = true;
+                }
+            }
+            Some(ch) => {
+                slug.push(ch);
+                prev_dash = false;
+            }
+            None => {}
+        }
+    }
+
+    slug.trim_matches('-').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::*;
+    use atomcode_core::config::{Config, DatalogConfig};
+
+    fn sample_provider(model: &str) -> ProviderConfig {
+        ProviderConfig {
+            provider_type: "openai".to_string(),
+            api_key: Some("sk-test".to_string()),
+            model: model.to_string(),
+            base_url: Some("https://api.example.com/v1".to_string()),
+            system_prompt: None,
+            user_agent: None,
+            context_window: 128000,
+            max_tokens: None,
+            ephemeral: false,
+        }
+    }
+
+    fn sample_config() -> Config {
+        let mut providers = HashMap::new();
+        providers.insert("deepseek".to_string(), sample_provider("deepseek-chat"));
+        Config {
+            default_provider: "deepseek".to_string(),
+            default_workdir: None,
+            providers,
+            datalog: DatalogConfig::default(),
+        }
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn reuse_existing_provider_skips_manual_fields() {
+        let config = sample_config();
+        let mut mgr = ProviderManager::new(&config);
+        mgr.state = ManagerState::Adding(AddStep::Name);
+        mgr.set_input("deepseek".to_string());
+
+        let action = mgr.handle_key(key(KeyCode::Enter), &config);
+        assert!(action.is_none());
+        assert_eq!(mgr.state, ManagerState::Adding(AddStep::Model));
+        assert!(mgr.reusing_existing);
+        assert_eq!(mgr.new_type, "openai");
+        assert_eq!(mgr.new_api_key, "sk-test");
+        assert_eq!(mgr.new_base_url, "https://api.example.com/v1");
+    }
+
+    #[test]
+    fn adding_model_to_existing_provider_derives_unique_key() {
+        let config = sample_config();
+        let mut mgr = ProviderManager::new(&config);
+        mgr.state = ManagerState::Adding(AddStep::Name);
+        mgr.set_input("deepseek".to_string());
+        mgr.handle_key(key(KeyCode::Enter), &config);
+        mgr.set_input("DeepSeek-V3".to_string());
+
+        let action = mgr.handle_key(key(KeyCode::Enter), &config);
+        match action {
+            Some(ManagerAction::Add(name, provider)) => {
+                assert_eq!(name, "deepseek-deepseek-v3");
+                assert_eq!(provider.provider_type, "openai");
+                assert_eq!(provider.api_key.as_deref(), Some("sk-test"));
+                assert_eq!(
+                    provider.base_url.as_deref(),
+                    Some("https://api.example.com/v1")
+                );
+                assert_eq!(provider.model, "DeepSeek-V3");
+            }
+            _ => panic!("expected add action"),
+        }
+    }
+
+    #[test]
+    fn derive_provider_key_avoids_collisions() {
+        let existing = vec!["deepseek".to_string(), "deepseek-deepseek-v3".to_string()];
+        assert_eq!(
+            derive_provider_key("deepseek", "DeepSeek-V3", &existing),
+            "deepseek-deepseek-v3-2"
+        );
+    }
 }
