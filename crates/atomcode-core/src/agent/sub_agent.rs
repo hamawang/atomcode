@@ -89,6 +89,8 @@ impl SubAgentTask {
             permission,
             recently_edited_files: Vec::new(),
             settings: None,
+            recent_calls: Vec::new(),
+            file_read_counts: std::collections::HashMap::new(),
         };
 
         // 4. Event channel (we drain but don't forward — sub-agent is silent)

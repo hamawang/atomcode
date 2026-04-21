@@ -1611,6 +1611,8 @@ let session_manager = SessionManager::new(&working_dir);
         permission,
         recently_edited_files: Vec::new(),
         settings: None,
+        recent_calls: Vec::new(),
+        file_read_counts: std::collections::HashMap::new(),
     };
     
     // Build system prompt (minimal for API)
