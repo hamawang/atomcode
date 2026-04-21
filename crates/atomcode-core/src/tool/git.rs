@@ -39,14 +39,13 @@ fn is_safe_subcommand(sub: &str, args: &[String]) -> bool {
         if sub == "branch" {
             return !args.iter().any(|a| a == "-d" || a == "-D" || a == "-m" || a == "-M");
         }
-        // "stash" is safe only when listing (stash list, stash show)
-        // Check the first non-flag argument to avoid "stash list drop" bypass
+        // "stash" is safe only for read-only sub-actions (list, show).
+        // Bare "git stash" (no args) == "git stash push" which is a modifying operation.
         if sub == "stash" {
             let first_action = args.iter().find(|a| !a.starts_with('-'));
             return match first_action {
-                None => true, // bare "git stash" shows stash list
                 Some(a) if a == "list" || a == "show" => true,
-                _ => false,
+                _ => false, // bare stash, push, pop, drop, clear, apply all need approval
             };
         }
         // "tag" is safe only when listing (no -d flag)
@@ -73,7 +72,7 @@ impl Tool for GitTool {
                 "properties": {
                     "subcommand": {
                         "type": "string",
-                        "description": "Git subcommand: status, diff, log, branch, add, commit, checkout, push, show, reset, rebase, merge"
+                        "description": "Git subcommand: status, diff, log, branch, add, commit, checkout, push, show, reset, rebase, merge, stash, tag, fetch, pull"
                     },
                     "args": {
                         "type": "array",
@@ -119,9 +118,10 @@ impl Tool for GitTool {
             });
         }
 
-        // Block args that can execute arbitrary commands
+        // Block args that can execute arbitrary commands.
+        // Match exactly or with '=' suffix to avoid false positives (e.g. --color vs -c).
         for arg in &parsed.args {
-            if DANGEROUS_ARGS.iter().any(|d| arg.starts_with(d)) {
+            if DANGEROUS_ARGS.iter().any(|d| arg == *d || arg.starts_with(&format!("{}=", d))) {
                 return Ok(ToolResult {
                     call_id: String::new(),
                     output: format!("Argument '{}' is not allowed for safety reasons", arg),
@@ -315,6 +315,14 @@ mod tests {
         // But "drop" as first action is blocked
         let args2 = r#"{"subcommand":"stash","args":["drop"]}"#;
         assert!(matches!(tool.approval(args2), ApprovalRequirement::RequireApproval(_)));
+    }
+
+    #[test]
+    fn test_bare_stash_requires_approval() {
+        let tool = GitTool;
+        // bare "git stash" == "git stash push" (modifying)
+        let args = r#"{"subcommand":"stash"}"#;
+        assert!(matches!(tool.approval(args), ApprovalRequirement::RequireApproval(_)));
     }
 
     #[test]

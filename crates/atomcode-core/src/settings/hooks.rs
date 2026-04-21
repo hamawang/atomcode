@@ -129,9 +129,14 @@ async fn run_hook_command(
         .env("WORKING_DIR", &ctx.working_dir);
 
     if let Some(ref result) = ctx.tool_result {
-        // Truncate to avoid env var size limits
+        // Truncate to avoid env var size limits. Must respect UTF-8 char boundaries
+        // to avoid panic on CJK / emoji content.
         let truncated = if result.len() > MAX_RESULT_ENV_BYTES {
-            format!("{}...(truncated)", &result[..MAX_RESULT_ENV_BYTES])
+            let mut boundary = MAX_RESULT_ENV_BYTES;
+            while boundary > 0 && !result.is_char_boundary(boundary) {
+                boundary -= 1;
+            }
+            format!("{}...(truncated)", &result[..boundary])
         } else {
             result.clone()
         };

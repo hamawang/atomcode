@@ -423,17 +423,26 @@ fn handle_worktree(arg: &str, ctx: &mut LoopCtx, renderer: &mut dyn Renderer) {
                 .send(AgentCommand::ChangeDir(origin.to_string_lossy().to_string()))
                 .ok();
 
-            // Remove worktree (best-effort)
-            let _ = std::process::Command::new("git")
-                .args(["worktree", "remove", "--force", &wt_path.to_string_lossy()])
+            // Remove worktree — try without --force first to protect uncommitted changes
+            let remove_result = std::process::Command::new("git")
+                .args(["worktree", "remove", &wt_path.to_string_lossy()])
                 .current_dir(&origin)
                 .output();
 
-            renderer.render(UiLine::CommandOutput(format!(
-                "  Left worktree '{}'. Back to: {}\n",
-                branch,
-                origin.display()
-            )));
+            match remove_result {
+                Ok(out) if out.status.success() => {
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  Left worktree '{}'. Back to: {}\n",
+                        branch, origin.display()
+                    )));
+                }
+                _ => {
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  Left worktree '{}'. Back to: {}\n  Warning: worktree not removed (may have uncommitted changes). Clean up manually with: git worktree remove --force {}\n",
+                        branch, origin.display(), wt_path.display()
+                    )));
+                }
+            }
         }
         branch => {
             if ctx.worktree_origin.is_some() {
@@ -446,10 +455,22 @@ fn handle_worktree(arg: &str, ctx: &mut LoopCtx, renderer: &mut dyn Renderer) {
 
             let wt_dir = ctx.working_dir.join(".atomcode").join("worktrees").join(branch);
 
+            // Try creating with new branch first; if branch exists, use existing
             let output = std::process::Command::new("git")
                 .args(["worktree", "add", &wt_dir.to_string_lossy(), "-b", branch])
                 .current_dir(&ctx.working_dir)
                 .output();
+
+            // If -b fails (branch exists), retry without -b to use existing branch
+            let output = match &output {
+                Ok(out) if !out.status.success() => {
+                    std::process::Command::new("git")
+                        .args(["worktree", "add", &wt_dir.to_string_lossy(), branch])
+                        .current_dir(&ctx.working_dir)
+                        .output()
+                }
+                _ => output,
+            };
 
             match output {
                 Ok(out) if out.status.success() => {
