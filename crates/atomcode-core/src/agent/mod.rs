@@ -1531,8 +1531,11 @@ impl AgentLoop {
     /// unused until Phase 2 wires up LLM summarization.
     async fn run_compact(&mut self, _prompt: Option<String>) {
         let before_msgs = self.conversation.messages.len();
-        let (content, n_turns) = self.conversation.build_compression_content();
-        if content.is_empty() || n_turns == 0 {
+        // build_compression_content returns (summary, message_count) — the
+        // second value is the number of MESSAGES to drop, not turns. See
+        // conversation/mod.rs: "Return message count (not turn count)".
+        let (content, n_msgs) = self.conversation.build_compression_content();
+        if content.is_empty() || n_msgs == 0 {
             if let Err(e) = self.event_tx.send(AgentEvent::TextDelta(
                 "(nothing to compact — conversation is short)\n".to_string()
             )) {
@@ -1540,16 +1543,15 @@ impl AgentLoop {
             }
             return;
         }
-        self.conversation.apply_compression(n_turns, content);
+        self.conversation.apply_compression(n_msgs, content);
         self.inject_post_compress_state();
         let after_msgs = self.conversation.messages.len();
         let removed = before_msgs.saturating_sub(after_msgs);
         if let Err(e) = self.event_tx.send(AgentEvent::TextDelta(
-            format!("(compacted {} turns, {} messages condensed — mechanical)\n",
-                    n_turns, removed)
+            format!("(compacted {} messages condensed — mechanical)\n", removed)
         )) {
-            eprintln!("run_compact: failed to emit compaction result ({} turns, {} msgs): {}",
-                      n_turns, removed, e);
+            eprintln!("run_compact: failed to emit compaction result ({} msgs dropped): {}",
+                      removed, e);
         }
     }
 
