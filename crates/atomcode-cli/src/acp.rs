@@ -111,6 +111,35 @@ impl AtomCodeAcpAgent {
     }
 }
 
+/// Map internal tool names to ACP [`ToolKind`] so clients can pick icons and layout (read vs terminal vs search).
+fn acp_tool_kind(tool_name: &str) -> acp::ToolKind {
+    match tool_name {
+        "read_file" | "list_directory" => acp::ToolKind::Read,
+        "write_file" | "edit_file" | "search_replace" => acp::ToolKind::Edit,
+        "grep" | "glob" | "web_search" => acp::ToolKind::Search,
+        "web_fetch" => acp::ToolKind::Fetch,
+        "bash" => acp::ToolKind::Execute,
+        _ => acp::ToolKind::Other,
+    }
+}
+
+/// Best-effort file/directory paths for ACP "follow-along" (`ToolCall.locations`).
+fn acp_tool_locations(tool_name: &str, arguments: &str) -> Vec<acp::ToolCallLocation> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments) else {
+        return Vec::new();
+    };
+    let path_str: Option<&str> = match tool_name {
+        "read_file" | "write_file" | "edit_file" => v.get("file_path").and_then(|x| x.as_str()),
+        "search_replace" => v.get("path").and_then(|x| x.as_str()),
+        "grep" | "glob" | "list_directory" => v.get("path").and_then(|x| x.as_str()),
+        _ => None,
+    };
+    path_str
+        .filter(|s| !s.is_empty())
+        .map(|s| vec![acp::ToolCallLocation::new(PathBuf::from(s))])
+        .unwrap_or_default()
+}
+
 #[async_trait(?Send)]
 impl acp::Agent for AtomCodeAcpAgent {
     async fn initialize(
@@ -308,13 +337,20 @@ impl acp::Agent for AtomCodeAcpAgent {
                         arguments,
                     } => {
                         let tool_id = acp::ToolCallId::new(id);
+                        let kind = acp_tool_kind(&name);
+                        let locations = acp_tool_locations(&name, &arguments);
                         let title = name.to_string();
-                        let tc =
-                            acp::ToolCall::new(tool_id.clone(), title).kind(acp::ToolKind::Other);
+                        let mut tc = acp::ToolCall::new(tool_id.clone(), title)
+                            .kind(kind)
+                            .locations(locations);
+                        if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&arguments) {
+                            tc = tc.raw_input(raw);
+                        }
                         self.send_update(&sid_key, acp::SessionUpdate::ToolCall(tc))
                             .await?;
                         let fields = acp::ToolCallUpdateFields::new()
                             .status(acp::ToolCallStatus::InProgress)
+                            .kind(kind)
                             .title(name)
                             .content(vec![acp::ToolCallContent::from(arguments)]);
                         self.send_update(
@@ -327,20 +363,23 @@ impl acp::Agent for AtomCodeAcpAgent {
                     }
                     TurnEvent::ToolCallResult {
                         call_id,
-                        name: _,
+                        name,
                         output,
                         success,
                         duration: _,
                     } => {
                         let tool_id = acp::ToolCallId::new(call_id);
+                        let kind = acp_tool_kind(&name);
                         let status = if success {
                             acp::ToolCallStatus::Completed
                         } else {
                             acp::ToolCallStatus::Failed
                         };
-                        let fields = acp::ToolCallUpdateFields::new()
+                        let mut fields = acp::ToolCallUpdateFields::new()
                             .status(status)
-                            .content(vec![acp::ToolCallContent::from(output)]);
+                            .kind(kind)
+                            .content(vec![acp::ToolCallContent::from(output.clone())]);
+                        fields = fields.raw_output(serde_json::Value::String(output));
                         self.send_update(
                             &sid_key,
                             acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
