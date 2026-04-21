@@ -8,7 +8,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock, atomic::{AtomicBool, Ordering}};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -31,6 +31,7 @@ use atomcode_core::tool::list_dir::ListDirTool;
 use atomcode_core::tool::web_search::WebSearchTool;
 use atomcode_core::tool::web_fetch::WebFetchTool;
 use atomcode_core::tool::search_replace::SearchReplaceTool;
+use atomcode_core::ralph::tools::{RalphTools, RalphStartTool, RalphStatusTool, RalphUpdateTool};
 
 use atomcode_core::auth;
 
@@ -630,6 +631,15 @@ async fn run() -> Result<i32> {
     if enabled("web_search")     { tool_registry.register(Box::new(WebSearchTool)); }
     if enabled("web_fetch")      { tool_registry.register(Box::new(WebFetchTool)); }
     if enabled("search_replace") { tool_registry.register(Box::new(SearchReplaceTool)); }
+    
+    // Register Ralph tools
+    if enabled("ralph_start") || enabled("ralph_status") || enabled("ralph_update") {
+        let ralph_tools = Arc::new(RwLock::new(Some(RalphTools::new())));
+        if enabled("ralph_start") { tool_registry.register(Box::new(RalphStartTool::new(ralph_tools.clone()))); }
+        if enabled("ralph_status") { tool_registry.register(Box::new(RalphStatusTool::new(ralph_tools.clone()))); }
+        if enabled("ralph_update") { tool_registry.register(Box::new(RalphUpdateTool::new(ralph_tools))); }
+    }
+    
     let tool_context = ToolContext::new(working_dir.clone());
 
     // Auto-continue the latest session for this working directory.

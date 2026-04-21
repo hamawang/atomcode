@@ -1,0 +1,186 @@
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Prd {
+    pub branch_name: String,
+    pub user_stories: Vec<UserStory>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserStory {
+    pub id: String,
+    pub title: String,
+    pub acceptance_criteria: Vec<String>,
+    pub priority: u8,
+    #[serde(default)]
+    pub passes: bool,
+    #[serde(default)]
+    pub notes: String,
+}
+
+impl Prd {
+    pub fn new(branch_name: String) -> Self {
+        Self {
+            branch_name,
+            user_stories: Vec::new(),
+        }
+    }
+
+    pub fn add_story(&mut self, story: UserStory) {
+        self.user_stories.push(story);
+    }
+
+    pub fn select_next(&mut self) -> Option<&mut UserStory> {
+        self.user_stories
+            .iter_mut()
+            .filter(|s| !s.passes)
+            .max_by_key(|s| s.priority)
+    }
+
+    pub fn mark_complete(&mut self, id: &str, notes: &str) {
+        if let Some(story) = self.user_stories.iter_mut().find(|s| s.id == id) {
+            story.passes = true;
+            story.notes = notes.to_string();
+        }
+    }
+
+    pub fn mark_failed(&mut self, id: &str, notes: &str) {
+        if let Some(story) = self.user_stories.iter_mut().find(|s| s.id == id) {
+            if !story.notes.is_empty() {
+                story.notes.push_str("\n");
+            }
+            story.notes.push_str(&format!("[FAILED] {}", notes));
+        }
+    }
+
+    pub fn all_completed(&self) -> bool {
+        self.user_stories.iter().all(|s| s.passes)
+    }
+
+    pub fn completion_rate(&self) -> (usize, usize) {
+        let total = self.user_stories.len();
+        let completed = self.user_stories.iter().filter(|s| s.passes).count();
+        (completed, total)
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        std::fs::write(path, json)
+    }
+
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        let json = std::fs::read_to_string(path)?;
+        serde_json::from_str(&json)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+    }
+
+    pub fn from_markdown(content: &str) -> Self {
+        let mut prd = Prd::new("ralph/feature".to_string());
+        let mut current_story: Option<UserStory> = None;
+        let mut in_criteria = false;
+
+        for line in content.lines() {
+            let trimmed = line.trim();
+
+            if trimmed.starts_with("# ") {
+                if let Some(story) = current_story.take() {
+                    prd.add_story(story);
+                }
+                continue;
+            }
+
+            if trimmed.starts_with("### ") || trimmed.starts_with("## ") {
+                if let Some(story) = current_story.take() {
+                    prd.add_story(story);
+                }
+                let title = trimmed.trim_start_matches("### ").trim_start_matches("## ").trim();
+                current_story = Some(UserStory {
+                    id: format!("US-{:03}", prd.user_stories.len() + 1),
+                    title: title.to_string(),
+                    acceptance_criteria: Vec::new(),
+                    priority: 1,
+                    passes: false,
+                    notes: String::new(),
+                });
+                in_criteria = false;
+            } else if trimmed.starts_with("- [ ] ") || trimmed.starts_with("- [x] ") {
+                if let Some(ref mut story) = current_story {
+                    let criteria = trimmed
+                        .trim_start_matches("- [ ] ")
+                        .trim_start_matches("- [x] ")
+                        .trim();
+                    story.acceptance_criteria.push(criteria.to_string());
+                    if trimmed.starts_with("- [x] ") {
+                        story.passes = true;
+                    }
+                }
+            } else if trimmed == "**Acceptance Criteria:**" || trimmed == "## Acceptance Criteria" {
+                in_criteria = true;
+            } else if let Some(ref mut story) = current_story {
+                if trimmed.starts_with("**Priority:**") || trimmed.starts_with("Priority:") {
+                    let priority_str = trimmed
+                        .trim_start_matches("**Priority:**")
+                        .trim_start_matches("Priority:")
+                        .trim();
+                    if let Ok(p) = priority_str.parse::<u8>() {
+                        story.priority = p;
+                    }
+                } else if in_criteria && (trimmed.starts_with("- ") || trimmed.starts_with("* ")) {
+                    let criteria = trimmed.trim_start_matches("- ").trim_start_matches("* ").trim();
+                    if !criteria.is_empty() && !criteria.starts_with("**") {
+                        story.acceptance_criteria.push(criteria.to_string());
+                    }
+                }
+            }
+        }
+
+        if let Some(story) = current_story.take() {
+            prd.add_story(story);
+        }
+
+        prd
+    }
+
+    pub fn to_markdown(&self) -> String {
+        let mut md = String::new();
+        md.push_str(&format!("# {}\n\n", self.branch_name));
+
+        for story in &self.user_stories {
+            let checkbox = if story.passes { "[x]" } else { "[ ]" };
+            md.push_str(&format!(
+                "### {} - {} (Priority: {})\n",
+                story.id, story.title, story.priority
+            ));
+            md.push_str(&format!("- [{}] {}\n", checkbox, story.id));
+            md.push_str("\n**Acceptance Criteria:**\n");
+            for criteria in &story.acceptance_criteria {
+                md.push_str(&format!("- {}\n", criteria));
+            }
+            if !story.notes.is_empty() {
+                md.push_str("\n**Notes:**\n");
+                md.push_str(&story.notes);
+                md.push_str("\n");
+            }
+            md.push_str("\n---\n\n");
+        }
+
+        md
+    }
+
+    pub fn ralph_dir(working_dir: &Path) -> PathBuf {
+        working_dir.join(".atomcode").join("ralph")
+    }
+
+    pub fn prd_path(working_dir: &Path) -> PathBuf {
+        Self::ralph_dir(working_dir).join("prd.json")
+    }
+
+    pub fn progress_path(working_dir: &Path) -> PathBuf {
+        Self::ralph_dir(working_dir).join("progress.md")
+    }
+}
