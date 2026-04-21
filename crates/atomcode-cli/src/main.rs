@@ -31,7 +31,7 @@ use atomcode_core::tool::list_dir::ListDirTool;
 use atomcode_core::tool::web_search::WebSearchTool;
 use atomcode_core::tool::web_fetch::WebFetchTool;
 use atomcode_core::tool::search_replace::SearchReplaceTool;
-use atomcode_core::ralph::tools::{RalphTools, RalphStartTool, RalphStatusTool, RalphUpdateTool};
+use atomcode_core::ralph::tools::{RalphTools, RalphStartTool, RalphStatusTool, RalphUpdateTool, RalphPauseTool, RalphResumeTool};
 
 use atomcode_core::auth;
 
@@ -633,11 +633,13 @@ async fn run() -> Result<i32> {
     if enabled("search_replace") { tool_registry.register(Box::new(SearchReplaceTool)); }
     
     // Register Ralph tools
-    if enabled("ralph_start") || enabled("ralph_status") || enabled("ralph_update") {
+    if enabled("ralph_start") || enabled("ralph_status") || enabled("ralph_update") || enabled("ralph_pause") || enabled("ralph_resume") {
         let ralph_tools = Arc::new(RwLock::new(Some(RalphTools::new())));
         if enabled("ralph_start") { tool_registry.register(Box::new(RalphStartTool::new(ralph_tools.clone()))); }
         if enabled("ralph_status") { tool_registry.register(Box::new(RalphStatusTool::new(ralph_tools.clone()))); }
-        if enabled("ralph_update") { tool_registry.register(Box::new(RalphUpdateTool::new(ralph_tools))); }
+        if enabled("ralph_update") { tool_registry.register(Box::new(RalphUpdateTool::new(ralph_tools.clone()))); }
+        if enabled("ralph_pause") { tool_registry.register(Box::new(RalphPauseTool::new(ralph_tools.clone()))); }
+        if enabled("ralph_resume") { tool_registry.register(Box::new(RalphResumeTool::new(ralph_tools))); }
     }
     
     let tool_context = ToolContext::new(working_dir.clone());

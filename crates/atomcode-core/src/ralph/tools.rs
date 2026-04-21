@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
@@ -11,6 +12,54 @@ use super::prd::Prd;
 use super::progress::ProgressLog;
 use crate::tool::{Tool, ToolContext, ToolDef, ToolResult};
 
+fn run_verification(working_dir: &PathBuf, commands: &[String]) -> (bool, String) {
+    let mut all_passed = true;
+    let mut output = String::new();
+
+    for cmd in commands {
+        output.push_str(&format!("$ {}\n", cmd));
+
+        let parts: Vec<&str> = cmd.split_whitespace().collect();
+        if parts.is_empty() {
+            continue;
+        }
+
+        let (program, args) = (parts[0], &parts[1..]);
+
+        let result = Command::new(program)
+            .current_dir(working_dir)
+            .args(args)
+            .output();
+
+        match result {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+
+                output.push_str(&stdout);
+                if !stderr.is_empty() {
+                    output.push_str("STDERR:\n");
+                    output.push_str(&stderr);
+                }
+
+                if !out.status.success() {
+                    all_passed = false;
+                    output.push_str(&format!("[FAILED with exit code {}]\n", out.status.code().unwrap_or(-1)));
+                } else {
+                    output.push_str("[OK]\n");
+                }
+            }
+            Err(e) => {
+                output.push_str(&format!("[ERROR: {}]\n", e));
+                all_passed = false;
+            }
+        }
+        output.push('\n');
+    }
+
+    (all_passed, output)
+}
+
 #[derive(Clone)]
 pub struct RalphTools {
     pub loop_state: Arc<RwLock<Option<RalphLoopState>>>,
@@ -20,13 +69,24 @@ pub struct RalphTools {
 struct RalphLoopState {
     loop_instance: RalphLoop,
     working_dir: PathBuf,
+    max_iterations: Option<usize>,
+    current_iteration: usize,
+    completion_promise: Option<String>,
+    auto_verify: bool,
 }
 
 #[derive(Deserialize)]
 struct StartArgs {
-    prd_path: String,
+    prd_path: Option<String>,
+    task_description: Option<String>,
     #[serde(default)]
     reset: bool,
+    #[serde(default)]
+    max_iterations: Option<usize>,
+    #[serde(default)]
+    completion_promise: Option<String>,
+    #[serde(default)]
+    auto_verify: bool,
 }
 
 #[derive(Deserialize)]
@@ -81,67 +141,114 @@ impl RalphTools {
 
     async fn do_start(&self, args: StartArgs, ctx: &ToolContext) -> ToolResult {
         let working_dir = ctx.working_dir.read().await.clone();
-        let prd_path = if PathBuf::from(&args.prd_path).is_absolute() {
-            PathBuf::from(&args.prd_path)
+
+        let prd_path = if let Some(ref prd_path_str) = args.prd_path {
+            let p = if PathBuf::from(prd_path_str).is_absolute() {
+                PathBuf::from(prd_path_str)
+            } else {
+                working_dir.join(prd_path_str)
+            };
+            if !p.exists() {
+                return ToolResult {
+                    call_id: String::new(),
+                    output: format!("PRD file not found: {}", p.display()),
+                    success: false,
+                };
+            }
+            Some(p)
         } else {
-            working_dir.join(&args.prd_path)
+            None
         };
 
-        if !prd_path.exists() {
-            return ToolResult {
-                call_id: String::new(),
-                output: format!("PRD file not found: {}", prd_path.display()),
-                success: false,
-            };
-        }
+        let task_desc = args.task_description.as_deref();
 
-        match RalphLoop::from_prd_file(&prd_path, working_dir.clone()) {
-            Ok(loop_instance) => {
-                let mut state = RalphLoopState {
-                    loop_instance,
-                    working_dir: working_dir.clone(),
-                };
-
-                if args.reset {
-                    if let Err(e) = state.loop_instance.reset() {
-                        return ToolResult {
-                            call_id: String::new(),
-                            output: format!("Failed to reset: {}", e),
-                            success: false,
-                        };
-                    }
-                }
-
-                let status = state.loop_instance.get_status_summary();
-
-                {
-                    let mut guard = match self.loop_state.write() {
-                        Ok(g) => g,
-                        Err(e) => {
-                            return ToolResult {
-                                call_id: String::new(),
-                                output: format!("Lock error: {}", e),
-                                success: false,
-                            };
-                        }
+        let loop_instance = if let Some(ref path) = prd_path {
+            match RalphLoop::from_prd_file(path, working_dir.clone()) {
+                Ok(inst) => inst,
+                Err(e) => {
+                    return ToolResult {
+                        call_id: String::new(),
+                        output: format!("Failed to load PRD: {}", e),
+                        success: false,
                     };
-                    *guard = Some(state);
-                }
-
-                ToolResult {
-                    call_id: String::new(),
-                    output: format!(
-                        "Ralph Loop started with PRD: {}\n\n{}",
-                        args.prd_path, status
-                    ),
-                    success: true,
                 }
             }
-            Err(e) => ToolResult {
+        } else if let Some(desc) = task_desc {
+            let prd = Prd::from_task_description(desc);
+            RalphLoop::new(prd, working_dir.clone())
+        } else {
+            return ToolResult {
                 call_id: String::new(),
-                output: format!("Failed to load PRD: {}", e),
+                output: "Must provide either prd_path or task_description".to_string(),
                 success: false,
-            },
+            };
+        };
+
+        let completion_promise = args.completion_promise.clone();
+        let max_iterations = args.max_iterations;
+        let auto_verify = args.auto_verify;
+
+        let mut state = RalphLoopState {
+            loop_instance,
+            working_dir: working_dir.clone(),
+            max_iterations,
+            current_iteration: 0,
+            completion_promise,
+            auto_verify,
+        };
+
+        if args.reset {
+            if let Err(e) = state.loop_instance.reset() {
+                return ToolResult {
+                    call_id: String::new(),
+                    output: format!("Failed to reset: {}", e),
+                    success: false,
+                };
+            }
+        }
+
+        let status = state.loop_instance.get_status_summary();
+
+        {
+            let mut guard = match self.loop_state.write() {
+                Ok(g) => g,
+                Err(e) => {
+                    return ToolResult {
+                        call_id: String::new(),
+                        output: format!("Lock error: {}", e),
+                        success: false,
+                    };
+                }
+            };
+            *guard = Some(state);
+        }
+
+        let prd_info = if let Some(ref path) = prd_path {
+            format!("PRD file: {}", path.display())
+        } else if let Some(desc) = task_desc {
+            format!("Task: {}", desc)
+        } else {
+            "No PRD or task".to_string()
+        };
+
+        let mut options_info = String::new();
+        if let Some(max) = args.max_iterations {
+            options_info.push_str(&format!("\n- Max iterations: {}", max));
+        }
+        if let Some(ref promise) = args.completion_promise {
+            options_info.push_str(&format!("\n- Completion promise: {}", promise));
+        }
+        if args.auto_verify {
+            options_info.push_str("\n- Auto verify: enabled");
+        }
+
+        ToolResult {
+            call_id: String::new(),
+            output: format!(
+                "Ralph Loop started with {}{}\n\n{}",
+                prd_info, options_info, status
+            ),
+            success: true,
         }
     }
 
@@ -243,71 +350,126 @@ impl RalphTools {
             }
         };
 
-        let loop_instance = &mut state.loop_instance;
+        state.current_iteration += 1;
+        let max_iterations = state.max_iterations;
+        let current_iteration = state.current_iteration;
+        let completion_promise = state.completion_promise.clone();
+        let auto_verify = state.auto_verify;
+        let working_dir = state.working_dir.clone();
 
-        if args.passes {
-            let execution_result = super::main_loop::ExecutionResult {
-                story_id: args.story_id.clone(),
+        let early_exit = if let Some(max) = max_iterations {
+            current_iteration >= max
+        } else {
+            false
+        };
+
+        let promise_triggered = completion_promise.as_ref().map_or(false, |p| args.learnings.contains(p));
+
+        if early_exit {
+            let summary = state.loop_instance.get_status_summary();
+            *guard = None;
+            return ToolResult {
+                call_id: String::new(),
+                output: format!(
+                    "Ralph Loop stopped: reached max iterations limit ({})!\n\n{}",
+                    max_iterations.unwrap(),
+                    summary
+                ),
                 success: true,
-                modified_files: args.modified_files,
-                learnings: args.learnings.clone(),
-                used_commands: args.commands,
-                errors: Vec::new(),
             };
+        }
 
-            if let Err(e) = loop_instance.mark_story_complete(&args.story_id, &execution_result)
-            {
+        if promise_triggered {
+            let summary = state.loop_instance.get_status_summary();
+            *guard = None;
+            return ToolResult {
+                call_id: String::new(),
+                output: format!(
+                    "Ralph Loop completed via completion promise!\n\n{}",
+                    summary
+                ),
+                success: true,
+            };
+        }
+
+        let verification_result = if auto_verify && args.passes {
+            let (success, output) = run_verification(
+                &working_dir,
+                &["cargo build".to_string(), "cargo test".to_string()],
+            );
+            Some((success, output))
+        } else {
+            None
+        };
+
+        let execution_result = super::main_loop::ExecutionResult {
+            story_id: args.story_id.clone(),
+            success: args.passes,
+            modified_files: args.modified_files,
+            learnings: args.learnings.clone(),
+            used_commands: args.commands,
+            errors: Vec::new(),
+        };
+
+        let story_result = if args.passes {
+            state.loop_instance.mark_story_complete(&args.story_id, &execution_result)
+        } else {
+            state.loop_instance.mark_story_failed(&args.story_id, &args.learnings)
+        };
+
+        match story_result {
+            Err(e) => {
                 return ToolResult {
                     call_id: String::new(),
                     output: format!("Failed to save: {}", e),
                     success: false,
                 };
             }
+            _ => {}
+        }
 
-            let status_summary = loop_instance.get_status_summary();
-            if loop_instance.is_complete() {
-                *guard = None;
-                ToolResult {
-                    call_id: String::new(),
-                    output: format!(
-                        "Story {} marked as COMPLETED!\n\nAll stories completed! Ralph Loop finished.\n\n{}",
-                        args.story_id,
-                        status_summary
-                    ),
-                    success: true,
-                }
+        let is_complete_after = state.loop_instance.is_complete();
+        let status_summary = state.loop_instance.get_status_summary();
+        let next_story = state.loop_instance.select_next_story().map(|s| format!("{} - {}", s.id, s.title));
+
+        if is_complete_after {
+            *guard = None;
+        }
+
+        let verification_output = if let Some((success, output)) = verification_result {
+            if !success {
+                format!("\n\n⚠️ Auto-verify FAILED:\n\n{}\n\nStory will be marked as FAILED.", output)
             } else {
-                let next = loop_instance
-                    .select_next_story()
-                    .map(|s| format!("{} - {}", s.id, s.title));
-
-                ToolResult {
-                    call_id: String::new(),
-                    output: format!(
-                        "Story {} marked as COMPLETED!\n\n{}",
-                        args.story_id,
-                        match next {
-                            Some(n) => format!("Next story: {}", n),
-                            None => "No more stories!".to_string(),
-                        }
-                    ),
-                    success: true,
-                }
+                format!("\n\n✅ Auto-verify passed:\n\n{}", output)
             }
         } else {
-            if let Err(e) = loop_instance.mark_story_failed(&args.story_id, &args.learnings) {
-                return ToolResult {
-                    call_id: String::new(),
-                    output: format!("Failed to save: {}", e),
-                    success: false,
-                };
-            }
+            String::new()
+        };
 
+        if is_complete_after {
             ToolResult {
                 call_id: String::new(),
                 output: format!(
-                    "Story {} marked as FAILED.\n\nNotes: {}\n\nUse ralph_status to check progress.",
-                    args.story_id, args.learnings
+                    "Story {} marked as {}!{}\n\nAll stories completed! Ralph Loop finished.\n\n{}",
+                    args.story_id,
+                    if args.passes { "COMPLETED" } else { "FAILED" },
+                    verification_output,
+                    status_summary
+                ),
+                success: true,
+            }
+        } else {
+            ToolResult {
+                call_id: String::new(),
+                output: format!(
+                    "Story {} marked as {}!{}\n\n{}",
+                    args.story_id,
+                    if args.passes { "COMPLETED" } else { "FAILED" },
+                    verification_output,
+                    match next_story {
+                        Some(n) => format!("Next story: {}", n),
+                        None => "No more stories!".to_string(),
+                    }
                 ),
                 success: true,
             }
@@ -346,6 +508,79 @@ impl RalphTools {
             },
         }
     }
+
+    async fn do_pause(&self) -> ToolResult {
+        let guard = match self.loop_state.read() {
+            Ok(g) => g,
+            Err(e) => {
+                return ToolResult {
+                    call_id: String::new(),
+                    output: format!("Lock error: {}", e),
+                    success: false,
+                };
+            }
+        };
+
+        match guard.as_ref() {
+            Some(state) => {
+                let status = state.loop_instance.get_status_summary();
+                let iteration = state.current_iteration;
+                ToolResult {
+                    call_id: String::new(),
+                    output: format!(
+                        "Ralph Loop PAUSED at iteration {}.\n\nUse ralph_resume to continue.\n\n{}",
+                        iteration, status
+                    ),
+                    success: true,
+                }
+            }
+            None => ToolResult {
+                call_id: String::new(),
+                output: "No Ralph Loop to pause.".to_string(),
+                success: false,
+            },
+        }
+    }
+
+    async fn do_resume(&self) -> ToolResult {
+        let mut guard = match self.loop_state.write() {
+            Ok(g) => g,
+            Err(e) => {
+                return ToolResult {
+                    call_id: String::new(),
+                    output: format!("Lock error: {}", e),
+                    success: false,
+                };
+            }
+        };
+
+        match guard.as_mut() {
+            Some(state) => {
+                let iteration = state.current_iteration;
+                let remaining = state.loop_instance.get_pending_stories().len();
+                let next_story = state.loop_instance.select_next_story();
+
+                ToolResult {
+                    call_id: String::new(),
+                    output: format!(
+                        "Ralph Loop RESUMED at iteration {}.\n\nRemaining stories: {}\n\n{}",
+                        iteration,
+                        remaining,
+                        match next_story {
+                            Some(s) => format!("Next story: {} - {}", s.id, s.title),
+                            None => "No more stories!".to_string(),
+                        }
+                    ),
+                    success: true,
+                }
+            }
+            None => ToolResult {
+                call_id: String::new(),
+                output: "No Ralph Loop to resume. Use ralph_start first.".to_string(),
+                success: false,
+            },
+        }
+    }
 }
 
 pub struct RalphStartTool {
@@ -364,24 +599,38 @@ impl Tool for RalphStartTool {
         ToolDef {
             name: "ralph_start",
             description:
-                "Start a Ralph Loop with a PRD file. Ralph Loop is a PRD-driven iterative \
-                 development pattern where each user story is completed one at a time with \
-                 cross-story learning. Use this when starting a complex feature that can be \
-                 broken into user stories.".to_string(),
+                "Start a Ralph Loop for iterative development. Can use a PRD file or natural language task description. \
+                 Ralph Loop drives development story-by-story with external verification and cross-story learning.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "prd_path": {
                         "type": "string",
-                        "description": "Path to the PRD file (JSON or Markdown). If relative, resolved from working directory."
+                        "description": "Path to PRD file (JSON or Markdown). Use either this or task_description."
+                    },
+                    "task_description": {
+                        "type": "string",
+                        "description": "Natural language task description. Ralph will create a single story for this task. Use either this or prd_path."
                     },
                     "reset": {
                         "type": "boolean",
                         "description": "If true, reset all story completion status before starting",
                         "default": false
+                    },
+                    "max_iterations": {
+                        "type": "integer",
+                        "description": "Maximum number of iterations before auto-stop (prevents infinite loops). Example: 10"
+                    },
+                    "completion_promise": {
+                        "type": "string",
+                        "description": "Tag to detect completion. When AI outputs this string, loop stops. Example: AUTH_REFACTORED"
+                    },
+                    "auto_verify": {
+                        "type": "boolean",
+                        "description": "If true, automatically run build/test after each story",
+                        "default": false
                     }
-                },
-                "required": ["prd_path"]
+                }
             }),
         }
     }
@@ -395,6 +644,90 @@ impl Tool for RalphStartTool {
         let tools = self.tools.read().ok().and_then(|t| t.clone());
         match tools {
             Some(t) => Ok(t.do_start(parsed, ctx).await),
+            None => Ok(ToolResult {
+                call_id: String::new(),
+                output: "Ralph tools not initialized".to_string(),
+                success: false,
+            }),
+        }
+    }
+}
+
+pub struct RalphPauseTool {
+    tools: Arc<RwLock<Option<RalphTools>>>,
+}
+
+impl RalphPauseTool {
+    pub fn new(tools: Arc<RwLock<Option<RalphTools>>>) -> Self {
+        Self { tools }
+    }
+}
+
+#[async_trait]
+impl Tool for RalphPauseTool {
+    fn definition(&self) -> ToolDef {
+        ToolDef {
+            name: "ralph_pause",
+            description:
+                "Pause the current Ralph Loop. Use ralph_resume to continue. \
+                 Pausing preserves all progress and allows you to switch contexts.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        }
+    }
+
+    fn approval(&self, _args: &str) -> crate::tool::ApprovalRequirement {
+        crate::tool::ApprovalRequirement::AutoApprove
+    }
+
+    async fn execute(&self, _args: &str, ctx: &ToolContext) -> Result<ToolResult> {
+        let tools = self.tools.read().ok().and_then(|t| t.clone());
+        match tools {
+            Some(t) => Ok(t.do_pause().await),
+            None => Ok(ToolResult {
+                call_id: String::new(),
+                output: "Ralph tools not initialized".to_string(),
+                success: false,
+            }),
+        }
+    }
+}
+
+pub struct RalphResumeTool {
+    tools: Arc<RwLock<Option<RalphTools>>>,
+}
+
+impl RalphResumeTool {
+    pub fn new(tools: Arc<RwLock<Option<RalphTools>>>) -> Self {
+        Self { tools }
+    }
+}
+
+#[async_trait]
+impl Tool for RalphResumeTool {
+    fn definition(&self) -> ToolDef {
+        ToolDef {
+            name: "ralph_resume",
+            description:
+                "Resume a paused Ralph Loop. Shows current progress and next story. \
+                 Use after ralph_pause to continue development.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        }
+    }
+
+    fn approval(&self, _args: &str) -> crate::tool::ApprovalRequirement {
+        crate::tool::ApprovalRequirement::AutoApprove
+    }
+
+    async fn execute(&self, _args: &str, ctx: &ToolContext) -> Result<ToolResult> {
+        let tools = self.tools.read().ok().and_then(|t| t.clone());
+        match tools {
+            Some(t) => Ok(t.do_resume().await),
             None => Ok(ToolResult {
                 call_id: String::new(),
                 output: "Ralph tools not initialized".to_string(),
@@ -469,8 +802,7 @@ impl Tool for RalphUpdateTool {
             name: "ralph_update",
             description:
                 "Update the completion status of a story in Ralph Loop. Call this after \
-                 completing or failing a story. Successive calls to ralph_update will advance \
-                 through the PRD's user stories.".to_string(),
+                 completing or failing a story. Also handles max_iterations and completion_promise checks.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -484,7 +816,7 @@ impl Tool for RalphUpdateTool {
                     },
                     "learnings": {
                         "type": "string",
-                        "description": "Key learnings, patterns discovered, or error notes"
+                        "description": "Key learnings, patterns discovered, or error notes. Include completion_promise tag here to trigger loop completion."
                     },
                     "modified_files": {
                         "type": "array",

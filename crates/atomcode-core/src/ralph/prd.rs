@@ -183,4 +183,48 @@ impl Prd {
     pub fn progress_path(working_dir: &Path) -> PathBuf {
         Self::ralph_dir(working_dir).join("progress.md")
     }
+
+    pub fn from_task_description(description: &str) -> Self {
+        let branch_name = Self::generate_branch_name(description);
+        let story = UserStory {
+            id: "US-001".to_string(),
+            title: description.to_string(),
+            acceptance_criteria: vec![
+                "Task implementation completed".to_string(),
+                "Code compiles successfully".to_string(),
+                "Basic functionality verified".to_string(),
+            ],
+            priority: 1,
+            passes: false,
+            notes: String::new(),
+        };
+
+        let mut prd = Self::new(branch_name);
+        prd.add_story(story);
+        prd
+    }
+
+    fn generate_branch_name(task: &str) -> String {
+        let words: Vec<&str> = task
+            .split_whitespace()
+            .take(4)
+            .collect();
+
+        let slug = words
+            .iter()
+            .map(|w| {
+                w.chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .collect::<String>()
+                    .to_lowercase()
+            })
+            .collect::<Vec<_>>()
+            .join("-");
+
+        if slug.is_empty() {
+            "feature/ralph-loop".to_string()
+        } else {
+            format!("feature/{}", slug)
+        }
+    }
 }
