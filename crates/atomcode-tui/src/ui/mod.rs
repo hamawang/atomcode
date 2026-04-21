@@ -197,7 +197,7 @@ fn render_selection_highlight(frame: &mut Frame, sel: &TextSelection, chat_area:
     let area_top = chat_area.y;
     let area_bottom = chat_area.y + chat_area.height;
 
-    let sel_bg = theme::rgb(40, 80, 160);  // Selection blue - works on both themes
+    let sel_bg = theme::rgb(198, 245, 198);  // Very light green - eye-friendly selection
     let sel_fg = theme::text_primary();
 
     // Clamp row range to chat area — leave 1-row gap before input box
