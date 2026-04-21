@@ -1,3 +1,4 @@
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -97,19 +98,41 @@ impl RemediationError {
         let mut out = String::new();
         out.push_str("[remediation]\n");
         out.push_str(&format!("category: {}\n", self.category.as_str()));
-        out.push_str(&format!("summary: {}\n", self.summary));
+
+        for (line_idx, line) in self.summary.lines().enumerate() {
+            if line_idx == 0 {
+                out.push_str(&format!("summary: {}\n", line));
+            } else {
+                out.push_str(&format!("         {}\n", line));
+            }
+        }
+
         if !self.actions.is_empty() {
             out.push_str("actions:\n");
             for (idx, action) in self.actions.iter().enumerate() {
-                out.push_str(&format!("  {}. {}\n", idx + 1, action));
+                let mut lines = action.lines();
+                if let Some(first_line) = lines.next() {
+                    out.push_str(&format!("  {}. {}\n", idx + 1, first_line));
+                    for line in lines {
+                        out.push_str(&format!("      {}\n", line));
+                    }
+                }
             }
         }
+
         if !self.diagnostics.is_empty() {
             out.push_str("diagnostics:\n");
             for item in &self.diagnostics {
-                out.push_str(&format!("  - {}\n", item));
+                let mut lines = item.lines();
+                if let Some(first_line) = lines.next() {
+                    out.push_str(&format!("  - {}\n", first_line));
+                    for line in lines {
+                        out.push_str(&format!("    {}\n", line));
+                    }
+                }
             }
         }
+
         out
     }
 }
@@ -205,10 +228,10 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         // Strip model-added tail/head pipes — framework's truncation handles output length.
         parsed.command = strip_output_pipes(&parsed.command);
         let preflight = rust_command_preflight(&parsed.command);
-        if let Some(rewritten) = preflight.rewritten_command.clone() {
+        if let Some(rewritten) = preflight.rewritten_command {
             parsed.command = rewritten;
         }
-        if let Some(remediation) = preflight.remediation.clone() {
+        if let Some(remediation) = preflight.remediation {
             return Ok(ToolResult {
                 call_id: String::new(),
                 output: remediation.render(),
@@ -606,7 +629,12 @@ fn first_command_token(command: &str) -> Option<(usize, usize, String)> {
     let (_, first) = chars.next()?;
     if first == '"' || first == '\'' {
         let quote = first;
-        for (idx, ch) in chars {
+        let mut iter = chars;
+        while let Some((idx, ch)) = iter.next() {
+            if ch == '\\' {
+                iter.next();
+                continue;
+            }
             if ch == quote {
                 let start = trimmed_start + 1;
                 let end = trimmed_start + idx;
@@ -674,12 +702,20 @@ fn find_rust_tool_in_user_home(tool_name: &str) -> Option<std::path::PathBuf> {
     }
 }
 
+static CACHED_PATH: OnceLock<Vec<std::path::PathBuf>> = OnceLock::new();
+
+fn get_cached_path() -> &'static Vec<std::path::PathBuf> {
+    CACHED_PATH.get_or_init(|| {
+        match std::env::var_os("PATH") {
+            Some(path) => std::env::split_paths(&path).collect(),
+            None => Vec::new(),
+        }
+    })
+}
+
 fn prepend_to_path(dir: &std::path::Path) -> Option<std::ffi::OsString> {
-    let existing = std::env::var_os("PATH");
     let mut parts = vec![dir.to_path_buf()];
-    if let Some(path) = existing.as_ref() {
-        parts.extend(std::env::split_paths(path));
-    }
+    parts.extend(get_cached_path().clone());
     std::env::join_paths(parts).ok()
 }
 
@@ -688,19 +724,29 @@ fn which_on_path(cmd: &str) -> Option<std::path::PathBuf> {
         let p = std::path::PathBuf::from(cmd);
         return if p.is_file() { Some(p) } else { None };
     }
-    let path_var = std::env::var_os("PATH")?;
+    let cached_path = get_cached_path();
+    if cached_path.is_empty() {
+        return None;
+    }
     let exts: Vec<String> = if cfg!(windows) {
         std::env::var("PATHEXT")
             .unwrap_or_else(|_| ".EXE;.BAT;.CMD;.COM".to_string())
             .split(';')
+            .map(|s| s.trim())
             .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
+            .map(|s| {
+                if s.starts_with('.') {
+                    s.to_string()
+                } else {
+                    format!(".{}", s)
+                }
+            })
             .chain(std::iter::once(String::new()))
             .collect()
     } else {
         vec![String::new()]
     };
-    for dir in std::env::split_paths(&path_var) {
+    for dir in cached_path {
         for ext in &exts {
             let candidate = dir.join(format!("{}{}", cmd, ext));
             if candidate.is_file() {
@@ -1005,6 +1051,18 @@ mod preflight_tests {
     }
 
     #[test]
+    fn first_token_parses_quoted_executable_with_escaped_quotes() {
+        let (start, end, token) = first_command_token("\"C:\\Program Files\\cargo\\bin\\cargo\" check").expect("token");
+        assert_eq!(token, "C:\\Program Files\\cargo\\bin\\cargo");
+    }
+
+    #[test]
+    fn first_token_parses_single_quoted_executable_with_escaped_quotes() {
+        let (start, end, token) = first_command_token("'/path/with\\'quotes/file' cargo").expect("token");
+        assert_eq!(token, "/path/with\\'quotes/file");
+    }
+
+    #[test]
     fn rust_tool_name_normalizes_exe_suffix() {
         assert_eq!(normalize_rust_tool_name("cargo.exe"), Some("cargo"));
         assert_eq!(normalize_rust_tool_name("rustc"), Some("rustc"));
@@ -1142,5 +1200,36 @@ mod preflight_tests {
         assert!(rendered.contains("  2. second"));
         assert!(rendered.contains("  - diag-a"));
         assert!(rendered.contains("  - diag-b"));
+    }
+
+    #[test]
+    fn remediation_render_handles_multiline_content() {
+        let remediation = RemediationError {
+            category: RemediationCategory::UnknownError,
+            summary: "First line of summary\nSecond line with more details\nThird line".to_string(),
+            actions: vec![
+                "First action\nwith multiple\nlines of instruction".to_string(),
+                "Second action single line".to_string(),
+            ],
+            diagnostics: vec![
+                "First diagnostic\nwith an extra line\nand another one".to_string(),
+                "Single line diagnostic".to_string(),
+            ],
+        };
+        let rendered = remediation.render();
+
+        assert!(rendered.contains("summary: First line of summary"));
+        assert!(rendered.contains("         Second line with more details"));
+        assert!(rendered.contains("         Third line"));
+
+        assert!(rendered.contains("  1. First action"));
+        assert!(rendered.contains("      with multiple"));
+        assert!(rendered.contains("      lines of instruction"));
+        assert!(rendered.contains("  2. Second action single line"));
+
+        assert!(rendered.contains("  - First diagnostic"));
+        assert!(rendered.contains("    with an extra line"));
+        assert!(rendered.contains("    and another one"));
+        assert!(rendered.contains("  - Single line diagnostic"));
     }
 }
