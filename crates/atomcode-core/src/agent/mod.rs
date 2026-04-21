@@ -216,6 +216,15 @@ pub(crate) struct DisciplineState {
     pub last_diagnosed_error: String,
 }
 
+/// Ralph Loop configuration.
+#[derive(Clone)]
+pub struct RalphConfig {
+    pub max_iterations: Option<usize>,
+    pub completion_promise: Option<String>,
+    pub auto_verify: bool,
+    pub current_iteration: usize,
+}
+
 /// The agent loop state.
 pub struct AgentLoop {
     // Core components
@@ -276,6 +285,11 @@ pub struct AgentLoop {
 
     /// Last git checkpoint ref (SHA) for /undo rollback.
     pub last_checkpoint: Option<String>,
+
+    /// Ralph Loop state (when active).
+    pub ralph_loop: Option<crate::ralph::RalphLoop>,
+    /// Ralph Loop configuration.
+    pub ralph_config: Option<RalphConfig>,
 
     /// Most recently edited file (absolute path). Injected as full content in system prompt
     /// so the model doesn't need to re-read it next turn. Capped at ~6K tokens.
@@ -459,6 +473,8 @@ impl AgentLoop {
             current_tool_name: String::new(),
             prev_turn_edited_files: Vec::new(),
             last_checkpoint: None,
+            ralph_loop: None,
+            ralph_config: None,
             active_file: None,
             pending_input: None,
             planning_phase: false,
@@ -622,7 +638,7 @@ impl AgentLoop {
             .map(|g| g.clone())
             .unwrap_or_else(|_| PathBuf::from("."));
 
-        let ralph_loop = if let Some(ref path) = prd_path {
+        let loop_instance = if let Some(ref path) = prd_path {
             let full_path = if PathBuf::from(path).is_absolute() {
                 PathBuf::from(path)
             } else {
@@ -647,16 +663,31 @@ impl AgentLoop {
             return;
         };
 
+        let pending_count = loop_instance.get_pending_stories().len();
+
+        let completion_promise_clone = completion_promise.clone();
+        let max_iterations_clone = max_iterations;
+
+        let config = RalphConfig {
+            max_iterations: max_iterations_clone,
+            completion_promise,
+            auto_verify,
+            current_iteration: 0,
+        };
+
+        self.ralph_loop = Some(loop_instance);
+        self.ralph_config = Some(config);
+
         let mut init_msg = String::from("**Ralph Loop Started!**\n\n");
         if let Some(ref path) = prd_path {
             init_msg.push_str(&format!("PRD File: {}\n", path));
         } else if let Some(ref desc) = task_description {
             init_msg.push_str(&format!("Task: {}\n", desc));
         }
-        if let Some(max) = max_iterations {
+        if let Some(max) = max_iterations_clone {
             init_msg.push_str(&format!("Max Iterations: {}\n", max));
         }
-        if let Some(ref promise) = completion_promise {
+        if let Some(ref promise) = completion_promise_clone {
             init_msg.push_str(&format!("Completion Promise: {}\n", promise));
         }
         if auto_verify {
@@ -664,35 +695,41 @@ impl AgentLoop {
         }
         init_msg.push_str("\n");
 
-        let pending_count = ralph_loop.get_pending_stories().len();
         if pending_count > 0 {
             init_msg.push_str(&format!("**{} user stories pending.**\n\n", pending_count));
             init_msg.push_str("Stories:\n");
-            for story in ralph_loop.get_pending_stories().iter().take(5) {
+            for story in self.ralph_loop.as_ref().unwrap().get_pending_stories().iter().take(5) {
                 init_msg.push_str(&format!("- **{}**: {}\n", story.id, story.title));
             }
             if pending_count > 5 {
                 init_msg.push_str(&format!("... and {} more\n", pending_count - 5));
             }
+            init_msg.push_str("\n**Working on first story now...**\n");
         } else {
-            init_msg.push_str("No pending stories found in PRD.\n");
+            init_msg.push_str("No pending stories found.\n");
         }
 
         let _ = self.event_tx.send(AgentEvent::TextDelta(init_msg));
 
         if let Some(ref desc) = task_description {
-            let _ = self.event_tx.send(AgentEvent::TextDelta(
-                "\n**Initializing Ralph Loop...**\n\nPlease wait, I'll start working on the task.\n".to_string()
-            ));
+            let stories = self.ralph_loop.as_ref().map(|l| {
+                l.get_pending_stories().iter().take(3)
+                    .map(|s| format!("- **{}**: {} - Acceptance: {:?}", s.id, s.title, s.acceptance_criteria))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }).unwrap_or_default();
+
             self.handle_send_message(format!(
-                "Please help me with the following task:\n{}\n\n\
-                Follow these steps:\n\
-                1. First, analyze the current working directory and understand the project structure.\n\
-                2. Create a PRD file at 'tasks/prd.md' with user stories for this task.\n\
-                3. After creating the PRD, use ralph_start with --prd parameter to start the Ralph Loop.\n\
-                4. Proceed with the first user story using ralph_update.\n\
-                IMPORTANT: You must create the PRD file FIRST before calling ralph_start.",
-                desc
+                "We have started a Ralph Loop for this task:\n{}\n\n\
+                Please follow the Ralph Loop workflow:\n\
+                1. Work on the first user story\n\
+                2. For each story, mark it complete with ralph_update when done\n\
+                3. If a story fails, use ralph_update with passes=false\n\
+                4. After all stories complete, output the completion_promise tag if set\n\n\
+                Current pending stories:\n{}\n\n\
+                Please begin working on the first story now.",
+                desc,
+                stories
             )).await;
         }
     }
