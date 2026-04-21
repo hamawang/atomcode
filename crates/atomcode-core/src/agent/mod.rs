@@ -1504,24 +1504,12 @@ impl AgentLoop {
     /// loses track of what it was doing — inject a short status so it can
     /// resume without re-exploring. Shared by auto and manual compaction.
     fn inject_post_compress_state(&mut self) {
-        let mut state_parts: Vec<String> = Vec::new();
-        if !self.current_task.is_empty() {
-            let task_short: String = self.current_task.chars().take(200).collect();
-            state_parts.push(format!("TASK: {}", task_short));
-        }
-        if !self.files_edited_this_turn.is_empty() {
-            state_parts.push(format!("FILES EDITED: {}", self.files_edited_this_turn.join(", ")));
-        }
-        if !self.files_read_this_turn.is_empty() {
-            let recent: Vec<&str> = self.files_read_this_turn.iter()
-                .rev().take(5).map(|s| s.as_str()).collect();
-            state_parts.push(format!("RECENTLY READ: {}", recent.join(", ")));
-        }
-        if !state_parts.is_empty() {
-            self.conversation.add_user_message(&format!(
-                "[Context was compressed. Here is your current state:]\n{}",
-                state_parts.join("\n")
-            ));
+        if let Some(msg) = build_post_compress_state(
+            &self.current_task,
+            &self.files_edited_this_turn,
+            &self.files_read_this_turn,
+        ) {
+            self.conversation.add_user_message(&msg);
         }
     }
 
@@ -1533,19 +1521,24 @@ impl AgentLoop {
         let before_msgs = self.conversation.messages.len();
         let (content, n_turns) = self.conversation.build_compression_content();
         if content.is_empty() || n_turns == 0 {
-            let _ = self.event_tx.send(AgentEvent::TextDelta(
+            if let Err(e) = self.event_tx.send(AgentEvent::TextDelta(
                 "(nothing to compact — conversation is short)\n".to_string()
-            ));
+            )) {
+                eprintln!("run_compact: failed to emit 'nothing to compact' notice: {}", e);
+            }
             return;
         }
         self.conversation.apply_compression(n_turns, content);
         self.inject_post_compress_state();
         let after_msgs = self.conversation.messages.len();
         let removed = before_msgs.saturating_sub(after_msgs);
-        let _ = self.event_tx.send(AgentEvent::TextDelta(
+        if let Err(e) = self.event_tx.send(AgentEvent::TextDelta(
             format!("(compacted {} turns, {} messages condensed — mechanical)\n",
                     n_turns, removed)
-        ));
+        )) {
+            eprintln!("run_compact: failed to emit compaction result ({} turns, {} msgs): {}",
+                      n_turns, removed, e);
+        }
     }
 
     #[allow(dead_code)]
@@ -1919,6 +1912,105 @@ fn short_path(path: &str) -> String {
         0 | 1 => path.to_string(),
         2 => format!("{}/{}", parts[1], parts[0]),
         _ => format!(".../{}/{}", parts[1], parts[0]),
+    }
+}
+
+/// Build the post-compaction status message injected back into the conversation
+/// so the model can resume without re-exploring. Returns `None` when there is
+/// nothing to say (all inputs empty) — callers should skip the injection then.
+///
+/// Extracted from `AgentLoop::inject_post_compress_state` so the truncation and
+/// formatting logic is testable without constructing a full `AgentLoop`.
+fn build_post_compress_state(
+    current_task: &str,
+    files_edited: &[String],
+    files_read: &[String],
+) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if !current_task.is_empty() {
+        let task_short: String = current_task.chars().take(200).collect();
+        parts.push(format!("TASK: {}", task_short));
+    }
+    if !files_edited.is_empty() {
+        parts.push(format!("FILES EDITED: {}", files_edited.join(", ")));
+    }
+    if !files_read.is_empty() {
+        let recent: Vec<&str> = files_read.iter().rev().take(5).map(|s| s.as_str()).collect();
+        parts.push(format!("RECENTLY READ: {}", recent.join(", ")));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "[Context was compressed. Here is your current state:]\n{}",
+        parts.join("\n")
+    ))
+}
+
+#[cfg(test)]
+mod post_compress_state_tests {
+    use super::build_post_compress_state;
+
+    #[test]
+    fn empty_inputs_return_none() {
+        assert!(build_post_compress_state("", &[], &[]).is_none());
+    }
+
+    #[test]
+    fn task_only_is_emitted() {
+        let out = build_post_compress_state("fix login bug", &[], &[]).unwrap();
+        assert!(out.contains("TASK: fix login bug"));
+        assert!(!out.contains("FILES EDITED"));
+        assert!(!out.contains("RECENTLY READ"));
+    }
+
+    #[test]
+    fn long_task_is_truncated_at_200_chars() {
+        // 250 ASCII chars — chars().take(200) must trim to 200.
+        let long = "a".repeat(250);
+        let out = build_post_compress_state(&long, &[], &[]).unwrap();
+        let task_line = out.lines().find(|l| l.starts_with("TASK: ")).unwrap();
+        let payload = &task_line["TASK: ".len()..];
+        assert_eq!(payload.chars().count(), 200);
+    }
+
+    #[test]
+    fn long_task_truncation_is_char_safe_for_multibyte() {
+        // chars().take() must not split a multi-byte char. 250 "字" (3 bytes each).
+        let long: String = "字".repeat(250);
+        let out = build_post_compress_state(&long, &[], &[]).unwrap();
+        let task_line = out.lines().find(|l| l.starts_with("TASK: ")).unwrap();
+        let payload = &task_line["TASK: ".len()..];
+        assert_eq!(payload.chars().count(), 200);
+    }
+
+    #[test]
+    fn files_edited_formatted_as_comma_list() {
+        let edited = vec!["a.rs".to_string(), "b.rs".to_string()];
+        let out = build_post_compress_state("", &edited, &[]).unwrap();
+        assert!(out.contains("FILES EDITED: a.rs, b.rs"));
+    }
+
+    #[test]
+    fn files_read_shows_last_five_in_reverse_order() {
+        // Reverse + take(5): newest first, at most 5.
+        let read: Vec<String> = (1..=8).map(|i| format!("f{}.rs", i)).collect();
+        let out = build_post_compress_state("", &[], &read).unwrap();
+        let line = out.lines().find(|l| l.starts_with("RECENTLY READ: ")).unwrap();
+        assert_eq!(line, "RECENTLY READ: f8.rs, f7.rs, f6.rs, f5.rs, f4.rs");
+    }
+
+    #[test]
+    fn all_three_parts_combined() {
+        let out = build_post_compress_state(
+            "task x",
+            &["a.rs".to_string()],
+            &["b.rs".to_string()],
+        ).unwrap();
+        assert!(out.starts_with("[Context was compressed. Here is your current state:]\n"));
+        assert!(out.contains("TASK: task x"));
+        assert!(out.contains("FILES EDITED: a.rs"));
+        assert!(out.contains("RECENTLY READ: b.rs"));
     }
 }
 

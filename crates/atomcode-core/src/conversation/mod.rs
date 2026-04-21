@@ -1949,4 +1949,69 @@ mod tests {
         assert_eq!(conv.messages.len(), 1);
         assert_eq!(conv.turn_tracker.turns.len(), 1);
     }
+
+    // --- build_compression_content: covers /compact command branches ---
+
+    #[test]
+    fn compress_empty_conversation_is_noop() {
+        let conv = Conversation::new();
+        let (content, n) = conv.build_compression_content();
+        assert!(content.is_empty());
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn compress_single_message_is_noop() {
+        let mut conv = Conversation::new();
+        conv.add_user_message("hello");
+        let (content, n) = conv.build_compression_content();
+        assert!(content.is_empty(), "1 message is well below KEEP_MESSAGES=20");
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn compress_at_threshold_is_noop() {
+        // Exactly KEEP_MESSAGES (20) should still be a no-op (len <= KEEP).
+        let mut conv = Conversation::new();
+        for i in 0..10 {
+            conv.add_user_message(&format!("u{}", i));
+            conv.messages.push(Message::new(Role::Assistant, "a"));
+            conv.turn_tracker.on_message_added(conv.messages.len() - 1);
+        }
+        assert_eq!(conv.messages.len(), 20);
+        let (content, n) = conv.build_compression_content();
+        assert!(content.is_empty());
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn compress_above_threshold_returns_content() {
+        // 30 messages: 10 rounds compressed, last 20 retained.
+        let mut conv = Conversation::new();
+        for i in 0..15 {
+            conv.add_user_message(&format!("u{}", i));
+            conv.messages.push(Message::new(Role::Assistant, "a"));
+            conv.turn_tracker.on_message_added(conv.messages.len() - 1);
+        }
+        assert_eq!(conv.messages.len(), 30);
+        let (content, n) = conv.build_compression_content();
+        assert!(!content.is_empty());
+        assert_eq!(n, 10, "should remove 30 - 20 = 10 messages");
+    }
+
+    #[test]
+    fn compress_then_apply_shrinks_conversation() {
+        // Integration: what /compact actually runs end-to-end on conversation.
+        let mut conv = Conversation::new();
+        for i in 0..15 {
+            conv.add_user_message(&format!("u{}", i));
+            conv.messages.push(Message::new(Role::Assistant, "a"));
+            conv.turn_tracker.on_message_added(conv.messages.len() - 1);
+        }
+        let before = conv.messages.len();
+        let (content, n) = conv.build_compression_content();
+        conv.apply_compression(n, content);
+        assert_eq!(conv.messages.len(), before - n);
+        assert_eq!(conv.cold_summaries.len(), 1);
+    }
 }
