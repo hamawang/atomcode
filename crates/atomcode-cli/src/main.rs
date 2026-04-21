@@ -333,8 +333,9 @@ async fn run() -> Result<i32> {
     // MCP: connect to configured MCP servers and register their tools.
     // McpManager is stored in _mcp so child processes stay alive until main() exits.
     let _mcp = if !config.mcp_servers.is_empty() {
-        let manager = atomcode_core::mcp::McpManager::start(&config.mcp_servers).await;
+        let mut manager = atomcode_core::mcp::McpManager::start(&config.mcp_servers).await;
         manager.register_tools(&mut tool_registry).await;
+        manager.publish_statuses();
         Some(manager)
     } else {
         None

@@ -9,9 +9,17 @@ pub mod tool;
 pub mod transport;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tokio::sync::Mutex;
+
+/// Global MCP status snapshot, set once after startup.
+static MCP_STATUSES: OnceLock<Vec<McpServerStatus>> = OnceLock::new();
+
+/// Get the MCP server statuses from anywhere (set during startup).
+pub fn get_statuses() -> &'static [McpServerStatus] {
+    MCP_STATUSES.get().map(|v| v.as_slice()).unwrap_or(&[])
+}
 
 use crate::config::McpServerConfig;
 use crate::tool::ToolRegistry;
@@ -19,9 +27,19 @@ use crate::tool::ToolRegistry;
 use client::McpClient;
 use tool::McpTool;
 
+/// Status of a single MCP server connection.
+#[derive(Debug, Clone)]
+pub struct McpServerStatus {
+    pub name: String,
+    pub connected: bool,
+    pub tool_count: usize,
+    pub error: Option<String>,
+}
+
 /// Manages connections to all configured MCP servers.
 pub struct McpManager {
     clients: Vec<Arc<Mutex<McpClient>>>,
+    statuses: Vec<McpServerStatus>,
 }
 
 impl McpManager {
@@ -29,15 +47,20 @@ impl McpManager {
     /// are skipped with a warning printed to stderr.
     pub async fn start(configs: &HashMap<String, McpServerConfig>) -> Self {
         let mut clients = Vec::new();
+        let mut statuses = Vec::new();
 
         for (name, config) in configs {
-            // Validate command is not empty
             if config.command.trim().is_empty() {
                 eprintln!("[mcp] warning: server '{}' has empty command, skipping", name);
+                statuses.push(McpServerStatus {
+                    name: name.clone(),
+                    connected: false,
+                    tool_count: 0,
+                    error: Some("empty command".to_string()),
+                });
                 continue;
             }
 
-            // Warn about potentially dangerous env vars
             for key in config.env.keys() {
                 if matches!(key.as_str(), "LD_PRELOAD" | "DYLD_INSERT_LIBRARIES" | "PATH") {
                     eprintln!("[mcp] warning: server '{}' sets sensitive env var '{}'", name, key);
@@ -48,18 +71,30 @@ impl McpManager {
                 Ok(client) => {
                     eprintln!("[mcp] connected to server: {}", name);
                     clients.push(Arc::new(Mutex::new(client)));
+                    statuses.push(McpServerStatus {
+                        name: name.clone(),
+                        connected: true,
+                        tool_count: 0, // updated after register_tools
+                        error: None,
+                    });
                 }
                 Err(e) => {
                     eprintln!("[mcp] warning: failed to start server '{}': {}", name, e);
+                    statuses.push(McpServerStatus {
+                        name: name.clone(),
+                        connected: false,
+                        tool_count: 0,
+                        error: Some(format!("{}", e)),
+                    });
                 }
             }
         }
 
-        Self { clients }
+        Self { clients, statuses }
     }
 
     /// List tools from all connected servers and register them into the registry.
-    pub async fn register_tools(&self, registry: &mut ToolRegistry) {
+    pub async fn register_tools(&mut self, registry: &mut ToolRegistry) {
         for client_arc in &self.clients {
             let mut client = client_arc.lock().await;
             let server_name = client.server_name.clone();
@@ -80,6 +115,10 @@ impl McpManager {
                     if count > 0 {
                         eprintln!("[mcp] registered {} tools from '{}'", count, server_name);
                     }
+                    // Update status with tool count
+                    if let Some(s) = self.statuses.iter_mut().find(|s| s.name == server_name) {
+                        s.tool_count = count;
+                    }
                 }
                 Err(e) => {
                     eprintln!(
@@ -89,6 +128,16 @@ impl McpManager {
                 }
             }
         }
+    }
+
+    /// Get the status of all configured MCP servers.
+    pub fn statuses(&self) -> &[McpServerStatus] {
+        &self.statuses
+    }
+
+    /// Publish statuses to the global snapshot so /mcp can read them.
+    pub fn publish_statuses(&self) {
+        let _ = MCP_STATUSES.set(self.statuses.clone());
     }
 
     /// Shutdown all MCP server connections.
