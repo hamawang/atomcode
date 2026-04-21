@@ -1523,19 +1523,24 @@ impl AgentLoop {
         let before_msgs = self.conversation.messages.len();
         let (content, n_turns) = self.conversation.build_compression_content();
         if content.is_empty() || n_turns == 0 {
-            let _ = self.event_tx.send(AgentEvent::TextDelta(
+            if let Err(e) = self.event_tx.send(AgentEvent::TextDelta(
                 "(nothing to compact — conversation is short)\n".to_string()
-            ));
+            )) {
+                eprintln!("run_compact: failed to emit 'nothing to compact' notice: {}", e);
+            }
             return;
         }
         self.conversation.apply_compression(n_turns, content);
         self.inject_post_compress_state();
         let after_msgs = self.conversation.messages.len();
         let removed = before_msgs.saturating_sub(after_msgs);
-        let _ = self.event_tx.send(AgentEvent::TextDelta(
+        if let Err(e) = self.event_tx.send(AgentEvent::TextDelta(
             format!("(compacted {} turns, {} messages condensed — mechanical)\n",
                     n_turns, removed)
-        ));
+        )) {
+            eprintln!("run_compact: failed to emit compaction result ({} turns, {} msgs): {}",
+                      n_turns, removed, e);
+        }
     }
 
     #[allow(dead_code)]
