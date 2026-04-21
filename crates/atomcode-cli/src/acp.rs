@@ -244,57 +244,6 @@ impl acp::Agent for AtomCodeAcpAgent {
         Ok(acp::NewSessionResponse::new(acp::SessionId::new(sid)).config_options(Some(opts)))
     }
 
-    async fn load_session(
-        &self,
-        args: acp::LoadSessionRequest,
-    ) -> acp::Result<acp::LoadSessionResponse> {
-        let working_dir = std::fs::canonicalize(&args.cwd).unwrap_or(args.cwd);
-
-        let atom_sid = SessionId::from_string(args.session_id.to_string());
-        let sm = SessionManager::new(&working_dir);
-        let persist = sm.load(&atom_sid).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                acp::Error::resource_not_found(Some(format!("session {atom_sid}")))
-            } else {
-                acp::Error::into_internal_error(e)
-            }
-        })?;
-        let mut conv = Conversation::new();
-        conv.messages = persist.messages.clone();
-
-        let conversation = Arc::new(Mutex::new(conv));
-
-        if self.config.providers.is_empty() {
-            return Err(acp::Error::invalid_params().data(
-                "no providers in config — add a [providers.*] section to ~/.atomcode/config.toml",
-            ));
-        }
-        let provider_key = self.config.default_provider.clone();
-        if !self.config.providers.contains_key(&provider_key) {
-            return Err(acp::Error::invalid_params().data(format!(
-                "default_provider '{provider_key}' is missing from [providers] in config.toml"
-            )));
-        }
-
-        let inner = Arc::new(Mutex::new(AcpSession {
-            working_dir,
-            conversation: conversation.clone(),
-            persist,
-            provider_key: provider_key.clone(),
-        }));
-
-        let sid_key = args.session_id.to_string();
-        let mut sessions = self.sessions.write().await;
-        if sessions.contains_key(&sid_key) {
-            return Err(
-                acp::Error::invalid_params().data("session is already active in this agent process"),
-            );
-        }
-        sessions.insert(sid_key, inner);
-        let opts = acp_provider_config_options(&self.config, &provider_key);
-        Ok(acp::LoadSessionResponse::new().config_options(Some(opts)))
-    }
-
     async fn prompt(&self, args: acp::PromptRequest) -> acp::Result<acp::PromptResponse> {
         let sid_key = args.session_id.to_string();
         let user_text = Self::extract_user_text(&args.prompt);
@@ -509,16 +458,55 @@ impl acp::Agent for AtomCodeAcpAgent {
         Ok(())
     }
 
-    async fn close_session(
+    async fn load_session(
         &self,
-        args: acp::CloseSessionRequest,
-    ) -> acp::Result<acp::CloseSessionResponse> {
-        let key = args.session_id.to_string();
-        if let Some(t) = self.cancel_tokens.write().await.remove(&key) {
-            t.cancel();
+        args: acp::LoadSessionRequest,
+    ) -> acp::Result<acp::LoadSessionResponse> {
+        let working_dir = std::fs::canonicalize(&args.cwd).unwrap_or(args.cwd);
+
+        let atom_sid = SessionId::from_string(args.session_id.to_string());
+        let sm = SessionManager::new(&working_dir);
+        let persist = sm.load(&atom_sid).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                acp::Error::resource_not_found(Some(format!("session {atom_sid}")))
+            } else {
+                acp::Error::into_internal_error(e)
+            }
+        })?;
+        let mut conv = Conversation::new();
+        conv.messages = persist.messages.clone();
+
+        let conversation = Arc::new(Mutex::new(conv));
+
+        if self.config.providers.is_empty() {
+            return Err(acp::Error::invalid_params().data(
+                "no providers in config — add a [providers.*] section to ~/.atomcode/config.toml",
+            ));
         }
-        self.sessions.write().await.remove(&key);
-        Ok(acp::CloseSessionResponse::new())
+        let provider_key = self.config.default_provider.clone();
+        if !self.config.providers.contains_key(&provider_key) {
+            return Err(acp::Error::invalid_params().data(format!(
+                "default_provider '{provider_key}' is missing from [providers] in config.toml"
+            )));
+        }
+
+        let inner = Arc::new(Mutex::new(AcpSession {
+            working_dir,
+            conversation: conversation.clone(),
+            persist,
+            provider_key: provider_key.clone(),
+        }));
+
+        let sid_key = args.session_id.to_string();
+        let mut sessions = self.sessions.write().await;
+        if sessions.contains_key(&sid_key) {
+            return Err(
+                acp::Error::invalid_params().data("session is already active in this agent process"),
+            );
+        }
+        sessions.insert(sid_key, inner);
+        let opts = acp_provider_config_options(&self.config, &provider_key);
+        Ok(acp::LoadSessionResponse::new().config_options(Some(opts)))
     }
 
     async fn set_session_mode(
@@ -563,6 +551,18 @@ impl acp::Agent for AtomCodeAcpAgent {
 
         let opts = acp_provider_config_options(&self.config, &current);
         Ok(acp::SetSessionConfigOptionResponse::new(opts))
+    }
+
+    async fn close_session(
+        &self,
+        args: acp::CloseSessionRequest,
+    ) -> acp::Result<acp::CloseSessionResponse> {
+        let key = args.session_id.to_string();
+        if let Some(t) = self.cancel_tokens.write().await.remove(&key) {
+            t.cancel();
+        }
+        self.sessions.write().await.remove(&key);
+        Ok(acp::CloseSessionResponse::new())
     }
 }
 
