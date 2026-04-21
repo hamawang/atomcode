@@ -175,18 +175,51 @@ pub async fn run(
     // instead of waiting for the user's next keystroke.
     let update_hint = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
     let (wake_tx, wake_rx) = tokio::sync::mpsc::channel::<()>(1);
+
+    // Seed the hint from any prior-session staged upgrade so the user
+    // sees the pending status on the very first frame rather than
+    // waiting for the next poll to rediscover it.
+    if let Ok(Some(pending)) = atomcode_core::self_update::read_pending() {
+        if let Ok(mut g) = update_hint.lock() {
+            *g = Some(pending.version);
+        }
+    }
+
     {
         let slot = update_hint.clone();
+        let wake = wake_tx.clone();
         tokio::spawn(async move {
             let current = format!("v{}", env!("CARGO_PKG_VERSION"));
             if let Some(latest) = atomcode_core::version_check::check_latest(&current).await {
                 if let Ok(mut g) = slot.lock() {
                     *g = Some(latest);
                 }
-                let _ = wake_tx.try_send(());
+                let _ = wake.try_send(());
             }
         });
     }
+
+    // NOTE: the in-process deferred-upgrade poll used to live here. It
+    // was moved out into a detached setsid'd subprocess spawned from
+    // `main.rs` (see `spawn_detached_upgrade_prep`). Rationale: the old
+    // task was tied to this tokio runtime, so any Ctrl+C / quick exit
+    // cancelled the download mid-flight and `pending.json` was never
+    // written — making "exit and restart to auto-upgrade" silently do
+    // nothing. The detached subprocess survives parent exits. Running
+    // both would race on `staged_path` (no temp-rename in
+    // `download_and_verify`), so the in-process copy is gone entirely.
+    //
+    // Trade-off: a session that runs through a whole release cycle
+    // (>1 h) won't re-stage the newer version mid-session. We accept
+    // that — `/upgrade` still works manually, and the update hint from
+    // the one-shot `version_check` above still surfaces the availability.
+
+    // Long-lived progress channel for /upgrade. The sender is cloned
+    // into each spawned upgrade task; the receiver stays in the event
+    // loop's select!. Unbounded because progress events are tiny and
+    // we never want the upgrade task to block on UI backpressure.
+    let (upgrade_tx, upgrade_rx) =
+        tokio::sync::mpsc::unbounded_channel::<atomcode_core::self_update::UpgradeEvent>();
 
     let ctx = LoopCtx {
         config,
@@ -201,6 +234,8 @@ pub async fn run(
         update_hint,
         wake_rx,
         reader: reader_handle,
+        upgrade_tx,
+        upgrade_rx,
     };
 
     let result = run_loop(ctx, renderer.as_mut()).await;
