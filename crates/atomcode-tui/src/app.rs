@@ -2137,6 +2137,43 @@ impl App {
                     self.conversation.finalize_stream();
                 }
             }
+            "/ralph" => {
+                self.conversation.push_delta(
+                    "**Ralph Loop - PRD-Driven Development**\n\n\
+                    \n\
+                    Ralph Loop 是基于 PRD 的迭代开发模式。\n\n\
+                    **使用方法：**\n\n\
+                    1. **使用 PRD 文件启动：**\n\
+                    ```\n\
+                    /ralph start --prd tasks/prd.md\n\
+                    ```\n\n\
+                    2. **使用自然语言任务启动：**\n\
+                    ```\n\
+                    /ralph start --task \"添加单元测试\"\n\
+                    ```\n\n\
+                    3. **完整参数示例：**\n\
+                    ```\n\
+                    /ralph start --prd tasks/prd.md --max-iterations 10 --auto-verify\n\
+                    ```\n\n\
+                    **可用参数：**\n\
+                    - `--prd <文件>` - PRD 文件路径\n\
+                    - `--task <描述>` - 自然语言任务描述\n\
+                    - `--max-iterations N` - 最大迭代次数\n\
+                    - `--completion-promise TAG` - 完成承诺标签\n\
+                    - `--auto-verify` - 自动运行 cargo build/test\n\n\
+                    **可用命令：**\n\
+                    - `ralph_start` - 启动循环\n\
+                    - `ralph_status` - 查看状态\n\
+                    - `ralph_update` - 更新进度\n\
+                    - `ralph_pause` - 暂停\n\
+                    - `ralph_resume` - 恢复\n\n\
+                    请告诉我你想启动 Ralph Loop 吗？提供 PRD 文件路径或任务描述。");
+                self.conversation.finalize_stream();
+            }
+            _ if cmd.starts_with("/ralph start") => {
+                self.conversation.push_delta("正在启动 Ralph Loop...\n\n请稍候，我将解析你的命令并初始化循环。\n\n如果你想用自然语言启动，请直接告诉我任务描述，例如：\n- \"添加单元测试\"\n- \"实现用户登录功能\"\n\n或者提供 PRD 文件路径：\n- `/ralph start --prd tasks/prd.md`");
+                self.conversation.finalize_stream();
+            }
             _ if cmd.starts_with("/cd ") || cmd == "/cd" => {
                 let arg = cmd.strip_prefix("/cd").unwrap().trim();
                 if arg.is_empty() {
