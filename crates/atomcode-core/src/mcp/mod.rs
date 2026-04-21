@@ -51,6 +51,7 @@ impl McpManager {
 
         for (name, config) in configs {
             if config.command.trim().is_empty() {
+                eprintln!("[mcp] warning: server '{}' has empty command, skipping", name);
                 statuses.push(McpServerStatus {
                     name: name.clone(),
                     connected: false,
@@ -60,24 +61,25 @@ impl McpManager {
                 continue;
             }
 
-            // Sensitive env var check — recorded in status, not printed
             for key in config.env.keys() {
                 if matches!(key.as_str(), "LD_PRELOAD" | "DYLD_INSERT_LIBRARIES" | "PATH") {
-                    // Noted but not printed to avoid TUI corruption
+                    eprintln!("[mcp] warning: server '{}' sets sensitive env var '{}'", name, key);
                 }
             }
 
             match McpClient::connect(config, name).await {
                 Ok(client) => {
+                    eprintln!("[mcp] connected to server: {}", name);
                     clients.push(Arc::new(Mutex::new(client)));
                     statuses.push(McpServerStatus {
                         name: name.clone(),
                         connected: true,
-                        tool_count: 0,
+                        tool_count: 0, // updated after register_tools
                         error: None,
                     });
                 }
                 Err(e) => {
+                    eprintln!("[mcp] warning: failed to start server '{}': {}", name, e);
                     statuses.push(McpServerStatus {
                         name: name.clone(),
                         connected: false,
@@ -110,7 +112,9 @@ impl McpManager {
                         );
                         registry.register(Box::new(mcp_tool));
                     }
-                    let _ = count; // status tracked in self.statuses
+                    if count > 0 {
+                        eprintln!("[mcp] registered {} tools from '{}'", count, server_name);
+                    }
                     // Update status with tool count
                     if let Some(s) = self.statuses.iter_mut().find(|s| s.name == server_name) {
                         s.tool_count = count;
@@ -140,6 +144,7 @@ impl McpManager {
     pub async fn shutdown(&self) {
         for client_arc in &self.clients {
             let mut client = client_arc.lock().await;
+            eprintln!("[mcp] shutting down server: {}", client.server_name);
             client.shutdown().await;
         }
     }
