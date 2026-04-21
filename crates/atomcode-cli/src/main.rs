@@ -336,9 +336,6 @@ async fn run() -> Result<i32> {
         let mut manager = atomcode_core::mcp::McpManager::start(&config.mcp_servers).await;
         manager.register_tools(&mut tool_registry).await;
         manager.publish_statuses();
-        // Brief settle time to let MCP stderr output flush before TUI enters raw mode.
-        // Without this, async stderr forwarding can corrupt the TUI display.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         Some(manager)
     } else {
         None

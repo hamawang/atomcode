@@ -43,28 +43,16 @@ impl StdioTransport {
         let stdin = child.stdin.take().context("Failed to capture stdin")?;
         let stdout = child.stdout.take().context("Failed to capture stdout")?;
 
-        // Drain stderr in background to prevent child process from blocking.
-        // Only forward first N lines during startup (before TUI raw mode).
-        // After that, silently discard to avoid corrupting the TUI display.
+        // Silently drain stderr to prevent child process from blocking on full pipe.
+        // No output to terminal — MCP stderr corrupts TUI raw mode display.
         if let Some(stderr) = child.stderr.take() {
-            let label = server_label.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr);
-                let mut line = String::new();
-                let mut count = 0usize;
+                let mut buf = [0u8; 4096];
                 loop {
-                    line.clear();
-                    match reader.read_line(&mut line).await {
+                    match tokio::io::AsyncReadExt::read(&mut reader, &mut buf).await {
                         Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            count += 1;
-                            // Only print during startup phase (first few lines).
-                            // Once TUI enters raw mode, further output would corrupt display.
-                            if count <= MAX_STDERR_LINES {
-                                eprint!("[mcp:{}] {}", label, line);
-                            }
-                            // After limit: silently drain to prevent child blocking on full pipe
-                        }
+                        Ok(_) => {} // discard
                     }
                 }
             });
