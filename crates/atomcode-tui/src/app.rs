@@ -2184,7 +2184,9 @@ impl App {
             cmd if cmd == "/compact" || cmd.starts_with("/compact ") => {
                 let arg = cmd.strip_prefix("/compact").unwrap().trim();
                 let prompt = (!arg.is_empty()).then(|| arg.to_string());
-                let _ = self.agent_handle.cmd_tx.send(AgentCommand::Compact { prompt });
+                if let Err(e) = self.agent_handle.cmd_tx.send(AgentCommand::Compact { prompt }) {
+                    eprintln!("/compact: failed to dispatch to agent: {}", e);
+                }
                 // No placeholder — Agent emits the authoritative TextDelta
                 // ("nothing to compact" or "compacted N messages") once
                 // run_compact completes. A premature UI line would double up

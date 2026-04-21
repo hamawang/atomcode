@@ -223,7 +223,9 @@ pub(super) fn execute_slash_command(
         }
         "compact" => {
             let prompt = (!arg.is_empty()).then(|| arg.to_string());
-            ctx.agent.cmd_tx.send(AgentCommand::Compact { prompt }).ok();
+            if let Err(e) = ctx.agent.cmd_tx.send(AgentCommand::Compact { prompt }) {
+                eprintln!("/compact: failed to dispatch to agent: {}", e);
+            }
             // Agent emits the authoritative result ("nothing to compact" or
             // "compacted N messages") via TextDelta — don't pre-render a
             // "Compacting…" line that could contradict or duplicate it.
