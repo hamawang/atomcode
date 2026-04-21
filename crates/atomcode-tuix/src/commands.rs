@@ -63,6 +63,7 @@ const BUILTIN_COMMANDS: &[Command] = &[
     Command { name: "status",  desc: "Show session status" },
     Command { name: "config",  desc: "Show config path" },
     Command { name: "reload",  desc: "Reload ~/.atomcode/config.toml from disk" },
+    Command { name: "ralph",   desc: "Start Ralph Loop for PRD-driven development" },
     Command { name: "cd",      desc: "Change working directory" },
     Command { name: "diff",    desc: "Show git diff" },
     Command { name: "clear",   desc: "Clear screen" },

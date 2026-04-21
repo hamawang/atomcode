@@ -196,6 +196,39 @@ pub(super) fn execute_slash_command(
             renderer.render(UiLine::CommandOutput(txt));
             renderer.flush();
         }
+        "ralph" => {
+            let help = r#"  Ralph Loop - PRD-Driven Development
+
+  Ralph Loop 是基于 PRD 的迭代开发模式。
+
+  使用方法：
+
+    1. 使用 PRD 文件启动：
+       /ralph start --prd tasks/prd.md
+
+    2. 使用自然语言任务启动：
+       /ralph start --task "添加单元测试"
+
+    3. 完整参数示例：
+       /ralph start --prd tasks/prd.md --max-iterations 10 --auto-verify
+
+  可用参数：
+    --prd <文件>              - PRD 文件路径
+    --task <描述>             - 自然语言任务描述
+    --max-iterations N        - 最大迭代次数
+    --completion-promise TAG  - 完成承诺标签
+    --auto-verify             - 自动运行 cargo build/test
+
+  可用命令（通过 AI 调用）：
+    ralph_start   - 启动循环
+    ralph_status  - 查看状态
+    ralph_update  - 更新进度
+    ralph_pause   - 暂停
+    ralph_resume  - 恢复
+"#;
+            renderer.render(UiLine::CommandOutput(help.into()));
+            renderer.flush();
+        }
         "diff" => {
             let out = std::process::Command::new("git")
                 .args(["diff", "--stat"])
