@@ -129,6 +129,9 @@ pub(super) fn execute_slash_command(
             // brand-new session. Ports `/session` from the legacy TUI.
             ctx.agent.cmd_tx.send(AgentCommand::ClearConversation).ok();
             state.total_tokens = 0;
+            state.prompt_tokens = 0;
+            state.completion_tokens = 0;
+            state.cached_tokens = 0;
             state.thinking_idx = 0;
             state.on_turn_complete();
             // `reset()` wipes the terminal AND the renderer's cached
@@ -215,9 +218,19 @@ pub(super) fn execute_slash_command(
             renderer.flush();
         }
         "cost" => {
+            let cost = atomcode_core::pricing::calculate_cost(
+                &ctx.model_name,
+                state.prompt_tokens,
+                state.completion_tokens,
+                state.cached_tokens,
+            );
             renderer.render(UiLine::CommandOutput(format!(
-                "  Session tokens: {}\n",
-                state.total_tokens
+                "  Session cost: {}\n    Prompt:     {} tokens\n    Completion: {} tokens\n    Cached:     {} tokens\n    Model:      {}\n",
+                atomcode_core::pricing::format_cost(cost),
+                state.prompt_tokens,
+                state.completion_tokens,
+                state.cached_tokens,
+                ctx.model_name,
             )));
             renderer.flush();
         }
@@ -546,7 +559,7 @@ fn build_oauth_provider() -> ProviderConfig {
         user_agent: None,
         context_window: 64000,
         max_tokens: None,
-        ephemeral: false,
+        thinking_budget: 0, ephemeral: false,
     }
 }
 

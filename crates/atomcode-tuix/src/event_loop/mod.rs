@@ -1573,6 +1573,9 @@ fn handle_agent_event(
         }
         AgentEvent::TokenUsage(u) => {
             state.total_tokens += u.completion_tokens;
+            state.prompt_tokens += u.prompt_tokens;
+            state.completion_tokens += u.completion_tokens;
+            state.cached_tokens += u.cached_tokens;
         }
         AgentEvent::ContextStats { .. }
         | AgentEvent::SubAgentProgress { .. }

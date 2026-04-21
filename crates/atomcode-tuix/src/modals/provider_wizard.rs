@@ -87,7 +87,7 @@ impl DraftProvider {
             user_agent: None,
             context_window: default_context_window_for(&provider_type),
             max_tokens: None,
-            ephemeral: false,
+            thinking_budget: 0, ephemeral: false,
         }
     }
 }

@@ -5,6 +5,7 @@ pub mod conversation;
 pub mod graph;
 pub mod input_history;
 pub mod mcp;
+pub mod pricing;
 pub mod project_context;
 pub mod provider;
 pub mod semantic;

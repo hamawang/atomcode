@@ -272,7 +272,7 @@ async fn run() -> Result<i32> {
             user_agent: None,
             context_window: default_context_window_for("openai"),
             max_tokens: None,
-            ephemeral: false,
+            thinking_budget: 0, ephemeral: false,
         };
         (dummy, String::new())
     } else {

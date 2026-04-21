@@ -316,6 +316,7 @@ mod tests {
             user_agent: None,
             context_window: 16000,
             max_tokens: None,
+            thinking_budget: 0,
             ephemeral: false,
         });
         cfg.save(&tmp).unwrap();

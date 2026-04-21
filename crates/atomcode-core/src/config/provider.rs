@@ -24,11 +24,22 @@ pub struct ProviderConfig {
     /// If not set, defaults to context_window / 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<usize>,
+    /// Extended thinking budget (Claude only). When > 0, enables Claude's
+    /// native thinking mode with this many tokens for internal reasoning.
+    /// Set to 0 or omit to disable. Default: 0 (disabled).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub thinking_budget: usize,
+
+    // NOTE: thinking_budget defaults to 0 via #[serde(default)].
+    // When constructing ProviderConfig manually, use ..Default::default()
+    // or set thinking_budget: 0 explicitly.
     /// If true, this provider was added at runtime (e.g. OAuth /login)
     /// and should NOT be persisted to config.toml on save.
     #[serde(skip)]
     pub ephemeral: bool,
 }
+
+fn is_zero(v: &usize) -> bool { *v == 0 }
 
 fn default_context_window() -> usize {
     128000

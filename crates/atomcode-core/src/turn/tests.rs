@@ -166,7 +166,7 @@ fn test_config() -> Config {
             user_agent: None,
             context_window: 16000,
             max_tokens: None,
-            ephemeral: false,
+            thinking_budget: 0, ephemeral: false,
         },
     );
     Config {

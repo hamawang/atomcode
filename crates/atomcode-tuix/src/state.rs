@@ -61,6 +61,10 @@ pub struct UiState {
     pub spinner_label: String,
     pub spinner_frame: usize,
     pub total_tokens: usize,
+    /// Cumulative token counts for cost calculation.
+    pub prompt_tokens: usize,
+    pub completion_tokens: usize,
+    pub cached_tokens: usize,
     /// When Suspended, holds the phase to restore on resume.
     pub prior_phase: Option<UiPhase>,
     /// Round-robin index into THINKING_LABELS; bumped on each on_submit.
@@ -84,6 +88,9 @@ impl UiState {
             spinner_label: String::new(),
             spinner_frame: 0,
             total_tokens: 0,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cached_tokens: 0,
             prior_phase: None,
             thinking_idx: 0,
             turn_started_at: None,
