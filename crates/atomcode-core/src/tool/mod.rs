@@ -169,15 +169,18 @@ fn is_windows_sensitive_path(path: &str) -> bool {
     let normalized = normalized.strip_prefix(r"\\?\").unwrap_or(&normalized);
     let lowercase = normalized.to_ascii_lowercase();
     let sensitive_roots = [
-        r"c:\windows",
-        r"c:\program files",
-        r"c:\program files (x86)",
-        r"c:\programdata",
+        r"\windows",
+        r"\program files",
+        r"\program files (x86)",
+        r"\programdata",
     ];
+    let Some(path_without_drive) = strip_windows_drive_prefix(&lowercase) else {
+        return false;
+    };
 
     sensitive_roots
         .iter()
-        .any(|root| windows_path_starts_with(&lowercase, root))
+        .any(|root| windows_path_starts_with(path_without_drive, root))
 }
 
 fn windows_path_starts_with(path: &str, root: &str) -> bool {
@@ -185,6 +188,15 @@ fn windows_path_starts_with(path: &str, root: &str) -> bool {
         || path
             .strip_prefix(root)
             .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+fn strip_windows_drive_prefix(path: &str) -> Option<&str> {
+    let bytes = path.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return None;
+    }
+
+    Some(&path[2..])
 }
 
 use anyhow::Result;
@@ -478,6 +490,11 @@ mod tests {
             None,
         ));
         assert!(is_sensitive_path_with_context(
+            r"D:\Windows\System32\drivers\etc\hosts",
+            None,
+            None,
+        ));
+        assert!(is_sensitive_path_with_context(
             r"C:\Program Files\AtomCode\config.toml",
             None,
             None,
@@ -498,6 +515,11 @@ mod tests {
         ));
         assert!(!is_sensitive_path_with_context(
             r"C:\Windows.old\system.ini",
+            None,
+            None,
+        ));
+        assert!(!is_sensitive_path_with_context(
+            r"D:\Windows.old\system.ini",
             None,
             None,
         ));
