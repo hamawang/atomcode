@@ -479,6 +479,13 @@ impl ProviderManager {
                             max_tokens: None,
                             ephemeral: false,
                         };
+                        if !self
+                            .provider_names
+                            .iter()
+                            .any(|name| name == &provider_name)
+                        {
+                            self.provider_names.push(provider_name.clone());
+                        }
                         return Some(ManagerAction::Add(provider_name, provider));
                     }
                     KeyCode::Backspace => {
@@ -771,5 +778,37 @@ mod tests {
             derive_provider_key("deepseek", "DeepSeek-V3", &existing),
             "deepseek-deepseek-v3-2"
         );
+    }
+
+    #[test]
+    fn consecutive_reuse_adds_keep_local_names_in_sync() {
+        let config = sample_config();
+        let mut mgr = ProviderManager::new(&config);
+
+        mgr.state = ManagerState::Adding(AddStep::Name);
+        mgr.set_input("deepseek".to_string());
+        mgr.handle_key(key(KeyCode::Enter), &config);
+        mgr.set_input("DeepSeek-V3".to_string());
+        let first = mgr.handle_key(key(KeyCode::Enter), &config);
+
+        match first {
+            Some(ManagerAction::Add(name, _)) => {
+                assert_eq!(name, "deepseek-deepseek-v3");
+            }
+            _ => panic!("expected first add action"),
+        }
+
+        mgr.state = ManagerState::Adding(AddStep::Name);
+        mgr.set_input("deepseek".to_string());
+        mgr.handle_key(key(KeyCode::Enter), &config);
+        mgr.set_input("DeepSeek-V3".to_string());
+        let second = mgr.handle_key(key(KeyCode::Enter), &config);
+
+        match second {
+            Some(ManagerAction::Add(name, _)) => {
+                assert_eq!(name, "deepseek-deepseek-v3-2");
+            }
+            _ => panic!("expected second add action"),
+        }
     }
 }
