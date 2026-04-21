@@ -685,10 +685,13 @@ impl AgentLoop {
                 "\n**Initializing Ralph Loop...**\n\nPlease wait, I'll start working on the task.\n".to_string()
             ));
             self.handle_send_message(format!(
-                "Please help me with the following Ralph Loop task:\n{}\n\n\
-                First, analyze the current working directory and understand the project structure. \
-                Then use ralph_start tool to initialize the loop with the task description, \
-                and proceed with the first user story.",
+                "Please help me with the following task:\n{}\n\n\
+                Follow these steps:\n\
+                1. First, analyze the current working directory and understand the project structure.\n\
+                2. Create a PRD file at 'tasks/prd.md' with user stories for this task.\n\
+                3. After creating the PRD, use ralph_start with --prd parameter to start the Ralph Loop.\n\
+                4. Proceed with the first user story using ralph_update.\n\
+                IMPORTANT: You must create the PRD file FIRST before calling ralph_start.",
                 desc
             )).await;
         }
