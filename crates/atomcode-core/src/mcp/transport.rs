@@ -7,8 +7,9 @@ use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
-/// Maximum stderr lines to forward from an MCP server to prevent flooding.
-const MAX_STDERR_LINES: usize = 200;
+/// Maximum stderr lines to forward from an MCP server during startup.
+/// After this many lines, stderr is silently discarded to avoid polluting raw-mode TUI.
+const MAX_STDERR_LINES: usize = 20;
 
 pub struct StdioTransport {
     child: Child,
@@ -42,7 +43,9 @@ impl StdioTransport {
         let stdin = child.stdin.take().context("Failed to capture stdin")?;
         let stdout = child.stdout.take().context("Failed to capture stdout")?;
 
-        // Forward stderr with prefix and line limit in background
+        // Drain stderr in background to prevent child process from blocking.
+        // Only forward first N lines during startup (before TUI raw mode).
+        // After that, silently discard to avoid corrupting the TUI display.
         if let Some(stderr) = child.stderr.take() {
             let label = server_label.clone();
             tokio::spawn(async move {
@@ -55,11 +58,12 @@ impl StdioTransport {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
                             count += 1;
+                            // Only print during startup phase (first few lines).
+                            // Once TUI enters raw mode, further output would corrupt display.
                             if count <= MAX_STDERR_LINES {
                                 eprint!("[mcp:{}] {}", label, line);
-                            } else if count == MAX_STDERR_LINES + 1 {
-                                eprintln!("[mcp:{}] (stderr output truncated after {} lines)", label, MAX_STDERR_LINES);
                             }
+                            // After limit: silently drain to prevent child blocking on full pipe
                         }
                     }
                 }
