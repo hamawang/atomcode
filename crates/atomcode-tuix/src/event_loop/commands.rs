@@ -231,20 +231,21 @@ pub(super) fn execute_slash_command(
                 renderer.flush();
             } else {
                 let arg_trimmed = arg.trim();
-                if !arg_trimmed.starts_with("start") {
-                    renderer.render(UiLine::Error(
-                        "Unknown /ralph subcommand. Use /ralph or /ralph start".into()
-                    ));
-                    renderer.flush();
-                    return Ok(());
-                }
-                let inner = arg_trimmed.trim_start_matches("start").trim();
+                let inner = if arg_trimmed.starts_with("start") {
+                    arg_trimmed.trim_start_matches("start").trim()
+                } else if arg_trimmed.starts_with(',') || arg_trimmed.starts_with('，') {
+                    arg_trimmed.trim_start_matches(|c| c == ',' || c == '，').trim()
+                } else {
+                    arg_trimmed
+                };
+
                 let mut prd_path = None;
                 let mut task_description = None;
                 let mut max_iterations = None;
                 let mut completion_promise = None;
                 let mut auto_verify = false;
                 let mut remaining = inner.to_string();
+
                 while !remaining.is_empty() {
                     remaining = remaining.trim().to_string();
                     if remaining.starts_with("--prd") {
@@ -276,13 +277,19 @@ pub(super) fn execute_slash_command(
                         break;
                     }
                 }
+
                 if prd_path.is_none() && task_description.is_none() {
+                    task_description = Some(inner.to_string());
+                }
+
+                if task_description.as_ref().map_or(true, |s| s.is_empty()) && prd_path.is_none() {
                     renderer.render(UiLine::Error(
                         "Must provide either --prd or --task".into()
                     ));
                     renderer.flush();
                     return Ok(());
                 }
+
                 ctx.agent.cmd_tx.send(atomcode_core::agent::AgentCommand::StartRalph {
                     prd_path,
                     task_description,
