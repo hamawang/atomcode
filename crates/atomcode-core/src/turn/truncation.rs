@@ -108,7 +108,8 @@ fn truncate_bash(result: &mut ToolResult) {
     // Generic error patterns — no language-specific strings.
     let error_patterns = ["error", "Error", "ERROR", "FAILED", "STDERR:",
         "panic", "Panic", "PANIC", "not found", "No such file",
-        "Permission denied", "cannot find", "undefined", "unresolved"];
+        "Permission denied", "cannot find", "undefined", "unresolved",
+        "not recognized as an internal or external command"];
     let mut important: Vec<bool> = vec![false; lines.len()];
 
     for (i, line) in lines.iter().enumerate() {

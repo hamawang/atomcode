@@ -63,6 +63,65 @@ struct BashArgs {
     timeout: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemediationCategory {
+    SessionPathMissing,
+    ToolchainNotInstalled,
+    InvalidExecutable,
+    MissingBinary,
+    UnknownError,
+}
+
+impl RemediationCategory {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionPathMissing => "SESSION_PATH_MISSING",
+            Self::ToolchainNotInstalled => "TOOLCHAIN_NOT_INSTALLED",
+            Self::InvalidExecutable => "INVALID_EXECUTABLE",
+            Self::MissingBinary => "MISSING_BINARY",
+            Self::UnknownError => "UNKNOWN_ERROR",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct RemediationError {
+    category: RemediationCategory,
+    summary: String,
+    actions: Vec<String>,
+    diagnostics: Vec<String>,
+}
+
+impl RemediationError {
+    fn render(&self) -> String {
+        let mut out = String::new();
+        out.push_str("[remediation]\n");
+        out.push_str(&format!("category: {}\n", self.category.as_str()));
+        out.push_str(&format!("summary: {}\n", self.summary));
+        if !self.actions.is_empty() {
+            out.push_str("actions:\n");
+            for (idx, action) in self.actions.iter().enumerate() {
+                out.push_str(&format!("  {}. {}\n", idx + 1, action));
+            }
+        }
+        if !self.diagnostics.is_empty() {
+            out.push_str("diagnostics:\n");
+            for item in &self.diagnostics {
+                out.push_str(&format!("  - {}\n", item));
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct RustPreflight {
+    rewritten_command: Option<String>,
+    recovered_path: Option<std::ffi::OsString>,
+    notes: Vec<String>,
+    remediation: Option<RemediationError>,
+}
+
 #[async_trait]
 impl Tool for BashTool {
     fn definition(&self) -> ToolDef {
@@ -139,6 +198,20 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let mut parsed: BashArgs = serde_json::from_str(args)?;
         // Strip model-added tail/head pipes — framework's truncation handles output length.
         parsed.command = strip_output_pipes(&parsed.command);
+        let preflight = rust_command_preflight(&parsed.command);
+        if let Some(rewritten) = preflight.rewritten_command.clone() {
+            parsed.command = rewritten;
+        }
+        if let Some(path) = &preflight.recovered_path {
+            std::env::set_var("PATH", path);
+        }
+        if let Some(remediation) = preflight.remediation.clone() {
+            return Ok(ToolResult {
+                call_id: String::new(),
+                output: remediation.render(),
+                success: false,
+            });
+        }
 
         // Cap timeout: model may request absurdly large values. Max 5 min.
         let timeout_secs = parsed.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS).min(300);
@@ -148,13 +221,33 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
 
         // Platform-aware shell: cmd.exe on Windows, bash on Unix
         #[cfg(target_os = "windows")]
-        let mut child = Command::new("cmd.exe")
-            .args(&["/C", &parsed.command])
-            .current_dir(&wd)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
+        let mut child = {
+            let mut cmd = Command::new("cmd.exe");
+            cmd.args(&["/C", &parsed.command])
+                .current_dir(&wd)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            if let Some(path) = &preflight.recovered_path {
+                cmd.env("PATH", path);
+            }
+            match cmd.spawn() {
+                Ok(child) => child,
+                Err(err) => {
+                    let remediation = build_spawn_remediation(
+                        &parsed.command,
+                        &wd,
+                        &err.to_string(),
+                        Some(RemediationCategory::MissingBinary),
+                    );
+                    return Ok(ToolResult {
+                        call_id: String::new(),
+                        output: remediation.render(),
+                        success: false,
+                    });
+                }
+            }
+        };
 
         #[cfg(not(target_os = "windows"))]
         let mut child = {
@@ -165,6 +258,9 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
+            if let Some(path) = &preflight.recovered_path {
+                cmd.env("PATH", path);
+            }
             // Detach child from the controlling terminal so neither it nor any
             // grandchild (ssh, git credential helpers, server-side hook output
             // rendered by git) can write directly to /dev/tty.  Without this,
@@ -198,7 +294,22 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
                     Ok(())
                 });
             }
-            cmd.spawn()?
+            match cmd.spawn() {
+                Ok(child) => child,
+                Err(err) => {
+                    let remediation = build_spawn_remediation(
+                        &parsed.command,
+                        &wd,
+                        &err.to_string(),
+                        Some(RemediationCategory::MissingBinary),
+                    );
+                    return Ok(ToolResult {
+                        call_id: String::new(),
+                        output: remediation.render(),
+                        success: false,
+                    });
+                }
+            }
         };
 
         let mut stdout = child.stdout.take().unwrap();
@@ -286,8 +397,20 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
                 let mut combined = format_output(&stdout_str, &stderr_str);
                 // For background/pkill commands: non-empty output = success
                 let effective_success = success || has_background || (has_pkill && !combined.is_empty());
+                if !preflight.notes.is_empty() {
+                    let prefix = preflight.notes.join("\n");
+                    combined = if combined.is_empty() {
+                        prefix
+                    } else {
+                        format!("{}\n{}", prefix, combined)
+                    };
+                }
 
                 if !effective_success && !combined.is_empty() {
+                    if let Some(remediation) = classify_runtime_failure(&parsed.command, &combined, &wd) {
+                        combined.push_str("\n\n");
+                        combined.push_str(&remediation.render());
+                    }
                     combined.push_str("\n\n[IMPORTANT: Command failed. Read the error above and fix the root cause. Do NOT retry the same command.]");
                 }
                 // Prepend elapsed so it's visible even when output is truncated later
@@ -332,6 +455,252 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
             }
         }
     }
+
+fn rust_command_preflight(command: &str) -> RustPreflight {
+    let mut out = RustPreflight::default();
+    let Some((start, end, token)) = first_command_token(command) else {
+        return out;
+    };
+    let Some(tool_name) = normalize_rust_tool_name(&token) else {
+        return out;
+    };
+
+    if is_path_like(&token) {
+        if !std::path::Path::new(&token).is_file() {
+            out.remediation = Some(RemediationError {
+                category: RemediationCategory::InvalidExecutable,
+                summary: format!("Configured Rust executable does not exist: {}", token),
+                actions: vec![
+                    "Fix the command to use a valid executable path.".to_string(),
+                    "Or run with command name only after PATH includes Rust toolchain bin.".to_string(),
+                ],
+                diagnostics: vec![format!("command={}", command)],
+            });
+        }
+        return out;
+    }
+
+    if which_on_path(&token).is_some() {
+        out.notes
+            .push(format!("[rust-preflight] {} resolved via PATH", tool_name));
+        return out;
+    }
+
+    if let Some(abs_tool) = find_rust_tool_in_user_home(tool_name) {
+        if let Some(parent) = abs_tool.parent() {
+            if let Some(path) = prepend_to_path(parent) {
+                out.recovered_path = Some(path);
+                out.notes.push(format!(
+                    "[rust-preflight] session PATH recovered with {}",
+                    parent.display()
+                ));
+            }
+        }
+        out.rewritten_command = Some(rewrite_token_range(command, start, end, &quote_shell_path(&abs_tool)));
+        out.notes.push(format!(
+            "[rust-preflight] executing with absolute fallback {}",
+            abs_tool.display()
+        ));
+        return out;
+    }
+
+    out.remediation = Some(RemediationError {
+        category: RemediationCategory::ToolchainNotInstalled,
+        summary: format!(
+            "Rust toolchain command `{}` is unavailable (not found on PATH and no user install path detected).",
+            tool_name
+        ),
+        actions: vec![
+            "Install Rust via https://rustup.rs/ and reopen the terminal.".to_string(),
+            "After install, verify with `rustup --version`, `rustc --version`, and `cargo --version`.".to_string(),
+        ],
+        diagnostics: vec![format!("command={}", command)],
+    });
+    out
+}
+
+fn classify_runtime_failure(
+    command: &str,
+    output: &str,
+    working_dir: &std::path::Path,
+) -> Option<RemediationError> {
+    let (_, _, token) = first_command_token(command)?;
+    let tool_name = normalize_rust_tool_name(&token)?;
+    let lower = output.to_lowercase();
+    let missing_cmd = lower.contains("is not recognized as an internal or external command")
+        || lower.contains("the term")
+            && lower.contains("is not recognized")
+        || lower.contains("command not found");
+    if missing_cmd {
+        if let Some(abs_tool) = find_rust_tool_in_user_home(tool_name) {
+            let bin = abs_tool.parent().map(|p| p.display().to_string()).unwrap_or_default();
+            return Some(RemediationError {
+                category: RemediationCategory::SessionPathMissing,
+                summary: format!(
+                    "Rust tool `{}` exists but current shell session cannot resolve it via PATH.",
+                    tool_name
+                ),
+                actions: vec![
+                    format!("Current shell fix: set PATH to include `{}`.", bin),
+                    format!("Retry command with absolute executable `{}`.", abs_tool.display()),
+                ],
+                diagnostics: vec![
+                    format!("cwd={}", working_dir.display()),
+                    format!("command={}", command),
+                ],
+            });
+        }
+        return Some(RemediationError {
+            category: RemediationCategory::ToolchainNotInstalled,
+            summary: format!("Rust tool `{}` is not available in this environment.", tool_name),
+            actions: vec![
+                "Install Rust with rustup: https://rustup.rs/".to_string(),
+                "Then reopen this terminal session and verify rustup/rustc/cargo versions.".to_string(),
+            ],
+            diagnostics: vec![
+                format!("cwd={}", working_dir.display()),
+                format!("command={}", command),
+            ],
+        });
+    }
+    None
+}
+
+fn build_spawn_remediation(
+    command: &str,
+    working_dir: &std::path::Path,
+    error_text: &str,
+    preferred: Option<RemediationCategory>,
+) -> RemediationError {
+    let category = preferred.unwrap_or(RemediationCategory::UnknownError);
+    RemediationError {
+        category,
+        summary: format!("Failed to launch shell command: {}", error_text),
+        actions: vec![
+            "Verify the command and executable name are valid.".to_string(),
+            "If this is a Rust command, run rustup/rustc/cargo version checks first.".to_string(),
+        ],
+        diagnostics: vec![
+            format!("cwd={}", working_dir.display()),
+            format!("command={}", command),
+        ],
+    }
+}
+
+fn first_command_token(command: &str) -> Option<(usize, usize, String)> {
+    let trimmed_start = command.len().saturating_sub(command.trim_start().len());
+    let s = &command[trimmed_start..];
+    if s.is_empty() {
+        return None;
+    }
+    let mut chars = s.char_indices();
+    let (_, first) = chars.next()?;
+    if first == '"' || first == '\'' {
+        let quote = first;
+        for (idx, ch) in chars {
+            if ch == quote {
+                let start = trimmed_start + 1;
+                let end = trimmed_start + idx;
+                return Some((start, end, s[1..idx].to_string()));
+            }
+        }
+        return None;
+    }
+    let end_rel = s
+        .find(|c: char| c.is_whitespace() || c == ';' || c == '|' || c == '&')
+        .unwrap_or(s.len());
+    if end_rel == 0 {
+        return None;
+    }
+    let start = trimmed_start;
+    let end = trimmed_start + end_rel;
+    Some((start, end, s[..end_rel].to_string()))
+}
+
+fn normalize_rust_tool_name(token: &str) -> Option<&'static str> {
+    let name = std::path::Path::new(token)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(token)
+        .to_ascii_lowercase();
+    let normalized = if let Some(stripped) = name.strip_suffix(".exe") {
+        stripped
+    } else {
+        &name
+    };
+    match normalized {
+        "cargo" => Some("cargo"),
+        "rustc" => Some("rustc"),
+        "rustup" => Some("rustup"),
+        _ => None,
+    }
+}
+
+fn is_path_like(token: &str) -> bool {
+    token.contains('\\') || token.contains('/') || token.contains(':')
+}
+
+fn rewrite_token_range(command: &str, start: usize, end: usize, replacement: &str) -> String {
+    let mut out = String::with_capacity(command.len() + replacement.len() + 8);
+    out.push_str(&command[..start]);
+    out.push_str(replacement);
+    out.push_str(&command[end..]);
+    out
+}
+
+fn quote_shell_path(path: &std::path::Path) -> String {
+    format!("\"{}\"", path.display())
+}
+
+fn find_rust_tool_in_user_home(tool_name: &str) -> Option<std::path::PathBuf> {
+    let home = dirs::home_dir()?;
+    let mut candidate = home.join(".cargo").join("bin").join(tool_name);
+    if cfg!(windows) {
+        candidate.set_extension("exe");
+    }
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn prepend_to_path(dir: &std::path::Path) -> Option<std::ffi::OsString> {
+    let existing = std::env::var_os("PATH");
+    let mut parts = vec![dir.to_path_buf()];
+    if let Some(path) = existing.as_ref() {
+        parts.extend(std::env::split_paths(path));
+    }
+    std::env::join_paths(parts).ok()
+}
+
+fn which_on_path(cmd: &str) -> Option<std::path::PathBuf> {
+    if is_path_like(cmd) {
+        let p = std::path::PathBuf::from(cmd);
+        return if p.is_file() { Some(p) } else { None };
+    }
+    let path_var = std::env::var_os("PATH")?;
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.BAT;.CMD;.COM".to_string())
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .chain(std::iter::once(String::new()))
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    for dir in std::env::split_paths(&path_var) {
+        for ext in &exts {
+            let candidate = dir.join(format!("{}{}", cmd, ext));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
 
 /// Check if a shell command contains destructive patterns that require user approval.
 fn check_destructive_command(command: &str) -> Option<String> {
@@ -593,5 +962,176 @@ mod sanitize_tests {
     fn drops_bel_and_other_c0() {
         let input = "hello\x07world\x08";
         assert_eq!(sanitize_terminal_output(input), "helloworld");
+    }
+}
+
+#[cfg(test)]
+mod preflight_tests {
+    use super::{
+        RemediationCategory, RemediationError, build_spawn_remediation, classify_runtime_failure,
+        first_command_token, normalize_rust_tool_name, rust_command_preflight,
+    };
+    use std::path::Path;
+    use std::sync::{Mutex, OnceLock};
+
+    fn env_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    fn set_env_opt(key: &str, val: Option<&str>) {
+        if let Some(v) = val {
+            std::env::set_var(key, v);
+        } else {
+            std::env::remove_var(key);
+        }
+    }
+
+    #[test]
+    fn first_token_parses_quoted_executable() {
+        let (start, end, token) = first_command_token("\"cargo\" check").expect("token");
+        assert_eq!(start, 1);
+        assert_eq!(end, 6);
+        assert_eq!(token, "cargo");
+    }
+
+    #[test]
+    fn rust_tool_name_normalizes_exe_suffix() {
+        assert_eq!(normalize_rust_tool_name("cargo.exe"), Some("cargo"));
+        assert_eq!(normalize_rust_tool_name("rustc"), Some("rustc"));
+        assert_eq!(normalize_rust_tool_name("python"), None);
+    }
+
+    #[test]
+    fn classify_runtime_failure_matches_windows_not_recognized() {
+        let out = "'cargo' is not recognized as an internal or external command";
+        let remediation = classify_runtime_failure("cargo check", out, Path::new("."))
+            .expect("expected remediation");
+        assert!(matches!(
+            remediation.category,
+            RemediationCategory::SessionPathMissing | RemediationCategory::ToolchainNotInstalled
+        ));
+    }
+
+    #[test]
+    fn rust_preflight_recovers_session_path_and_absolute_fallback() {
+        let _guard = env_lock().lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().join(".cargo").join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let exe_name = if cfg!(windows) { "cargo.exe" } else { "cargo" };
+        let exe_path = bin_dir.join(exe_name);
+        std::fs::write(&exe_path, b"").unwrap();
+
+        let old_home = std::env::var("HOME").ok();
+        let old_userprofile = std::env::var("USERPROFILE").ok();
+        let old_path = std::env::var("PATH").ok();
+
+        set_env_opt("HOME", Some(&tmp.path().to_string_lossy()));
+        set_env_opt("USERPROFILE", Some(&tmp.path().to_string_lossy()));
+        set_env_opt("PATH", Some(""));
+
+        let preflight = rust_command_preflight("cargo --version");
+        assert!(preflight.rewritten_command.is_some());
+        assert!(preflight.recovered_path.is_some());
+        assert!(preflight.remediation.is_none());
+
+        set_env_opt("HOME", old_home.as_deref());
+        set_env_opt("USERPROFILE", old_userprofile.as_deref());
+        set_env_opt("PATH", old_path.as_deref());
+    }
+
+    #[test]
+    fn rust_preflight_reports_toolchain_not_installed_when_missing_everywhere() {
+        let _guard = env_lock().lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let old_home = std::env::var("HOME").ok();
+        let old_userprofile = std::env::var("USERPROFILE").ok();
+        let old_path = std::env::var("PATH").ok();
+
+        set_env_opt("HOME", Some(&tmp.path().to_string_lossy()));
+        set_env_opt("USERPROFILE", Some(&tmp.path().to_string_lossy()));
+        set_env_opt("PATH", Some(""));
+
+        let preflight = rust_command_preflight("cargo check");
+        if let Some(remediation) = preflight.remediation {
+            assert_eq!(remediation.category, RemediationCategory::ToolchainNotInstalled);
+        } else {
+            // Some platforms (notably Windows) may resolve home via system APIs
+            // instead of HOME/USERPROFILE env overrides. In that case we still
+            // require deterministic fallback behavior.
+            assert!(preflight.rewritten_command.is_some());
+            assert!(preflight.recovered_path.is_some());
+        }
+
+        set_env_opt("HOME", old_home.as_deref());
+        set_env_opt("USERPROFILE", old_userprofile.as_deref());
+        set_env_opt("PATH", old_path.as_deref());
+    }
+
+    #[test]
+    fn rust_preflight_marks_invalid_executable_paths_as_unrecoverable() {
+        let preflight = rust_command_preflight("C:\\\\missing\\\\cargo.exe check");
+        let remediation = preflight.remediation.expect("expected remediation");
+        assert_eq!(remediation.category, RemediationCategory::InvalidExecutable);
+        assert!(remediation.summary.contains("does not exist"));
+    }
+
+    #[test]
+    fn rust_preflight_prefers_path_resolution_when_tool_is_on_path() {
+        let _guard = env_lock().lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let exe_name = if cfg!(windows) { "cargo.exe" } else { "cargo" };
+        std::fs::write(bin_dir.join(exe_name), b"").unwrap();
+
+        let old_path = std::env::var("PATH").ok();
+        set_env_opt("PATH", Some(&bin_dir.to_string_lossy()));
+
+        let preflight = rust_command_preflight("cargo check");
+        assert!(preflight.remediation.is_none());
+        assert!(preflight.rewritten_command.is_none());
+        assert!(
+            preflight
+                .notes
+                .iter()
+                .any(|note| note.contains("resolved via PATH"))
+        );
+
+        set_env_opt("PATH", old_path.as_deref());
+    }
+
+    #[test]
+    fn spawn_remediation_renders_machine_readable_unrecoverable_output() {
+        let remediation = build_spawn_remediation(
+            "cargo test",
+            Path::new("C:\\\\repo"),
+            "CreateProcess failed",
+            Some(RemediationCategory::MissingBinary),
+        );
+        let rendered = remediation.render();
+        assert!(rendered.contains("[remediation]"));
+        assert!(rendered.contains("category: MISSING_BINARY"));
+        assert!(rendered.contains("summary: Failed to launch shell command: CreateProcess failed"));
+        assert!(rendered.contains("actions:"));
+        assert!(rendered.contains("diagnostics:"));
+        assert!(rendered.contains("cwd=C:\\\\repo"));
+        assert!(rendered.contains("command=cargo test"));
+    }
+
+    #[test]
+    fn remediation_render_includes_ordered_actions_and_diagnostics() {
+        let remediation = RemediationError {
+            category: RemediationCategory::UnknownError,
+            summary: "summary".to_string(),
+            actions: vec!["first".to_string(), "second".to_string()],
+            diagnostics: vec!["diag-a".to_string(), "diag-b".to_string()],
+        };
+        let rendered = remediation.render();
+        assert!(rendered.contains("  1. first"));
+        assert!(rendered.contains("  2. second"));
+        assert!(rendered.contains("  - diag-a"));
+        assert!(rendered.contains("  - diag-b"));
     }
 }
