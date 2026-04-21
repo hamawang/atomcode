@@ -129,10 +129,10 @@ struct Cli {
     #[arg(long, value_name = "PATH", conflicts_with = "prompt")]
     prompt_file: Option<std::path::PathBuf>,
 
-    /// Use the CC-style normal-mode TUI (atomcode-tuix).
-    /// Default is the ratatui alternate-screen TUI (atomcode-tui).
+    /// Fall back to the legacy ratatui alternate-screen TUI (atomcode-tui).
+    /// Default is the CC-style normal-mode TUI (atomcode-tuix).
     #[arg(long)]
-    tuix: bool,
+    tui: bool,
 
     /// Show tool calls, token usage, and turn summary on stderr (headless mode only).
     /// Without this flag, headless output is the assistant reply only — Claude Code -p style.
@@ -169,6 +169,14 @@ enum Commands {
     Logout,
     /// Show current login status
     Status,
+    /// Upgrade atomcode in-place to the latest released version
+    Upgrade {
+        /// Reinstall even when already on the latest version
+        #[arg(long)]
+        force: bool,
+    },
+    /// Roll back to the previous version (swap with .bak on disk)
+    Rollback,
 }
 
 #[tokio::main]
@@ -390,10 +398,10 @@ async fn run() -> Result<i32> {
     }
 
     tokio::spawn(agent_loop.run());
-    if cli.tuix {
-        atomcode_tuix::run(config, model_name, agent_handle, tool_context, working_dir, session_to_continue).await?;
-    } else {
+    if cli.tui {
         atomcode_tui::run(config, model_name, agent_handle, tool_context, working_dir, session_to_continue).await?;
+    } else {
+        atomcode_tuix::run(config, model_name, agent_handle, tool_context, working_dir, session_to_continue).await?;
     }
     Ok(0)
 }
@@ -581,7 +589,100 @@ async fn handle_command(cmd: Commands) -> Result<()> {
             }
             Ok(())
         }
+        Commands::Upgrade { force } => run_upgrade_cli(force).await,
+        Commands::Rollback => run_rollback_cli(),
     }
+}
+
+/// CLI (non-TUI) upgrade driver — prints progress to stdout and
+/// success/error messages the same way `install.sh` does.
+async fn run_upgrade_cli(force: bool) -> Result<()> {
+    use atomcode_core::self_update::{self, UpgradeEvent, ALREADY_LATEST};
+
+    let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<UpgradeEvent>();
+
+    // Spawn the driver; consume events on the main task so stdout
+    // writes don't interleave unpredictably with the upgrade work.
+    let driver = tokio::spawn(self_update::run_upgrade(current.clone(), force, tx));
+
+    let mut last_pct: i32 = -1;
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            UpgradeEvent::ManifestFetched { version } => {
+                println!("==> Latest: {}", version);
+            }
+            UpgradeEvent::Downloading { bytes, total } => {
+                // Debounce to whole percents so we don't spam stdout —
+                // piping the CLI through `tee` with 10k updates is no
+                // fun for anyone.
+                let pct = if total == 0 {
+                    0
+                } else {
+                    ((bytes * 100) / total) as i32
+                };
+                if pct != last_pct {
+                    print!("\r    downloading {}% ({} / {} bytes)   ", pct, bytes, total);
+                    io::stdout().flush().ok();
+                    last_pct = pct;
+                }
+            }
+            UpgradeEvent::Verifying => {
+                println!("\n==> Verifying SHA256");
+            }
+            UpgradeEvent::Replacing => {
+                println!("==> Replacing binary");
+            }
+            UpgradeEvent::Done { version, backup } => {
+                println!(
+                    "\n✓ Upgraded to {} (previous version kept at {})",
+                    version,
+                    backup.display()
+                );
+                println!("  Run `atomcode` to start the new version.");
+            }
+            // CLI path never spawns a rollback via this channel and the
+            // driver below translates errors into the returned Result
+            // (not a Failed event) — these arms exist only to keep the
+            // match exhaustive if the TUI path ever reuses this code.
+            UpgradeEvent::Failed(msg) => {
+                eprintln!("\nupgrade failed: {}", msg);
+            }
+            UpgradeEvent::RolledBack { exe, backup } => {
+                println!(
+                    "\n✓ Rolled back. exe={}, backup={}",
+                    exe.display(),
+                    backup.display()
+                );
+            }
+        }
+    }
+
+    match driver.await {
+        Ok(Ok(_summary)) => Ok(()),
+        Ok(Err(e)) => {
+            let msg = format!("{:#}", e);
+            if msg.contains(ALREADY_LATEST) {
+                // Friendly path — not an error, just "nothing to do".
+                println!("  {}", msg.replace(&format!("{}: ", ALREADY_LATEST), ""));
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Err(anyhow::anyhow!("upgrade task panicked: {}", e)),
+    }
+}
+
+fn run_rollback_cli() -> Result<()> {
+    let summary = atomcode_core::self_update::run_rollback()?;
+    println!(
+        "✓ Rolled back. Previous binary is now at {}, other version saved at {}",
+        summary.exe.display(),
+        summary.backup.display()
+    );
+    println!("  Run `atomcode` to start the rolled-back version.");
+    Ok(())
 }
 
 #[cfg(test)]

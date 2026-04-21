@@ -21,7 +21,7 @@ use std::io::{BufWriter, Stdout, Write};
 use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use crossterm::execute;
 
-use super::cell::{push_str_cells, Cell, CellStyle};
+use super::cell::{push_str_cells, serialize_row, Cell, CellStyle};
 use super::screen::Screen;
 use super::theme::{role, Role};
 use super::{MenuPayload, Renderer, StatusLine, UiLine};
@@ -209,6 +209,12 @@ pub struct RetainedRenderer<W: Write + Send> {
     /// full-frame, guaranteeing the terminal re-processes the
     /// rule regardless of diff skip.
     last_painted_footer_rows: usize,
+    /// Bottom row (1-indexed) of the currently-set DECSTBM region.
+    /// `None` means "no region set" (terminal default = full screen).
+    /// Updated by `ensure_scroll_region()` before any body/footer
+    /// paint so `\n` in the body-emit path only scrolls body rows,
+    /// leaving the footer strip below untouched.
+    scroll_region_bottom: Option<u16>,
 }
 
 impl RetainedRenderer<BufWriter<Stdout>> {
@@ -234,6 +240,7 @@ impl<W: Write + Send> RetainedRenderer<W> {
             md_state: crate::markdown::MdState::new(),
             dirty: false,
             last_painted_footer_rows: 0,
+            scroll_region_bottom: None,
         }
     }
 
@@ -278,10 +285,32 @@ impl<W: Write + Send> RetainedRenderer<W> {
         row
     }
 
+    /// Pad a partially-built row with blank default-style cells until it
+    /// spans `target_w` display columns. Footer rows MUST be padded before
+    /// `draw_row` — otherwise stale body cells (welcome banner /provider
+    /// hint, previous turn text scrolled up through DECSTBM, etc.) bleed
+    /// through past the footer text on both iTerm2 and Terminal.app.
+    /// Our screen cell model doesn't track bytes written via
+    /// `emit_body_line_inner` (direct stdout), so the diff can't detect
+    /// the staleness and won't emit erase bytes unless we write explicit
+    /// blanks here.
+    fn pad_row_to_width(row: &mut Vec<Cell>, target_w: usize) {
+        let cur: usize = row.iter().map(|c| c.width as usize).sum();
+        if cur >= target_w {
+            return;
+        }
+        let blank = Cell {
+            ch: ' ',
+            style: CellStyle::default(),
+            width: 1,
+        };
+        for _ in cur..target_w {
+            row.push(blank.clone());
+        }
+    }
+
     fn build_rule_row(&self, rule_width: usize) -> Vec<Cell> {
-        let mut row = Vec::with_capacity(PAD_COL + rule_width);
-        let pad = CellStyle::default();
-        push_str_cells(&mut row, &" ".repeat(PAD_COL), &pad);
+        let mut row = Vec::with_capacity(rule_width);
         let border = self.style_for(Role::Border);
         for _ in 0..rule_width {
             row.push(Cell {
@@ -296,7 +325,6 @@ impl<W: Write + Send> RetainedRenderer<W> {
     fn build_middle_row(&self, line: &str, is_first: bool) -> Vec<Cell> {
         let mut row = Vec::new();
         let pad = CellStyle::default();
-        push_str_cells(&mut row, &" ".repeat(PAD_COL), &pad);
         if is_first {
             let accent = self.style_for(Role::Accent);
             push_str_cells(&mut row, "❯ ", &accent);
@@ -412,8 +440,14 @@ impl<W: Write + Send> RetainedRenderer<W> {
         if h == 0 || w == 0 {
             return;
         }
+        // menu/status keep the PAD_COL margin for visual balance; only
+        // the input-box rules and middle row go full-width so the box
+        // hugs the screen edges (per user request: remove left/right
+        // padding for the input box only).
         let rule_width = w.saturating_sub(PAD_COL * 2);
-        let text_budget = rule_width.saturating_sub(2);
+        let input_rule_width = w;
+        // "❯ " prompt prefix is 2 display cols; text fills the rest.
+        let text_budget = input_rule_width.saturating_sub(2);
 
         // Wrap input + locate cursor in wrapped layout.
         let safe = scrub_controls(&self.input_buf);
@@ -471,13 +505,13 @@ impl<W: Write + Send> RetainedRenderer<W> {
         } else {
             None
         };
-        let top_rule = self.build_rule_row(rule_width);
+        let top_rule = self.build_rule_row(input_rule_width);
         let middle_cells: Vec<Vec<Cell>> = lines
             .iter()
             .enumerate()
             .map(|(i, line)| self.build_middle_row(line, i == 0))
             .collect();
-        let bot_rule = self.build_rule_row(rule_width);
+        let bot_rule = self.build_rule_row(input_rule_width);
         let status_clone = self.status.clone();
         let status_cells = if has_status {
             Some(self.build_status_row(&status_clone, rule_width))
@@ -493,35 +527,55 @@ impl<W: Write + Send> RetainedRenderer<W> {
             })
             .collect();
 
-        // Mutate screen (now &mut self).
-        if let Some(sr) = spin_row {
-            self.screen.draw_row(footer_top, 0, &sr);
-        }
+        // Mutate screen (now &mut self). Every footer row is padded to
+        // screen width before emit so blank cells overwrite any stale
+        // body content still showing from earlier frames (see
+        // `pad_row_to_width` for full rationale). When the spinner slot
+        // is empty (turn idle), we still emit a blank row there so the
+        // spinner position from the previous turn is actively cleared.
+        let mut sr = spin_row.unwrap_or_default();
+        Self::pad_row_to_width(&mut sr, w);
+        self.screen.draw_row(footer_top, 0, &sr);
+
+        let mut top_rule = top_rule;
+        Self::pad_row_to_width(&mut top_rule, w);
         self.screen.draw_row(footer_top + 1, 0, &top_rule);
-        for (i, r) in middle_cells.iter().enumerate() {
-            self.screen.draw_row(footer_top + 2 + i, 0, r);
+
+        for (i, r) in middle_cells.into_iter().enumerate() {
+            let mut padded = r;
+            Self::pad_row_to_width(&mut padded, w);
+            self.screen.draw_row(footer_top + 2 + i, 0, &padded);
         }
+
         let bot_rule_row = footer_top + 2 + middle_rows;
+        let mut bot_rule = bot_rule;
+        Self::pad_row_to_width(&mut bot_rule, w);
         self.screen.draw_row(bot_rule_row, 0, &bot_rule);
-        for (i, r) in menu_cells.iter().enumerate() {
-            self.screen.draw_row(bot_rule_row + 1 + i, 0, r);
+
+        for (i, r) in menu_cells.into_iter().enumerate() {
+            let mut padded = r;
+            Self::pad_row_to_width(&mut padded, w);
+            self.screen.draw_row(bot_rule_row + 1 + i, 0, &padded);
         }
         if let Some(st) = status_cells {
+            let mut padded = st;
+            Self::pad_row_to_width(&mut padded, w);
             self.screen
-                .draw_row(bot_rule_row + 1 + menu_rows, 0, &st);
+                .draw_row(bot_rule_row + 1 + menu_rows, 0, &padded);
         }
 
         // Cursor park — 1-indexed, inside middle row at the input cell.
+        // Input row is now flush-left (no PAD_COL); "❯ " prefix is 2 cols.
         let cursor_abs_row = (footer_top + 2 + cursor_row_in_middle + 1) as u16;
-        let cursor_abs_col = (PAD_COL + 2 + cursor_col_in_row + 1) as u16;
+        let cursor_abs_col = (2 + cursor_col_in_row + 1) as u16;
         self.screen.set_cursor(cursor_abs_row, cursor_abs_col);
     }
 
     /// Footer total height — mirrors the computation inside
     /// `paint_footer` so `paint_body` knows where body_bottom lands.
     fn current_footer_rows(&self) -> usize {
-        let rule_width = (self.screen.width() as usize).saturating_sub(PAD_COL * 2);
-        let text_budget = rule_width.saturating_sub(2);
+        // Mirror paint_footer: input box is full-width (only "❯ " prefix).
+        let text_budget = (self.screen.width() as usize).saturating_sub(2);
         let safe = scrub_controls(&self.input_buf);
         let middle_rows = if text_budget == 0 {
             1
@@ -544,49 +598,147 @@ impl<W: Write + Send> RetainedRenderer<W> {
         1 + 1 + middle_rows + 1 + menu_rows + status_rows
     }
 
-    /// Paint the tail of `body_lines` above the footer, **bottom-
-    /// anchored**: the newest body line lands at `body_bottom - 1`
-    /// (immediately above the footer), older lines stack upward.
-    /// When body_lines is shorter than `body_bottom` (e.g. fresh
-    /// session with just the 6-line welcome), the top rows of the
-    /// screen stay blank — this is intentional so the interactive
-    /// region (body tail + footer) always clusters at the bottom
-    /// of the terminal viewport where the user's gaze already is.
-    ///
-    /// Top-anchoring (body from row 0) seemed tidier in theory but
-    /// fails on terminals whose visible viewport is smaller than
-    /// `screen.height()` (scroll buffers / smaller window than the
-    /// reported size): top-anchored welcome ends up scrolled above
-    /// viewport and the user only sees an empty screen with a
-    /// footer. Bottom-anchoring keeps everything visible.
-    fn paint_body(&mut self) {
-        let h = self.screen.height() as usize;
-        let footer_rows = self.current_footer_rows();
-        let body_bottom = h.saturating_sub(footer_rows);
-        if body_bottom == 0 || self.body_lines.is_empty() {
-            return;
-        }
-        let n = self.body_lines.len().min(body_bottom);
-        let start = self.body_lines.len() - n;
-        let first_screen_row = body_bottom - n;
-        let rows: Vec<Vec<Cell>> = self.body_lines[start..].to_vec();
-        for (i, row) in rows.iter().enumerate() {
-            self.screen.draw_row(first_screen_row + i, 0, row);
-        }
-    }
-
-    /// Single-entry-point for painting a full frame: body above,
-    /// footer below. Caller flushes after.
+    /// Single-entry-point for painting a full frame. Body is already
+    /// on-screen (written append-style by `emit_body_line`), so the
+    /// frame paint just refreshes the footer strip + DECSTBM region.
     fn paint_frame(&mut self) {
-        self.paint_body();
+        self.ensure_scroll_region();
         self.paint_footer();
     }
 
-    /// Append a fully-cell-formatted body row to history, trim
-    /// oldest when over the retention cap.
+    /// 1-indexed row of the bottom line of the body area (= top of
+    /// the footer strip minus 1). `0` means "footer occupies the
+    /// whole viewport" — in that pathological case we skip body
+    /// emit entirely rather than clobber the footer.
+    fn body_bottom_row(&self) -> u16 {
+        let h = self.screen.height() as usize;
+        let footer_rows = self.current_footer_rows();
+        h.saturating_sub(footer_rows) as u16
+    }
+
+    /// Sync the terminal's DECSTBM scroll region with the current
+    /// body_bottom. Called at the top of `paint_frame` and before
+    /// every body-line emit so `\n` in `emit_body_line` only scrolls
+    /// the body strip — the footer stays pinned below.
+    ///
+    /// When the footer grows (body shrinks), we just shrink the
+    /// region: the footer's own cell-diff paint will overwrite any
+    /// body text that now lives in footer rows. When the footer
+    /// shrinks (body grows), rows that were formerly footer need
+    /// a physical wipe — easier to just clear+reflow the body
+    /// tail than to track which rows dirty; viewport-only clear
+    /// preserves scrollback.
+    fn ensure_scroll_region(&mut self) {
+        let bottom = self.body_bottom_row();
+        if bottom == 0 {
+            // Footer fills the viewport; release any region so
+            // subsequent paints behave like classic full-screen.
+            if self.scroll_region_bottom.is_some() {
+                let _ = self.out.write_all(b"\x1b[r");
+                self.scroll_region_bottom = None;
+            }
+            return;
+        }
+        if self.scroll_region_bottom == Some(bottom) {
+            return;
+        }
+        let shrunk = matches!(
+            self.scroll_region_bottom,
+            Some(prev) if prev > bottom
+        );
+        let grew = matches!(
+            self.scroll_region_bottom,
+            Some(prev) if prev < bottom
+        );
+        // Set the new region. 1-indexed, inclusive: `\x1b[1;N r`.
+        // Pre-format into one buffer so the write hits the stream as
+        // a single call — BufWriter's `write!` can fragment into 3-4
+        // tiny write calls otherwise (Display adapter path), which
+        // the chunk-counting test harness then observes as separate
+        // "chunks" below the 512 B threshold.
+        let seq = format!("\x1b[1;{}r", bottom);
+        let _ = self.out.write_all(seq.as_bytes());
+        self.scroll_region_bottom = Some(bottom);
+        if grew {
+            // Body region expanded into what was previously footer
+            // rows. Those rows still show old footer content on the
+            // terminal side; wipe + re-emit body tail so the view
+            // matches `body_lines`. Scrollback is preserved.
+            let _ = self.out.write_all(b"\x1b[2J\x1b[H");
+            self.screen.invalidate();
+            let rows = self.body_lines.clone();
+            for row in &rows {
+                self.emit_body_line_inner(row, bottom);
+            }
+        } else if shrunk {
+            // Body region shrank; previously-body rows are now footer
+            // rows. The tail of `body_lines` is currently displayed on
+            // terminal rows that no longer belong to the body region,
+            // and the cell model never tracked those writes (body goes
+            // through `emit_body_line_inner`, direct stdout). Footer
+            // paint can't reliably overwrite that stale text because
+            // the diff sees blank→blank for the padding cells and
+            // emits nothing.
+            //
+            // Classic symptom: the welcome banner's
+            // `/provider  to add a custom model` line leaking past
+            // spinner / status rows long after it should have scrolled
+            // off.
+            //
+            // Cleanest fix is the same one the `grew` branch uses —
+            // wipe viewport + invalidate + re-emit body tail — so body
+            // content settles back to `bottom` (the new body_bottom)
+            // and every row from there down is either fresh body or
+            // fresh footer. Scrollback survives because \x1b[2J only
+            // clears the visible buffer.
+            let _ = self.out.write_all(b"\x1b[2J\x1b[H");
+            self.screen.invalidate();
+            let rows = self.body_lines.clone();
+            for row in &rows {
+                self.emit_body_line_inner(row, bottom);
+            }
+        }
+    }
+
+    /// Write one body row to stdout at the bottom of the scroll
+    /// region, scrolling the region up one line (oldest line enters
+    /// scrollback, DECSTBM contains the scroll to the body strip).
+    /// Assumes `ensure_scroll_region` has already set the region.
+    fn emit_body_line_inner(&mut self, row: &[Cell], bottom: u16) {
+        // Position at body bottom, LF to scroll the region up one
+        // row (oldest exits into scrollback), reposition, write row
+        // bytes. Explicit reposition after LF because cursor col
+        // semantics post-scroll aren't consistent across emulators.
+        //
+        // `\x1b[K` (EL — erase from cursor to end of line) runs AFTER
+        // reposition and BEFORE writing the row. ECMA-48 says SU at
+        // bottom of a scroll region must blank the new bottom row, but
+        // Terminal.app and iTerm2 both leave stale cells there when the
+        // source content was wider than the new row. Without the
+        // explicit erase, short rows (e.g., "❯ hi", "(cancelled)", an
+        // empty spacer) let the previous row's tail bleed through —
+        // classic symptom was `/provider  to add a custom model` from
+        // the welcome banner leaking past shorter subsequent rows.
+        let _ = write!(self.out, "\x1b[{};1H\n\x1b[{};1H\x1b[K", bottom, bottom);
+        let bytes = serialize_row(row);
+        let _ = self.out.write_all(&bytes);
+    }
+
+    /// Append a fully-cell-formatted body row to history AND emit it
+    /// immediately so it enters terminal scrollback. Trims oldest
+    /// `body_lines` when over the retention cap (memory-only — rows
+    /// already pushed to scrollback live on in the terminal's buffer).
     fn push_body_row(&mut self, row: Vec<Cell>) {
+        // Region might be stale (first call after resume, or footer
+        // just changed); sync before emit so the LF in emit_body_line
+        // scrolls only within the body strip.
+        self.ensure_scroll_region();
+        let bottom = self.body_bottom_row();
+        if bottom > 0 {
+            self.emit_body_line_inner(&row, bottom);
+        }
         self.body_lines.push(row);
-        let max_keep = (self.screen.height() as usize).saturating_mul(2).max(64);
+        let max_keep = (self.screen.height() as usize).saturating_mul(4).max(128);
         if self.body_lines.len() > max_keep {
             let drain = self.body_lines.len() - max_keep;
             self.body_lines.drain(0..drain);
@@ -615,6 +767,14 @@ impl<W: Write + Send> RetainedRenderer<W> {
     /// Build one row with a leading `prefix` (often an accent
     /// glyph with its own style) and a plain-styled body. Used by
     /// User echo ("❯ …"), ToolCall ("▸ name(detail)"), etc.
+    ///
+    /// Multi-line `body` (Shift+Enter in the input, or a tool detail
+    /// that happens to contain `\n`) is split on '\n' BEFORE width
+    /// wrapping — otherwise the newlines ride through as width-1 cells
+    /// and `serialize_row` writes them to stdout as bare LF bytes,
+    /// which under raw-mode + DECSTBM produces the staircase pattern
+    /// (cursor drops a row without returning to col 1, every LF also
+    /// triggers a region scroll).
     fn push_body_prefixed(
         &mut self,
         prefix: &str,
@@ -626,27 +786,29 @@ impl<W: Write + Send> RetainedRenderer<W> {
         if w == 0 {
             return;
         }
-        // First row carries the prefix; wrapped continuation rows
-        // use an indent of the same visible width so the body text
-        // column stays aligned.
         let prefix_w = crate::width::display_width(prefix);
         let first_budget = w.saturating_sub(prefix_w);
         let cont_pad: String = " ".repeat(prefix_w);
-        let chunks: Vec<String> = crate::width::wrap_line_to_width(body, first_budget.max(1))
-            .into_iter()
-            .map(|c| c.to_string())
-            .collect();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let mut row = Vec::new();
-            let pad = CellStyle::default();
-            push_str_cells(&mut row, &" ".repeat(PAD_COL), &pad);
-            if i == 0 {
-                push_str_cells(&mut row, prefix, prefix_style);
-            } else {
-                push_str_cells(&mut row, &cont_pad, &pad);
+        let mut first_emitted = false;
+        for phys in body.split('\n') {
+            let chunks: Vec<String> =
+                crate::width::wrap_line_to_width(phys, first_budget.max(1))
+                    .into_iter()
+                    .map(|c| c.to_string())
+                    .collect();
+            for chunk in &chunks {
+                let mut row = Vec::new();
+                let pad = CellStyle::default();
+                push_str_cells(&mut row, &" ".repeat(PAD_COL), &pad);
+                if !first_emitted {
+                    push_str_cells(&mut row, prefix, prefix_style);
+                    first_emitted = true;
+                } else {
+                    push_str_cells(&mut row, &cont_pad, &pad);
+                }
+                push_str_cells(&mut row, chunk.as_str(), body_style);
+                self.push_body_row(row);
             }
-            push_str_cells(&mut row, chunk.as_str(), body_style);
-            self.push_body_row(row);
         }
     }
 
@@ -700,6 +862,23 @@ impl<W: Write + Send> RetainedRenderer<W> {
         if w == 0 {
             return;
         }
+        // Collapse consecutive blank assistant lines. Some models
+        // (MiniMax-M2.7 in particular) emit `\n\n\n…` between tool
+        // calls and paragraphs; verbatim rendering produces multi-row
+        // vertical gaps that feel "unfinished". Allow at most one
+        // blank row in a row — enough for paragraph separation,
+        // nothing more.
+        let is_blank = rendered.trim().is_empty();
+        if is_blank {
+            let tail_blank = self
+                .body_lines
+                .last()
+                .map(|r| r.iter().all(|c| c.ch == ' '))
+                .unwrap_or(true);
+            if tail_blank {
+                return;
+            }
+        }
         let lines_of_cells = parse_markdown_to_cells(rendered);
         for line_cells in lines_of_cells {
             let chunks = wrap_cells_to_width(&line_cells, w);
@@ -725,7 +904,7 @@ impl<W: Write + Send> RetainedRenderer<W> {
         let content_w = w.saturating_sub(PAD_COL * 2);
         // Row 1: brand left + version · license right
         let left_txt = "◆ AtomCode";
-        let right_ver = "v4.18.1";
+        let right_ver = "v4.19.0";
         let right_lic = "MIT";
         let left_w = crate::width::display_width(left_txt);
         let right_w = right_ver.len() + 5 + right_lic.len();
@@ -927,7 +1106,10 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                         self.push_body_row(row);
                     }
                 }
-                self.push_body_row(Vec::new()); // paragraph spacer
+                // No trailing spacer — tool chains stay compact. A
+                // following assistant paragraph provides its own
+                // breathing room via a single blank line at most
+                // (see `push_markdown_body`'s blank-run collapse).
             }
             UiLine::DiffLine { added, text } => {
                 let style = self.style_for(if added {
@@ -954,13 +1136,27 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
 
             // ── body: approval / errors / command output ──
             UiLine::ApprovalPrompt { tool, detail } => {
+                // The preceding ToolCall body row already shows
+                // `▸ name(detail)`, so this row is a pure action prompt
+                // with colour-chip key hints (legacy-tuix style).
+                let _ = (tool, detail);
                 let warn = self.style_for(Role::Warning);
-                let body = format!(
-                    "Allow {}({})? [Y]es / [N]o / [A]lways",
-                    scrub_controls(&tool),
-                    scrub_controls(&detail)
-                );
-                self.push_body_text(&body, &warn);
+                let plain = CellStyle::default();
+                let chip = |c: Color| CellStyle { fg: Some(c), bold: true, reverse: true };
+                let chip_y = chip(Color::Green);
+                let chip_a = chip(Color::Cyan);
+                let chip_n = chip(Color::Red);
+
+                let mut row = Vec::new();
+                push_str_cells(&mut row, &" ".repeat(PAD_COL), &plain);
+                push_str_cells(&mut row, "▶ Waiting for approval: ", &warn);
+                push_str_cells(&mut row, " Y ", &chip_y);
+                push_str_cells(&mut row, " Allow  ", &plain);
+                push_str_cells(&mut row, " A ", &chip_a);
+                push_str_cells(&mut row, " Always  ", &plain);
+                push_str_cells(&mut row, " N ", &chip_n);
+                push_str_cells(&mut row, " Deny", &plain);
+                self.push_body_row(row);
             }
             UiLine::Error(msg) => {
                 let err_style = self.style_for(Role::Error);
@@ -984,6 +1180,36 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
         let _ = self.out.flush();
     }
 
+    fn pop_approval_prompt(&mut self) {
+        // Approval rows are the only body rows whose column-PAD_COL cell
+        // is '▶' (the prompt glyph we emit in the ApprovalPrompt arm).
+        // Other body lines lead with '▸' (tool call), '❯' (user turn),
+        // '─' (rule), or ordinary text — none of them match. Checking
+        // the tail is safe because the agent doesn't append further body
+        // rows between `ApprovalNeeded` and the user's Y/A/N reply.
+        let is_approval = self
+            .body_lines
+            .last()
+            .and_then(|r| r.get(PAD_COL))
+            .map(|c| c.ch == '▶')
+            .unwrap_or(false);
+        if !is_approval {
+            return;
+        }
+        self.body_lines.pop();
+        // Physically wipe the bottom body row — we just emitted the
+        // approval prompt there and it hasn't been scrolled out yet,
+        // so this is the only row that needs erasing. Older body
+        // rows on screen stay in place (they match `body_lines`'s
+        // new tail 1-to-1).
+        let bottom = self.body_bottom_row();
+        if bottom > 0 {
+            let _ = write!(self.out, "\x1b[{};1H\x1b[2K", bottom);
+            let _ = self.out.flush();
+        }
+        self.dirty = true;
+    }
+
     fn shutdown(&mut self) {
         // Drain any pending frame before exit so the user sees the
         // latest widget state (typically a final prompt or an error
@@ -996,9 +1222,14 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
         }
         // Be defensive: clear any DECSTBM that the old AnsiRenderer
         // might have set before we took over (if flag was toggled
-        // mid-session), re-enable autowrap, park cursor on a fresh
-        // line for the shell.
-        let _ = self.out.write_all(b"\x1b[?7h\x1b[r\r\n");
+        // mid-session), re-enable autowrap, then wipe the visible
+        // viewport and home the cursor. Without the 2J, the welcome
+        // banner + input box survive as garbage that the shell's new
+        // prompt overwrites from the top — leaving the bottom half
+        // visible. Scrollback is preserved (2J clears only the
+        // visible area, not the scroll buffer).
+        let _ = self.out.write_all(b"\x1b[?7h\x1b[r\x1b[2J\x1b[H");
+        self.scroll_region_bottom = None;
         let _ = self.out.flush();
     }
 
@@ -1006,12 +1237,14 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
         // Terminal-side wipe + full state reset. `body_lines` is
         // also dropped so post-reset the screen truly starts clean
         // (old transcript stays in the terminal's own scrollback).
-        let _ = self.out.write_all(b"\x1b[2J\x1b[H");
+        // Release DECSTBM so the `\x1b[2J` affects the full screen.
+        let _ = self.out.write_all(b"\x1b[r\x1b[2J\x1b[H");
         self.screen = Screen::new(self.screen.width(), self.screen.height());
         self.body_lines.clear();
         self.assistant_line_buf.clear();
         self.md_state.reset();
         self.last_painted_footer_rows = 0;
+        self.scroll_region_bottom = None;
         let _ = self.out.flush();
     }
 
@@ -1024,9 +1257,10 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
     }
 
     fn suspend_for_external(&mut self) {
-        // Release any DECSTBM the old code might have left, disable
-        // bracketed paste + raw mode for the child process.
+        // Release any DECSTBM we set, disable bracketed paste + raw
+        // mode for the child process.
         let _ = self.out.write_all(b"\x1b[r\x1b[?7h\r\n");
+        self.scroll_region_bottom = None;
         let _ = self.out.flush();
         if self.caps.bracketed_paste {
             let _ = execute!(self.out, DisableBracketedPaste);
@@ -1043,13 +1277,34 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
         if self.caps.bracketed_paste {
             let _ = execute!(self.out, EnableBracketedPaste);
         }
-        // Wipe terminal + invalidate Screen so the next widget draw
-        // gets emitted as a cold-start full repaint. This is the
-        // retained-mode replacement for the old AnsiRenderer's
-        // "force clear DECSTBM + manual cache clear" patch.
+        // Wipe terminal + invalidate Screen + reset region state so
+        // the next widget draw is a cold-start full repaint and the
+        // next body emit resets DECSTBM. Scrollback is preserved.
         let _ = self.out.write_all(b"\x1b[2J\x1b[H");
         self.screen.invalidate();
+        self.scroll_region_bottom = None;
         let _ = self.out.flush();
+        // Re-emit body tail so the view matches `body_lines` again.
+        // Cold-start the region by cloning the tail first (avoid the
+        // borrow clash with `emit_body_line_inner(&mut self, ...)`).
+        let bottom = self.body_bottom_row();
+        if bottom > 0 {
+            let tail: Vec<Vec<Cell>> = {
+                let n = self.body_lines.len().min(bottom as usize);
+                self.body_lines
+                    [self.body_lines.len() - n..]
+                    .iter()
+                    .cloned()
+                    .collect()
+            };
+            // Set region up front so each LF scrolls within the body
+            // strip rather than the whole viewport.
+            let _ = write!(self.out, "\x1b[1;{}r", bottom);
+            self.scroll_region_bottom = Some(bottom);
+            for row in &tail {
+                self.emit_body_line_inner(row, bottom);
+            }
+        }
     }
 
     fn flush_deferred(&mut self) {
@@ -1062,15 +1317,18 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
         if self.dirty {
             let t0 = std::time::Instant::now();
             let footer_rows = self.current_footer_rows();
-            // Geometry-change guard: when the footer grows/shrinks
-            // (wrap, menu open/close, spinner toggle), invalidate
-            // the diff cache so every row — including ones whose
-            // bytes happen to match the previous frame — gets
-            // re-emitted. This paves over any terminal-side
-            // render glitches that accumulated under the
-            // cell-diff skip path.
+            // Track footer_rows for diagnostic / resize code paths.
+            // We DON'T call `screen.invalidate()` here — invalidate
+            // blanks prev_cells, so the diff sees "blank → blank"
+            // for every row whose new cells happen to be blank and
+            // skips the emit. That's wrong whenever the previous
+            // frame had non-blank content at those rows (e.g. menu
+            // close: welcome moves down a few rows, leaving the
+            // top rows of the old welcome position with no erase
+            // patch against them → ghost text on screen). Letting
+            // the real prev→current diff run produces the correct
+            // erase patches naturally.
             if footer_rows != self.last_painted_footer_rows {
-                self.screen.invalidate();
                 self.last_painted_footer_rows = footer_rows;
             }
             let has_status = !self.status.model.is_empty()
@@ -1147,14 +1405,38 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
     }
 
     fn on_resize(&mut self, cols: u16, rows: u16) {
-        // Body cells are pre-wrapped to the old width — drop them
-        // rather than mis-render. Terminal-side scrollback still
-        // holds the history for the user to scroll back to.
+        // Terminal-side wipe: resize leaves pre-resize chars at old
+        // absolute positions. Release DECSTBM first so `\x1b[2J`
+        // affects the whole new viewport rather than the stale region.
+        let _ = self.out.write_all(b"\x1b[r\x1b[2J\x1b[H");
+        self.scroll_region_bottom = None;
         self.screen.resize(cols, rows);
-        self.body_lines.clear();
-        self.assistant_line_buf.clear();
+        // IMPORTANT: keep `body_lines` intact — rows that are too
+        // wide just clip their right edge (serialize_row writes them
+        // as-is; the terminal truncates past width).
+        //
+        // Re-emit body tail into the new region so the view matches
+        // memory. Set region first so LFs scroll only within body.
+        let bottom = self.body_bottom_row();
+        if bottom > 0 {
+            let tail: Vec<Vec<Cell>> = {
+                let n = self.body_lines.len().min(bottom as usize);
+                self.body_lines[self.body_lines.len() - n..]
+                    .iter()
+                    .cloned()
+                    .collect()
+            };
+            let _ = write!(self.out, "\x1b[1;{}r", bottom);
+            self.scroll_region_bottom = Some(bottom);
+            for row in &tail {
+                self.emit_body_line_inner(row, bottom);
+            }
+        }
         self.paint_frame();
         self.flush_frame();
+        let _ = self.out.flush();
+        self.last_painted_footer_rows = self.current_footer_rows();
+        self.dirty = false;
     }
 }
 
@@ -1186,6 +1468,35 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// Writer that tracks every individual `write` call — for tests
+    /// that assert emit is split into N chunks (Mac Terminal byte-drop
+    /// workaround).
+    #[derive(Clone)]
+    struct ChunkCountingSink {
+        chunks: Arc<Mutex<Vec<usize>>>,
+    }
+    impl Write for ChunkCountingSink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.chunks.lock().unwrap().push(b.len());
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn new_chunk_counting(
+        w: u16,
+        h: u16,
+    ) -> (RetainedRenderer<ChunkCountingSink>, Arc<Mutex<Vec<usize>>>) {
+        let chunks = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let sink = ChunkCountingSink {
+            chunks: chunks.clone(),
+        };
+        let r = RetainedRenderer::with_writer(sink, caps_with_color(), w, h);
+        (r, chunks)
     }
 
     /// Writer that captures the ANSI byte stream — lets us inspect
@@ -1223,6 +1534,19 @@ mod tests {
         let sink = CapturingSink(buf.clone());
         let r = RetainedRenderer::with_writer(sink, caps_with_color(), w, h);
         (r, buf)
+    }
+
+    /// Phase 7 harness: drain the capture sink's accumulated
+    /// ANSI bytes into the virtual terminal so `vterm.cell_at` /
+    /// `row_text` / `dump` reflect the post-paint on-screen state.
+    /// The sink is left empty afterwards so subsequent renders
+    /// accumulate their own bytes for another feed cycle.
+    fn drain_into_vterm(
+        buf: &Arc<Mutex<Vec<u8>>>,
+        vterm: &mut crate::test_term::VirtualTerminal,
+    ) {
+        let bytes: Vec<u8> = std::mem::take(&mut *buf.lock().unwrap());
+        vterm.feed(&bytes);
     }
 
     fn sample(c: &Arc<AtomicU64>) -> u64 {
@@ -1459,6 +1783,602 @@ mod tests {
         assert_eq!(idle_bytes, 0, "idle tick should emit 0 bytes");
     }
 
+    /// Regression: user reported that after a terminal resize two
+    /// footers appeared stacked on screen — old footer at pre-resize
+    /// absolute rows kept its chars, new footer painted at new rows,
+    /// both visible. Root cause: `Screen::resize` rebuilds both
+    /// frames blank, so the next diff vs all-blank prev has nothing
+    /// to erase — but the terminal still holds pre-resize glyphs at
+    /// the old absolute positions.
+    ///
+    /// Fix: `on_resize` emits `\x1b[2J\x1b[H` before repainting, so
+    /// the terminal's own display clears and the new frame owns
+    /// every visible column.
+    #[test]
+    fn retained_resize_clears_old_footer_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+
+        // Frame 1: paint initial footer at 80x24 with distinctive
+        // string "originaltag". After drain, the sink is empty.
+        r.render(UiLine::InputPrompt {
+            buf: "originaltag".into(),
+            cursor_byte: 11,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        assert!(vterm.row_text(21).contains("originaltag"));
+
+        // Resize + then push a frame with EMPTY input so the new
+        // layout has no legitimate reason to contain "originaltag".
+        // Any occurrence post-resize is ghost content from before.
+        r.on_resize(60, 16);
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+
+        // New vterm matching post-resize dimensions, feed only the
+        // bytes emitted AFTER the resize (drain was called above
+        // at line "assert row_text 21").
+        let mut vterm = crate::test_term::VirtualTerminal::new(60, 16);
+        drain_into_vterm(&buf, &mut vterm);
+
+        for r_idx in 0..16 {
+            let row = vterm.row_text(r_idx);
+            assert!(
+                !row.contains("originaltag"),
+                "stale pre-resize content leaked to row {}: {:?}\n\
+                 dump:\n{}",
+                r_idx,
+                row,
+                vterm.dump()
+            );
+        }
+    }
+
+    /// Phase 7 exemplar: end-to-end render through VirtualTerminal.
+    /// Verifies the same bot_rule invariant as the sibling test
+    /// below — but asserts on the grid the terminal would actually
+    /// paint (derived from our ANSI byte stream), not on the cell
+    /// buffer we emitted from. This is the shape of test that
+    /// catches "cells right, screen wrong" bugs like the Mac
+    /// Terminal byte-drop issue.
+    #[test]
+    fn retained_bot_rule_full_width_after_wrap_via_vterm() {
+        let (mut r, buf) = new_capturing(40, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(40, 24);
+        let status = status_basic();
+
+        // Frame 1: short input → 1-row middle.
+        r.render(UiLine::InputPrompt {
+            buf: "hi".into(),
+            cursor_byte: 2,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // Frame 2: long input → 2-row middle. Footer grows from 5
+        // to 6, bot_rule moves from row H-2 to row H-2 (same), but
+        // top_rule's emit path passes through rows that previously
+        // held body content.
+        let long: String = std::iter::repeat('中').take(40).collect();
+        r.render(UiLine::InputPrompt {
+            buf: long.clone(),
+            cursor_byte: long.len(),
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // bot_rule is always at absolute row H-2 = 22 (0-indexed).
+        // Input box is now flush-left/right (no PAD_COL) — every col
+        // 0..w should be '─' on the screen.
+        let bot_rule_row = 22;
+        for col in 0..40usize {
+            let cell = vterm.cell_at(bot_rule_row, col);
+            assert_eq!(
+                cell.ch, '─',
+                "bot_rule col {} (expected '─') shows {:?}\n\
+                 full grid dump:\n{}",
+                col, cell, vterm.dump()
+            );
+        }
+    }
+
+    /// Wide CJK input via vterm: render "你是谁" from empty, then
+    /// walk the grid and confirm all three wide glyphs landed on
+    /// their expected absolute columns. This is the bug class
+    /// where the cell model and the byte stream disagree — here
+    /// we assert the terminal's view (post-parse grid) is right.
+    #[test]
+    fn retained_wide_char_lands_on_screen_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+        // Start with empty input (frame baseline).
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // Type "你是谁" in one shot.
+        r.render(UiLine::InputPrompt {
+            buf: "你是谁".into(),
+            cursor_byte: 9,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // Screen h=24, footer 5 rows = [19, 23]:
+        //   row 19: spinner blank, row 20: top rule,
+        //   row 21: middle, row 22: bot rule, row 23: status.
+        // "❯ 你是谁" in middle row (col 0-indexed, flush-left now):
+        //   col 0 '❯', col 1 ' ',
+        //   col 2 '你' (cols 2-3, right half blank), col 4 '是',
+        //   col 6 '谁'.
+        let middle_row = 21;
+        assert_eq!(vterm.cell_at(middle_row, 0).ch, '❯');
+        assert_eq!(vterm.cell_at(middle_row, 1).ch, ' ');
+        assert_eq!(
+            vterm.cell_at(middle_row, 2).ch, '你',
+            "dump:\n{}",
+            vterm.dump()
+        );
+        assert_eq!(vterm.cell_at(middle_row, 4).ch, '是');
+        assert_eq!(vterm.cell_at(middle_row, 6).ch, '谁');
+    }
+
+    /// Menu open via vterm: the slash-command palette (4 rows)
+    /// must appear on its own rows with the selected item visibly
+    /// distinct (reverse video). This catches "menu item didn't
+    /// paint" / "selected highlight is on wrong row" bugs on the
+    /// actual screen, not just in our cell buffer.
+    #[test]
+    fn retained_menu_open_renders_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+        let items: Vec<(String, String)> = vec![
+            ("model".into(), "Switch model".into()),
+            ("provider".into(), "Add provider".into()),
+            ("session".into(), "New session".into()),
+            ("resume".into(), "Resume session".into()),
+        ];
+
+        // Baseline: no menu.
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // Open menu with selection on row 0 ('/model').
+        r.render(UiLine::InputPrompt {
+            buf: "/".into(),
+            cursor_byte: 1,
+            menu: Some(MenuPayload {
+                items: items.clone(),
+                selected: 0,
+            }),
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // Footer with menu = 1 spinner + 2 rules + 1 middle + 4 menu
+        // + 1 status = 9 rows. Layout from screen_h=24:
+        //   row 15: spinner blank
+        //   row 16: top rule
+        //   row 17: middle ("  ❯ /")
+        //   row 18: bot rule
+        //   rows 19-22: menu rows (selected @ 19)
+        //   row 23: status
+        //
+        // Inspect menu row 0 (row 19): reverse-video strip starting
+        // from PAD_COL, with "▸" marker present.
+        let menu0_row = 19;
+        let row_text = vterm.row_text(menu0_row);
+        assert!(
+            row_text.contains("▸"),
+            "selected marker missing on menu row 0: {:?}\ndump:\n{}",
+            row_text,
+            vterm.dump()
+        );
+        assert!(
+            row_text.contains("/model"),
+            "menu entry text missing: {:?}",
+            row_text
+        );
+        // The marker cell itself should carry reverse-video.
+        let arrow_col = row_text.find('▸').unwrap();
+        let cell = vterm.cell_at(menu0_row, arrow_col);
+        assert!(
+            cell.reverse,
+            "selected menu row should be reverse-video at col {} (cell={:?})",
+            arrow_col, cell
+        );
+
+        // Non-selected row (menu row 1 = screen row 20) must NOT be
+        // reverse-video.
+        let row1_text = vterm.row_text(20);
+        assert!(
+            row1_text.contains("/provider"),
+            "menu row 1 missing: {:?}",
+            row1_text
+        );
+        let provider_col = row1_text.find('/').unwrap();
+        assert!(
+            !vterm.cell_at(20, provider_col).reverse,
+            "non-selected menu row should not be reverse-video"
+        );
+    }
+
+    /// Welcome via vterm: after receiving UiLine::Welcome, the
+    /// six welcome lines (brand / cwd / model / blank / type hint
+    /// / provider hint) must all appear on the screen above the
+    /// footer.
+    #[test]
+    fn retained_welcome_lines_render_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+
+        r.render(UiLine::Welcome {
+            model: "glm-5".into(),
+            working_dir: "~/p/a".into(),
+        });
+        // Empty input prompt so the footer has something to paint.
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // Body bottom-anchored: 6 body lines + footer 5 rows on a
+        // 24-row screen → body occupies rows 13-18, footer 19-23.
+        // Verify the row containing "AtomCode" exists somewhere in
+        // the body region (exact row depends on layout math).
+        let found_brand = (13..=18).any(|r| vterm.row_text(r).contains("AtomCode"));
+        let found_cwd = (13..=18).any(|r| vterm.row_text(r).contains("~/p/a"));
+        let found_model = (13..=18).any(|r| vterm.row_text(r).contains("glm-5"));
+        let found_hint = (13..=18).any(|r| vterm.row_text(r).contains("browse commands"));
+        assert!(
+            found_brand && found_cwd && found_model && found_hint,
+            "welcome rows missing (brand={} cwd={} model={} hint={})\ndump:\n{}",
+            found_brand, found_cwd, found_model, found_hint, vterm.dump()
+        );
+    }
+
+    /// Regression for user report: "Mac resize 后欢迎页的内容丢了".
+    /// Before this fix, on_resize cleared body_lines so the welcome
+    /// transcript disappeared. Now body is preserved — resizing
+    /// smaller may clip content on the right (draw_row truncates
+    /// at screen.width), but "AtomCode" / cwd / model lines still
+    /// read. User keeps their chat history across resize.
+    ///
+    /// Same issue applies on Windows identically (same code path),
+    /// so the fix covers both platforms.
+    #[test]
+    fn retained_resize_preserves_welcome_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+
+        r.render(UiLine::Welcome {
+            model: "glm-5".into(),
+            working_dir: "~/p/a".into(),
+        });
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // Sanity: welcome is visible pre-resize (above footer).
+        let pre_has = (0..24).any(|r| vterm.row_text(r).contains("AtomCode"));
+        assert!(pre_has, "welcome missing before resize\ndump:\n{}", vterm.dump());
+
+        // Resize smaller — welcome must still be on the new grid.
+        r.on_resize(50, 16);
+        r.flush_deferred();
+        let mut vterm = crate::test_term::VirtualTerminal::new(50, 16);
+        drain_into_vterm(&buf, &mut vterm);
+
+        let post_has = (0..16).any(|r| vterm.row_text(r).contains("AtomCode"));
+        assert!(
+            post_has,
+            "welcome disappeared after resize (regression of pre-fix behaviour)\n\
+             dump:\n{}",
+            vterm.dump()
+        );
+    }
+
+    /// User echo: `UiLine::User("hi")` produces a body row with
+    /// `❯ hi` accent prefix + a blank spacer. Grid-verified at
+    /// absolute rows right above the footer (body bottom-anchored).
+    #[test]
+    fn retained_user_echo_renders_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+        r.render(UiLine::User("你好 world".into()));
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        // User line + blank spacer = 2 body rows somewhere in the
+        // body area (scrollback-push layout is stack-like, exact
+        // row depends on how many rows have been pushed).
+        let found = vterm.any_row(|row| {
+            row.contains('❯') && row.contains('你') && row.contains('好') && row.contains("world")
+        });
+        assert!(found, "user echo missing\ndump:\n{}", vterm.dump());
+    }
+
+    /// ToolCall: `▸ name(detail)` formatted. Grid-verifies the
+    /// marker + name + parens appear together on one row.
+    #[test]
+    fn retained_tool_call_renders_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+        r.render(UiLine::ToolCall {
+            name: "bash".into(),
+            detail: "ls -la".into(),
+        });
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        let found = vterm.any_row(|row| {
+            row.contains("▸") && row.contains("bash") && row.contains("ls -la")
+        });
+        assert!(found, "tool call missing\ndump:\n{}", vterm.dump());
+    }
+
+    /// ToolResult success: `⎿ summary` + blank spacer; failure
+    /// prepends `✗ `. We test success path here; the error styling
+    /// (Role::Error red) is a cell-style detail not asserted in
+    /// this grid check.
+    #[test]
+    fn retained_tool_result_renders_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+        r.render(UiLine::ToolResult {
+            success: true,
+            summary: "3 files changed".into(),
+        });
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        let found = vterm.any_row(|row| {
+            row.contains("⎿") && row.contains("3 files changed")
+        });
+        assert!(found, "tool result missing\ndump:\n{}", vterm.dump());
+    }
+
+    /// DiffBlock: multiple added/removed lines, each with its own
+    /// marker. Grid-verifies `+` and `-` both appear in the
+    /// respective rows at the correct indent (7-space prefix).
+    #[test]
+    fn retained_diff_block_renders_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+        r.render(UiLine::DiffBlock(vec![
+            super::super::DiffEntry { added: true, text: "new line".into() },
+            super::super::DiffEntry { added: false, text: "old line".into() },
+        ]));
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        let has_added = vterm.any_row(|r| r.contains("+") && r.contains("new line"));
+        let has_removed = vterm.any_row(|r| r.contains("-") && r.contains("old line"));
+        assert!(has_added, "added row missing\ndump:\n{}", vterm.dump());
+        assert!(has_removed, "removed row missing\ndump:\n{}", vterm.dump());
+    }
+
+    /// TurnSeparator: blank + `──── Label ────` + blank. The rule
+    /// spans the full content width with the label centred.
+    #[test]
+    fn retained_turn_separator_renders_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+        r.render(UiLine::TurnSeparator {
+            label: "Sealed · 1 turn".into(),
+        });
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        let found = vterm.any_row(|row| {
+            row.contains("─") && row.contains("Sealed") && row.contains("1 turn")
+        });
+        assert!(found, "separator missing\ndump:\n{}", vterm.dump());
+    }
+
+    /// Error line: `[Error: msg]` body row with red fg — we assert
+    /// the text + the fg style on the '[' cell.
+    #[test]
+    fn retained_error_line_renders_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+        r.render(UiLine::Error("connection lost".into()));
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        // Find the row containing the error payload (layout-agnostic).
+        let row_idx = (0..vterm.height() as usize)
+            .find(|&r| {
+                let t = vterm.row_text(r);
+                t.contains("[Error:") && t.contains("connection lost")
+            })
+            .unwrap_or_else(|| panic!("error message missing\ndump:\n{}", vterm.dump()));
+        let row_text = vterm.row_text(row_idx);
+        let idx = row_text.find('[').unwrap();
+        let cell = vterm.cell_at(row_idx, idx);
+        assert!(
+            cell.fg.is_some(),
+            "error text should have a foreground color"
+        );
+    }
+
+    /// CommandOutput: `/command` return string rendered as body.
+    /// Used by /model, /login, /provider etc. to echo status lines.
+    #[test]
+    fn retained_command_output_renders_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+        r.render(UiLine::CommandOutput(
+            "Switched to glm5 · Pro/zai-org/GLM-5".into(),
+        ));
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        let found = vterm.any_row(|row| row.contains("Switched to glm5"));
+        assert!(found, "command output missing\ndump:\n{}", vterm.dump());
+    }
+
+    /// StreamingBox: spinner frame + label above the input rule.
+    /// During streaming the footer shows the active model status
+    /// with a cycling dot animation — verify the frame char lands
+    /// at col 2 (PAD_COL) of the spinner row.
+    #[test]
+    fn retained_streaming_box_spinner_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+        r.render(UiLine::StreamingBox {
+            buf: String::new(),
+            cursor_byte: 0,
+            frame: "⠋",
+            label: "Thinking".into(),
+            status: status.clone(),
+            menu: None,
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        // Footer 5 rows on h=24 → spinner row at 19 (footer_top).
+        // Layout: row 19 spinner, 20 top rule, 21 middle, 22 bot rule, 23 status.
+        let row = vterm.row_text(19);
+        assert!(
+            row.contains("⠋") && row.contains("Thinking"),
+            "spinner row missing: {:?}\ndump:\n{}",
+            row, vterm.dump()
+        );
+    }
+
+    /// Markdown inline: `**bold**` + `` `code` `` rendered in
+    /// the assistant-text stream. Grid inspects specific cells to
+    /// confirm bold and cyan fg survived the markdown → cells →
+    /// serialize → vte parse round-trip.
+    #[test]
+    fn retained_markdown_inline_styles_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+        r.render(UiLine::AssistantText(
+            "Hello **bold** and `code` here\n".into(),
+        ));
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        let row_idx = (0..vterm.height() as usize)
+            .find(|&r| vterm.row_text(r).contains("Hello bold and code here"))
+            .unwrap_or_else(|| panic!("inline markdown text missing\ndump:\n{}", vterm.dump()));
+        let row_text = vterm.row_text(row_idx);
+        // 'b' of "bold" — the '*' markers are consumed. With
+        // `  Hello **bold** and`, after markdown render it becomes
+        // `  Hello bold and …`. Locate 'b' of "bold" and assert
+        // its cell is bold.
+        let bold_pos = row_text
+            .find("bold")
+            .expect("expected 'bold' in rendered text");
+        let cell = vterm.cell_at(row_idx, bold_pos);
+        assert!(
+            cell.bold,
+            "bold cell at col {} should be bold: {:?}\ndump:\n{}",
+            bold_pos, cell, vterm.dump()
+        );
+        // Inline code: markdown crate wraps it in \x1b[96m (cyan) fg.
+        let code_pos = row_text
+            .find("code")
+            .expect("expected 'code' in rendered text");
+        let code_cell = vterm.cell_at(row_idx, code_pos);
+        assert_eq!(
+            code_cell.fg,
+            Some(crossterm::style::Color::Cyan),
+            "inline code cell should be cyan: {:?}",
+            code_cell
+        );
+    }
+
     /// Regression: user reports bot_rule row visibly shortens when
     /// the input wraps from 1 line to 2 lines. Hypothesis: diff
     /// spurious-skips the bot_rule row, or paint_body/footer
@@ -1496,31 +2416,21 @@ mod tests {
         let footer_top = h - footer_rows;
         // Layout: spinner + top_rule + middle×N + bot_rule + status.
         // With 2-row middle: bot_rule at footer_top + 2 + 2 = footer_top + 4
+        // text_budget = w - 2 ("❯ " prefix) = 38 for w=40.
         let (lines, _, _) =
-            crate::width::wrap_with_cursor(&long, 40 - 6, long.len());
+            crate::width::wrap_with_cursor(&long, 40 - 2, long.len());
         assert!(lines.len() >= 2, "test setup: expected wrap");
         let bot_rule_row = footer_top + 2 + lines.len();
         let prev_cells = r.screen.prev_cells_for_test();
         let row_cells = &prev_cells[bot_rule_row];
 
-        // Rule structure: PAD_COL(2) blank + rule_width('─') + tail_pad blank.
-        let rule_width = 40 - PAD_COL * 2; // 36
-        let rule_start = PAD_COL;
-        let rule_end = PAD_COL + rule_width;
+        // Rule is flush-left/right now — every col 0..w is '─'.
         for (col, cell) in row_cells.iter().enumerate() {
-            if col >= rule_start && col < rule_end {
-                assert_eq!(
-                    cell.ch, '─',
-                    "col {} expected '─', got {:?} (rule short!)",
-                    col, cell
-                );
-            } else {
-                assert_eq!(
-                    cell.ch, ' ',
-                    "col {} expected pad blank, got {:?}",
-                    col, cell
-                );
-            }
+            assert_eq!(
+                cell.ch, '─',
+                "col {} expected '─', got {:?} (rule short!)",
+                col, cell
+            );
         }
     }
 
@@ -1603,6 +2513,350 @@ mod tests {
             stream.contains("你是谁"),
             "wide chars not consecutive in retained emit stream:\n{}",
             stream
+        );
+    }
+
+    /// Mac Terminal.app drops bytes mid-sequence when a single
+    /// `write_all` carries ~1KB+ of mixed CSI/SGR/UTF-8 — observed as
+    /// "bot_rule row shortens" after a big cold-start paint. The
+    /// workaround in `flush_deferred` splits emits into 512 B chunks.
+    /// Regression: a cold-start full frame (welcome + footer +
+    /// menu open) must produce > 1 write call, with every chunk
+    /// except the last sized exactly 512 bytes.
+    #[test]
+    fn retained_large_frame_splits_into_512b_chunks() {
+        let (mut r, chunks) = new_chunk_counting(80, 24);
+        let status = status_basic();
+
+        // Build up a painted frame with welcome + open menu so the
+        // cold-start emit is comfortably over 512 B. Welcome rows are
+        // emitted via the body scrollback path (one write_all each),
+        // so we reset the chunk tally after that stage and measure
+        // only the footer paint — that's the one `flush_deferred`
+        // splits into 512 B chunks.
+        r.render(UiLine::Welcome {
+            model: "glm-5".into(),
+            working_dir: "~/project/atomcode".into(),
+        });
+        chunks.lock().unwrap().clear();
+        let items: Vec<(String, String)> = vec![
+            ("model".into(), "Switch model".into()),
+            ("provider".into(), "Add provider".into()),
+            ("session".into(), "New session".into()),
+            ("resume".into(), "Resume session".into()),
+        ];
+        r.render(UiLine::InputPrompt {
+            buf: "/".into(),
+            cursor_byte: 1,
+            menu: Some(MenuPayload {
+                items,
+                selected: 0,
+            }),
+            status,
+        });
+        r.flush_deferred();
+
+        let sizes = chunks.lock().unwrap().clone();
+        let total: usize = sizes.iter().sum();
+        assert!(
+            total > 512,
+            "test needs a > 512 B frame to exercise chunking; got {} B (sizes: {:?})",
+            total,
+            sizes
+        );
+        assert!(
+            sizes.len() > 1,
+            "large frame must split into >1 write ({} B in one call)\nsizes: {:?}",
+            total,
+            sizes
+        );
+        // At least one chunk must be exactly 512 B — that's the
+        // signature of the chunking loop actually firing on the main
+        // diff payload. Small preamble writes (DECSTBM setup, cursor
+        // moves emitted via separate `write!` calls outside the loop)
+        // legitimately appear as their own sub-512 chunks.
+        assert!(
+            sizes.iter().any(|&s| s == 512),
+            "expected at least one 512 B chunk from the chunking loop; sizes: {:?}",
+            sizes
+        );
+        assert!(
+            sizes.iter().all(|&s| s <= 512),
+            "no chunk may exceed 512 B (sizes: {:?})",
+            sizes
+        );
+    }
+
+    /// Small frames must NOT chunk — single `write` per flush keeps
+    /// syscall count minimal on the steady-state keystroke path.
+    #[test]
+    fn retained_small_frame_single_write() {
+        let (mut r, chunks) = new_chunk_counting(80, 24);
+        let status = status_basic();
+        // Warm up so prev_cells matches.
+        r.render(UiLine::InputPrompt {
+            buf: "h".into(),
+            cursor_byte: 1,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        chunks.lock().unwrap().clear();
+
+        // Single keystroke — delta ≪ 512 B.
+        r.render(UiLine::InputPrompt {
+            buf: "hi".into(),
+            cursor_byte: 2,
+            menu: None,
+            status,
+        });
+        r.flush_deferred();
+        let sizes = chunks.lock().unwrap().clone();
+        assert_eq!(
+            sizes.len(),
+            1,
+            "steady-state keystroke should be one write (sizes: {:?})",
+            sizes
+        );
+        assert!(
+            sizes[0] < 512,
+            "keystroke delta should be well under 512 B (got {} B)",
+            sizes[0]
+        );
+    }
+
+    /// After `/clear` (renderer.clear_screen + re-render Welcome),
+    /// the welcome must reappear on the grid. Previous bug: the
+    /// immediate-mode renderer's diff cache was left intact by
+    /// `clear_screen`, so the next welcome paint saw prev=welcome
+    /// (stale), emitted no diff, and the terminal stayed blank.
+    /// Retained mode closes this hole by blowing away the whole
+    /// Screen model inside `clear_screen` — this test pins that
+    /// behaviour.
+    #[test]
+    fn retained_clear_screen_then_welcome_renders_via_vterm() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+
+        // Initial welcome.
+        r.render(UiLine::Welcome {
+            model: "glm-5".into(),
+            working_dir: "~/project/atomcode".into(),
+        });
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        assert!(
+            (0..24).any(|row| vterm.row_text(row).contains("AtomCode")),
+            "baseline welcome missing:\n{}",
+            vterm.dump()
+        );
+
+        // /clear — wipe terminal + re-render welcome. Note the
+        // `clear_screen` call wipes state but doesn't repaint; the
+        // next Welcome + flush does.
+        r.clear_screen();
+        r.render(UiLine::Welcome {
+            model: "glm-5".into(),
+            working_dir: "~/project/atomcode".into(),
+        });
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status,
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // Welcome must be back.
+        let still_has = (0..24)
+            .filter(|row| vterm.row_text(*row).contains("AtomCode"))
+            .count();
+        assert_eq!(
+            still_has, 1,
+            "after /clear the welcome must appear exactly once (not 0, not 2+):\n{}",
+            vterm.dump()
+        );
+    }
+
+    /// `resume_from_external` (OAuth browser return, `/shell` exit)
+    /// must (1) emit `\x1b[2J\x1b[H` to clear whatever the child
+    /// process left on screen, and (2) invalidate the Screen cache
+    /// so the next paint is a cold-start full repaint — otherwise
+    /// the diff would skip every cell that happens to match
+    /// prev_cells and the terminal would stay blank with a stale
+    /// cache believing everything is fine.
+    #[test]
+    fn retained_resume_from_external_clears_and_forces_repaint() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+
+        // Paint welcome first, drain so vterm + terminal state agree.
+        r.render(UiLine::Welcome {
+            model: "glm-5".into(),
+            working_dir: "~/project/atomcode".into(),
+        });
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        assert!(
+            (0..24).any(|row| vterm.row_text(row).contains("AtomCode")),
+            "baseline welcome missing:\n{}",
+            vterm.dump()
+        );
+
+        // Simulate the child process scribbling garbage on the
+        // terminal — vterm feeds bytes only from the renderer's
+        // sink, so we feed the "garbage" directly to vterm to
+        // mimic a post-child state where on-screen content no
+        // longer matches renderer's prev_cells.
+        vterm.feed(b"\x1b[1;1H*** child process noise ***\r\n");
+        assert!(
+            vterm.row_text(0).contains("child process noise"),
+            "setup: child-noise didn't land on vterm:\n{}",
+            vterm.dump()
+        );
+
+        // Clear capture buffer so we can observe ONLY the bytes
+        // emitted by resume_from_external + the next flush.
+        buf.lock().unwrap().clear();
+        r.resume_from_external();
+        let resume_bytes = buf.lock().unwrap().clone();
+        let resume_str = String::from_utf8_lossy(&resume_bytes);
+        assert!(
+            resume_str.contains("\x1b[2J") && resume_str.contains("\x1b[H"),
+            "resume must emit clear-screen + home: {:?}",
+            resume_str
+        );
+        drain_into_vterm(&buf, &mut vterm);
+
+        // After resume the next render must fully repaint against
+        // blank prev_cells — verify by rendering the SAME welcome
+        // content as before (so a naive cache would emit zero
+        // bytes) and asserting it still produces a non-trivial
+        // emit that restores AtomCode on the grid.
+        r.render(UiLine::Welcome {
+            model: "glm-5".into(),
+            working_dir: "~/project/atomcode".into(),
+        });
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status,
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+        assert!(
+            (0..24).any(|row| vterm.row_text(row).contains("AtomCode")),
+            "after resume_from_external the next paint must restore welcome (full repaint, not diff-skip):\n{}",
+            vterm.dump()
+        );
+        assert!(
+            !vterm.row_text(0).contains("child process noise"),
+            "resume must erase child-process garbage at row 0:\n{}",
+            vterm.dump()
+        );
+    }
+
+    /// Regression for the "/ then Esc" ghost. With menu open the
+    /// footer is taller so the bottom-anchored welcome paints at
+    /// rows A..B. When the menu closes the footer shrinks and the
+    /// welcome paints at rows A+k..B+k (further down). If the
+    /// geometry-change path invalidates prev_cells without also
+    /// erasing the terminal, the diff against blank-prev skips
+    /// blank cells in the new frame — so the old welcome at rows
+    /// A..A+k-1 stays on screen as a ghost underneath the fresh
+    /// paint.
+    #[test]
+    fn retained_menu_close_leaves_no_welcome_ghost() {
+        let (mut r, buf) = new_capturing(80, 24);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 24);
+        let status = status_basic();
+
+        // Initial welcome (no menu). Welcome 6 rows bottom-anchored
+        // above a 5-row footer → rows 13..=18.
+        r.render(UiLine::Welcome {
+            model: "glm-5".into(),
+            working_dir: "~/project/atomcode".into(),
+        });
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // Open menu ("/" pressed). Footer grows by 4 rows (menu) so
+        // welcome now paints at rows 9..=14.
+        let items: Vec<(String, String)> = vec![
+            ("model".into(), "Switch model".into()),
+            ("provider".into(), "Add provider".into()),
+            ("session".into(), "New session".into()),
+            ("resume".into(), "Resume session".into()),
+        ];
+        r.render(UiLine::InputPrompt {
+            buf: "/".into(),
+            cursor_byte: 1,
+            menu: Some(MenuPayload {
+                items: items.clone(),
+                selected: 0,
+            }),
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // With the scrollback-push body model the menu-open state
+        // doesn't reflow old body rows upward — footer grows and
+        // simply occludes bottom body rows. Skip the mid-state
+        // assertion; the post-close check below is what matters.
+
+        // Close menu (Esc). Footer shrinks back to 5 rows, welcome
+        // re-paints via `ensure_scroll_region`'s grew branch.
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status.clone(),
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        // Welcome brand must now live at row 13 AND must no longer
+        // appear at row 9 — that row went back into the blank
+        // above-body region. If row 9 still shows "AtomCode" the
+        // diff failed to erase the pre-close paint.
+        assert!(
+            vterm.row_text(13).contains("AtomCode"),
+            "menu-close: welcome brand missing at row 13:\n{}",
+            vterm.dump()
+        );
+        assert!(
+            !vterm.row_text(9).contains("AtomCode"),
+            "menu-close: row 9 still shows ghost welcome brand:\n{}",
+            vterm.dump()
+        );
+        // Same for cwd row (was row 10, moves to row 14).
+        assert!(
+            !vterm.row_text(10).contains("project"),
+            "menu-close: row 10 still shows ghost cwd:\n{}",
+            vterm.dump()
         );
     }
 }

@@ -484,7 +484,7 @@ _ = cancel.cancelled() => {
                 });
                 conversation.add_tool_result(result);
             } else {
-                let result = self.execute_single_tool(call, event_tx).await;
+                let result = self.execute_single_tool(call, event_tx, &cancel).await;
 
                 // Track files edited for read interception (batch + cross-turn)
                 // Use full file path as key to avoid basename collisions
@@ -569,10 +569,16 @@ _ = cancel.cancelled() => {
     }
 
     /// Execute a single tool call with permission checking.
+    ///
+    /// `cancel` is polled while the tool future runs so Ctrl+C interrupts
+    /// mid-execution — without this, long-running tools (deep `glob`, slow
+    /// `grep`, network calls) complete before the turn-level cancel check
+    /// runs on the next iteration, and the user sees an unresponsive UI.
     async fn execute_single_tool(
-        &self,
+        &mut self,
         call: &ToolCall,
         event_tx: &mpsc::UnboundedSender<TurnEvent>,
+        cancel: &CancellationToken,
     ) -> ToolResult {
         // Auto-fix common tool name aliases (models trained on other agents use different names)
         // Case-insensitive matching: models may output "Run", "Bash", "Edit_File", etc.
@@ -601,7 +607,9 @@ _ = cancel.cancelled() => {
         } else {
             corrected_name
         };
-        let tool = match self.tools.get(corrected_name) {
+        // Clone the Arc so the borrow of `self.tools` ends here — we need to
+        // call `self.detect_call_loop(..)` mutably below.
+        let tool = match self.tools.get_arc(corrected_name) {
             Some(t) => t,
             None => {
                 let available: String = self.tools.iter()
@@ -632,13 +640,22 @@ _ = cancel.cancelled() => {
             }
         };
 
-        // Use corrected name for all subsequent checks
-        let call = if corrected_name != call.name.as_str() {
-            &ToolCall {
+        // Repair malformed JSON args before approval and execution.
+        // Providers sometimes emit truncated / unescaped / fenced JSON (especially
+        // on max_tokens cutoff mid-arguments). Running the repair chain here means
+        // tool implementations see valid JSON whenever we can salvage anything,
+        // and surface deterministic errors when we can't.
+        let repaired_args = super::json_repair::repair_tool_args(corrected_name, &call.arguments);
+
+        // Use corrected name and repaired args for all subsequent checks
+        let owned_call;
+        let call = if corrected_name != call.name.as_str() || repaired_args != call.arguments {
+            owned_call = ToolCall {
                 id: call.id.clone(),
                 name: corrected_name.to_string(),
-                arguments: call.arguments.clone(),
-            }
+                arguments: repaired_args,
+            };
+            &owned_call
         } else {
             call
         };
@@ -726,9 +743,32 @@ _ = cancel.cancelled() => {
             }
         }
 
-        // Execute the tool
+        // Execute the tool. Race against `cancel` so Ctrl+C aborts a
+        // long-running tool future instead of waiting for it to finish.
+        // Dropping the tool future is safe for read-only tools (glob /
+        // grep / read_file); mutating tools (write_file / edit_file /
+        // bash) finish fast enough that interrupting them mid-execution
+        // is acceptable — user pressed Ctrl+C knowing they want to stop.
         let start = Instant::now();
-        let result = tool.execute(&call.arguments, &self.context).await;
+        let result = tokio::select! {
+            r = tool.execute(&call.arguments, &self.context) => r,
+            _ = cancel.cancelled() => {
+                let duration = start.elapsed();
+                let output = "[Cancelled by user]".to_string();
+                let _ = event_tx.send(TurnEvent::ToolCallResult {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    output: output.clone(),
+                    success: false,
+                    duration,
+                });
+                return ToolResult {
+                    call_id: call.id.clone(),
+                    output,
+                    success: false,
+                };
+            }
+        };
         let duration = start.elapsed();
 
         let tool_result = match result {
@@ -766,6 +806,121 @@ _ = cancel.cancelled() => {
         });
 
         tool_result
+    }
+
+    /// Detect tool-call loops and return a recovery message when one should be
+    /// blocked. Also updates the rolling call history as a side effect.
+    ///
+    /// Two patterns are caught:
+    ///
+    /// 1. **Paginated re-reads of the same file** (`read_file` specific):
+    ///    5 unbroken `read_file` calls against the same basename — typically
+    ///    the model panicking on an unreadable file (Office binary, missing
+    ///    GBK decode, etc.) and cycling through offset/limit combinations.
+    ///    Reset by a successful `edit_file` / `write_file` targeting the
+    ///    same file (that counts as real progress).
+    ///
+    /// 2. **Exact repeats** (any tool): 3 calls with identical `(tool_name,
+    ///    args_hash)` and no intervening `edit_file` / `write_file`. Means
+    ///    the model re-issued the same command without reacting to the
+    ///    previous failure.
+    ///
+    /// For `read_file`, only `file_path` is hashed so `offset`/`limit`
+    /// variations still count as "same call".
+    fn detect_call_loop(&mut self, tool_name: &str, args: &str) -> Option<String> {
+        use std::hash::{Hash, Hasher};
+
+        // --- Pattern 1: per-file read saturation ------------------------------
+        if tool_name == "read_file" {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
+                if let Some(fp) = v.get("file_path").and_then(|v| v.as_str()) {
+                    let short = std::path::Path::new(fp)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| fp.to_string());
+                    let count = self.file_read_counts.entry(short.clone()).or_insert(0);
+                    *count += 1;
+                    if *count >= 5 {
+                        return Some(format!(
+                            "BLOCKED: read_file '{}' was called {} times without an edit. \
+                             You already have everything this file can give you via read_file. \
+                             If it's unreadable (Office binary, PDF, encoding mismatch), stop \
+                             retrying and either use a bash converter (pandoc / pdftotext / \
+                             antiword / unzip for .docx) or tell the user the format isn't \
+                             supported. If you have enough content, act on it now.",
+                            short, count
+                        ));
+                    }
+                }
+            }
+        }
+
+        // A successful edit on the same file should reset its read counter so
+        // post-edit verification reads aren't blocked. `edit_file` / `write_file`
+        // also clear the global recent-repeat list further down.
+        if matches!(tool_name, "edit_file" | "write_file" | "create_file") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
+                if let Some(fp) = v.get("file_path").and_then(|v| v.as_str()) {
+                    let short = std::path::Path::new(fp)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| fp.to_string());
+                    self.file_read_counts.remove(&short);
+                }
+            }
+        }
+
+        // --- Pattern 2: exact-repeat across any tool --------------------------
+        let args_hash = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            if tool_name == "read_file" {
+                // offset/limit variations are still "same file" for loop purposes.
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
+                    if let Some(fp) = v.get("file_path").and_then(|v| v.as_str()) {
+                        fp.hash(&mut h);
+                    } else {
+                        args.hash(&mut h);
+                    }
+                } else {
+                    args.hash(&mut h);
+                }
+            } else {
+                args.hash(&mut h);
+            }
+            h.finish()
+        };
+
+        let sig = (tool_name.to_string(), args_hash);
+
+        // Count repeats of this exact signature *since the last edit*. An edit
+        // breaks the streak — re-issuing the same read/grep after fixing the
+        // file is legitimate and must not be blocked.
+        let mut repeats = 1usize; // including the current call
+        for prev in self.recent_calls.iter().rev() {
+            if matches!(prev.0.as_str(), "edit_file" | "write_file" | "create_file") {
+                break;
+            }
+            if *prev == sig {
+                repeats += 1;
+            }
+        }
+
+        self.recent_calls.push(sig);
+        if self.recent_calls.len() > 20 {
+            self.recent_calls.remove(0);
+        }
+
+        if repeats >= 3 {
+            return Some(format!(
+                "BLOCKED: {} was called with identical arguments {} times in a row \
+                 without any intervening edit. This is a loop. Read the previous error \
+                 message — it explains why the call is failing. Fix the underlying \
+                 problem (wrong path, wrong format, missing dependency) before retrying, \
+                 or tell the user the step can't proceed.",
+                tool_name, repeats
+            ));
+        }
+        None
     }
 }
 
