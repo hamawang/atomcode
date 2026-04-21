@@ -231,9 +231,7 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
-            if let Some(path) = &preflight.recovered_path {
-                cmd.env("PATH", path);
-            }
+            apply_recovered_path_env(&mut cmd, &preflight);
             match cmd.spawn() {
                 Ok(child) => child,
                 Err(err) => {
@@ -261,9 +259,7 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
-            if let Some(path) = &preflight.recovered_path {
-                cmd.env("PATH", path);
-            }
+            apply_recovered_path_env(&mut cmd, &preflight);
             // Detach child from the controlling terminal so neither it nor any
             // grandchild (ssh, git credential helpers, server-side hook output
             // rendered by git) can write directly to /dev/tty.  Without this,
@@ -459,6 +455,16 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         }
     }
 
+/// Apply PATH recovery only to the spawned child process.
+///
+/// Intentionally avoids mutating global process environment (`std::env::set_var`)
+/// to prevent cross-request races in concurrent tool calls.
+fn apply_recovered_path_env(cmd: &mut Command, preflight: &RustPreflight) {
+    if let Some(path) = &preflight.recovered_path {
+        cmd.env("PATH", path);
+    }
+}
+
 fn rust_command_preflight(command: &str) -> RustPreflight {
     let mut out = RustPreflight::default();
     let Some((start, end, token)) = first_command_token(command) else {
@@ -494,7 +500,7 @@ fn rust_command_preflight(command: &str) -> RustPreflight {
             if let Some(path) = prepend_to_path(parent) {
                 out.recovered_path = Some(path);
                 out.notes.push(format!(
-                    "[rust-preflight] session PATH recovered with {}",
+                    "[rust-preflight] child PATH recovered with {}",
                     parent.display()
                 ));
             }
