@@ -19,6 +19,7 @@ pub struct ClaudeProvider {
     client: Client,
     api_key: String,
     model: String,
+    base_url: String,
     max_tokens: usize,
 }
 
@@ -32,8 +33,21 @@ impl ClaudeProvider {
             client: super::build_http_client(config.user_agent.as_deref()),
             api_key,
             model: config.model.clone(),
+            base_url: config
+                .base_url
+                .clone()
+                .unwrap_or_else(|| "https://api.anthropic.com".to_string()),
             max_tokens: config.max_tokens.unwrap_or((config.context_window / 4).clamp(8_000, 16_384)),
         })
+    }
+
+    fn normalize_base_url(base: &str) -> String {
+        let base = base.trim_end_matches('/');
+        if base.ends_with("/v1/messages") {
+            base.to_string()
+        } else {
+            format!("{}/v1/messages", base)
+        }
     }
 
     fn format_messages(messages: &[Message]) -> (Option<String>, Vec<serde_json::Value>) {
@@ -227,9 +241,10 @@ impl LlmProvider for ClaudeProvider {
         let (system, msgs) = Self::format_messages(messages);
         let body = Self::build_request_body(&self.model, self.max_tokens, system, msgs, tools);
 
+        let url = Self::normalize_base_url(&self.base_url);
         let request = self
             .client
-            .post("https://api.anthropic.com/v1/messages")
+            .post(&url)
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
