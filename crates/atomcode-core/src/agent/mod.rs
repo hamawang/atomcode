@@ -60,6 +60,19 @@ pub enum AgentCommand {
     SetMessages(Vec<crate::conversation::message::Message>),
     /// Set plan mode (read-only exploration, no edits).
     SetPlanMode(bool),
+    /// Start Ralph Loop with the given configuration.
+    StartRalph {
+        /// Path to PRD file (optional)
+        prd_path: Option<String>,
+        /// Natural language task description (optional)
+        task_description: Option<String>,
+        /// Maximum iterations (optional)
+        max_iterations: Option<usize>,
+        /// Completion promise tag (optional)
+        completion_promise: Option<String>,
+        /// Auto-verify with build/test (optional)
+        auto_verify: bool,
+    },
     /// Shutdown the agent.
     Shutdown,
 }
@@ -581,6 +594,9 @@ impl AgentLoop {
                 AgentCommand::SetPlanMode(enabled) => {
                     self.plan_mode = enabled;
                 }
+                AgentCommand::StartRalph { prd_path, task_description, max_iterations, completion_promise, auto_verify } => {
+                    self.handle_start_ralph(prd_path, task_description, max_iterations, completion_promise, auto_verify).await;
+                }
                 AgentCommand::Shutdown => break,
             }
         }
@@ -589,6 +605,82 @@ impl AgentLoop {
     // -------------------------------------------------------------------------
     // Core agent logic
     // -------------------------------------------------------------------------
+
+    async fn handle_start_ralph(
+        &mut self,
+        prd_path: Option<String>,
+        task_description: Option<String>,
+        max_iterations: Option<usize>,
+        completion_promise: Option<String>,
+        auto_verify: bool,
+    ) {
+        use crate::ralph::RalphLoop;
+        use crate::ralph::Prd;
+        use std::path::PathBuf;
+
+        let working_dir = self.turn_runner.context.working_dir.try_read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| PathBuf::from("."));
+
+        let ralph_loop = if let Some(ref path) = prd_path {
+            let full_path = if PathBuf::from(path).is_absolute() {
+                PathBuf::from(path)
+            } else {
+                working_dir.join(path)
+            };
+            match RalphLoop::from_prd_file(&full_path, working_dir.clone()) {
+                Ok(loop_inst) => loop_inst,
+                Err(e) => {
+                    let _ = self.event_tx.send(AgentEvent::TextDelta(
+                        format!("**Failed to load PRD file: {}**\n\n{}", full_path.display(), e)
+                    ));
+                    return;
+                }
+            }
+        } else if let Some(ref desc) = task_description {
+            let prd = Prd::from_task_description(desc);
+            RalphLoop::new(prd, working_dir.clone())
+        } else {
+            let _ = self.event_tx.send(AgentEvent::TextDelta(
+                "**Must provide either --prd or --task**\n".to_string()
+            ));
+            return;
+        };
+
+        let mut init_msg = String::from("**Ralph Loop Started!**\n\n");
+        if let Some(ref path) = prd_path {
+            init_msg.push_str(&format!("PRD File: {}\n", path));
+        } else if let Some(ref desc) = task_description {
+            init_msg.push_str(&format!("Task: {}\n", desc));
+        }
+        if let Some(max) = max_iterations {
+            init_msg.push_str(&format!("Max Iterations: {}\n", max));
+        }
+        if let Some(ref promise) = completion_promise {
+            init_msg.push_str(&format!("Completion Promise: {}\n", promise));
+        }
+        if auto_verify {
+            init_msg.push_str("Auto-Verify: enabled\n");
+        }
+        init_msg.push_str("\n");
+
+        let pending_count = ralph_loop.get_pending_stories().len();
+        if pending_count > 0 {
+            init_msg.push_str(&format!("**{} user stories pending.**\n\n", pending_count));
+            init_msg.push_str("Stories:\n");
+            for story in ralph_loop.get_pending_stories().iter().take(5) {
+                init_msg.push_str(&format!("- **{}**: {}\n", story.id, story.title));
+            }
+            if pending_count > 5 {
+                init_msg.push_str(&format!("... and {} more\n", pending_count - 5));
+            }
+            init_msg.push_str("\nAI assistant will use ralph_start, ralph_status, ralph_update tools to drive development.\n");
+        } else {
+            init_msg.push_str("No pending stories found in PRD.\n");
+        }
+
+        let _ = self.event_tx.send(AgentEvent::TextDelta(init_msg));
+    }
 
     async fn handle_send_message(&mut self, content: String) {
         self.current_task = content.clone();

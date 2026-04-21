@@ -197,7 +197,8 @@ pub(super) fn execute_slash_command(
             renderer.flush();
         }
         "ralph" => {
-            let help = r#"  Ralph Loop - PRD-Driven Development
+            if arg.trim().is_empty() || arg.trim() == "start" {
+                let help = r#"  Ralph Loop - PRD-Driven Development
 
   Ralph Loop 是基于 PRD 的迭代开发模式。
 
@@ -226,8 +227,74 @@ pub(super) fn execute_slash_command(
     ralph_pause   - 暂停
     ralph_resume  - 恢复
 "#;
-            renderer.render(UiLine::CommandOutput(help.into()));
-            renderer.flush();
+                renderer.render(UiLine::CommandOutput(help.into()));
+                renderer.flush();
+            } else {
+                let arg_trimmed = arg.trim();
+                if !arg_trimmed.starts_with("start") {
+                    renderer.render(UiLine::Error(
+                        "Unknown /ralph subcommand. Use /ralph or /ralph start".into()
+                    ));
+                    renderer.flush();
+                    return Ok(());
+                }
+                let inner = arg_trimmed.trim_start_matches("start").trim();
+                let mut prd_path = None;
+                let mut task_description = None;
+                let mut max_iterations = None;
+                let mut completion_promise = None;
+                let mut auto_verify = false;
+                let mut remaining = inner.to_string();
+                while !remaining.is_empty() {
+                    remaining = remaining.trim().to_string();
+                    if remaining.starts_with("--prd") {
+                        remaining = remaining.trim_start_matches("--prd").trim().to_string();
+                        let end = remaining.find(|c: char| c.is_whitespace()).unwrap_or(remaining.len());
+                        prd_path = Some(remaining[..end].to_string());
+                        remaining = remaining[end..].to_string();
+                    } else if remaining.starts_with("--task") {
+                        remaining = remaining.trim_start_matches("--task").trim().to_string();
+                        let end = remaining.find(|c: char| c.is_whitespace()).unwrap_or(remaining.len());
+                        task_description = Some(remaining[..end].to_string());
+                        remaining = remaining[end..].to_string();
+                    } else if remaining.starts_with("--max-iterations") {
+                        remaining = remaining.trim_start_matches("--max-iterations").trim().to_string();
+                        let end = remaining.find(|c: char| !c.is_ascii_digit()).unwrap_or(remaining.len());
+                        if end > 0 {
+                            max_iterations = Some(remaining[..end].parse().unwrap_or(10));
+                            remaining = remaining[end..].to_string();
+                        }
+                    } else if remaining.starts_with("--completion-promise") {
+                        remaining = remaining.trim_start_matches("--completion-promise").trim().to_string();
+                        let end = remaining.find(|c: char| c.is_whitespace()).unwrap_or(remaining.len());
+                        completion_promise = Some(remaining[..end].to_string());
+                        remaining = remaining[end..].to_string();
+                    } else if remaining.starts_with("--auto-verify") {
+                        auto_verify = true;
+                        remaining = remaining.trim_start_matches("--auto-verify").trim().to_string();
+                    } else {
+                        break;
+                    }
+                }
+                if prd_path.is_none() && task_description.is_none() {
+                    renderer.render(UiLine::Error(
+                        "Must provide either --prd or --task".into()
+                    ));
+                    renderer.flush();
+                    return Ok(());
+                }
+                ctx.agent.cmd_tx.send(atomcode_core::agent::AgentCommand::StartRalph {
+                    prd_path,
+                    task_description,
+                    max_iterations,
+                    completion_promise,
+                    auto_verify,
+                }).ok();
+                renderer.render(UiLine::CommandOutput(
+                    "Starting Ralph Loop... (Agent will initialize)\n".into()
+                ));
+                renderer.flush();
+            }
         }
         "diff" => {
             let out = std::process::Command::new("git")
