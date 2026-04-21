@@ -32,6 +32,21 @@ fn paste_candidate_char(ev: &Event) -> Option<char> {
     }
 }
 
+/// Short, diagnostic-only description of a crossterm `Event` used by the
+/// `RD` trace category. Called only when `ATOMCODE_TUIX_LOG` is set (the
+/// `tuix_trace!` macro gates the call site), so formatting cost is off
+/// the hot path in release.
+fn describe_event(ev: &Event) -> String {
+    match ev {
+        Event::Key(k) => format!("key({:?},{:?},{:?})", k.kind, k.code, k.modifiers),
+        Event::Paste(p) => format!("paste(len={})", p.len()),
+        Event::Resize(w, h) => format!("resize({}x{})", w, h),
+        Event::Mouse(_) => "mouse".into(),
+        Event::FocusGained => "focus-gained".into(),
+        Event::FocusLost => "focus-lost".into(),
+    }
+}
+
 /// Lifecycle commands for the reader thread. Sent from the event loop
 /// whenever an external process (OAuth browser flow, `/shell`, etc.)
 /// needs stdin/stdout in cooked mode without our reader racing for bytes.
@@ -234,6 +249,7 @@ fn run(
             let mut has_enter = c0 == '\n';
             let mut trailing: Option<Event> = None;
             const BATCH_CAP: usize = 8192;
+            crate::tuix_trace!("RD", "burst-begin c0={:?}", c0);
             while chars.len() < BATCH_CAP {
                 // 2ms timeout is way under any human typing cadence
                 // (fastest typists are ~60ms/char) but bridges the
@@ -249,7 +265,15 @@ fn run(
                 }
                 let nxt = match event::read() {
                     Ok(e) => e,
-                    Err(_) => break,
+                    Err(e) => {
+                        crate::tuix_trace!(
+                            "RD",
+                            "burst-read-err n={} err={}",
+                            chars.len(),
+                            e
+                        );
+                        break;
+                    }
                 };
                 // Windows crossterm in raw mode emits Press + Release
                 // (and Repeat on autorepeat). Release/Repeat interleaved
@@ -261,6 +285,12 @@ fn run(
                 // walks through to the next printable-char Press.
                 if let Event::Key(k) = &nxt {
                     if k.kind != KeyEventKind::Press {
+                        crate::tuix_trace!(
+                            "RD",
+                            "burst-skip-nonpress {:?} {:?}",
+                            k.kind,
+                            k.code
+                        );
                         continue;
                     }
                 }
@@ -270,8 +300,15 @@ fn run(
                         if c == '\n' {
                             has_enter = true;
                         }
+                        crate::tuix_trace!("RD", "burst-push c={:?} n={}", c, chars.len());
                     }
                     None => {
+                        crate::tuix_trace!(
+                            "RD",
+                            "burst-trail n={} ev={}",
+                            chars.len(),
+                            describe_event(&nxt)
+                        );
                         trailing = Some(nxt);
                         break;
                     }
@@ -279,11 +316,17 @@ fn run(
             }
             if chars.len() >= 2 && has_enter {
                 let text: String = chars.into_iter().collect();
-                crate::tuix_trace!("RD", "paste-burst synth len={}", text.len());
+                crate::tuix_trace!("RD", "burst-synth-paste len={}", text.len());
                 if tx.send(InputEvent::Paste(text)).is_err() {
                     return;
                 }
             } else {
+                crate::tuix_trace!(
+                    "RD",
+                    "burst-synth-keys n={} has_enter={}",
+                    chars.len(),
+                    has_enter
+                );
                 // Not a clear paste signature — emit originals per-key.
                 // We only kept chars, so reconstruct KeyEvents. The
                 // first event we read is `ev`; subsequent ones we
