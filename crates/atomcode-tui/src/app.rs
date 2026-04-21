@@ -2199,8 +2199,10 @@ impl App {
                 let arg = cmd.strip_prefix("/compact").unwrap().trim();
                 let prompt = (!arg.is_empty()).then(|| arg.to_string());
                 let _ = self.agent_handle.cmd_tx.send(AgentCommand::Compact { prompt });
-                self.conversation.push_delta("(compacting conversation…)");
-                self.conversation.finalize_stream();
+                // No placeholder — Agent emits the authoritative TextDelta
+                // ("nothing to compact" or "compacted N messages") once
+                // run_compact completes. A premature UI line would double up
+                // or mislead (e.g. "compacting…" → "nothing to compact").
                 return true;
             }
             "/undo" => {
