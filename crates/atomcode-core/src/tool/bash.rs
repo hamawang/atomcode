@@ -114,6 +114,12 @@ impl RemediationError {
     }
 }
 
+impl std::fmt::Display for RemediationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.render())
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct RustPreflight {
     rewritten_command: Option<String>,
@@ -201,9 +207,6 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let preflight = rust_command_preflight(&parsed.command);
         if let Some(rewritten) = preflight.rewritten_command.clone() {
             parsed.command = rewritten;
-        }
-        if let Some(path) = &preflight.recovered_path {
-            std::env::set_var("PATH", path);
         }
         if let Some(remediation) = preflight.remediation.clone() {
             return Ok(ToolResult {
