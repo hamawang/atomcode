@@ -782,7 +782,7 @@ mod tests {
 
     #[test]
     fn consecutive_reuse_adds_keep_local_names_in_sync() {
-        let config = sample_config();
+        let mut config = sample_config();
         let mut mgr = ProviderManager::new(&config);
 
         mgr.state = ManagerState::Adding(AddStep::Name);
@@ -792,8 +792,10 @@ mod tests {
         let first = mgr.handle_key(key(KeyCode::Enter), &config);
 
         match first {
-            Some(ManagerAction::Add(name, _)) => {
+            Some(ManagerAction::Add(name, provider)) => {
                 assert_eq!(name, "deepseek-deepseek-v3");
+                config.providers.insert(name, provider);
+                mgr.refresh_names(&config);
             }
             _ => panic!("expected first add action"),
         }
