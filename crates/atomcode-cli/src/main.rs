@@ -539,9 +539,9 @@ async fn handle_command(cmd: Commands) -> Result<()> {
     HEADLESS_MODE.store(true, Ordering::Relaxed);
 
     match cmd {
+        // `acp` returns early from `run()`; this arm exists only for exhaustiveness.
         Commands::Acp => {
-            acp::run_acp_stdio().await?;
-            Ok(())
+            unreachable!("atomcode acp is handled in run()")
         }
         Commands::Login => {
             let auth = auth::login()?;

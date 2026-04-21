@@ -3,10 +3,11 @@
 //! Run: `atomcode acp` (configure the client to launch this binary with the `acp` subcommand).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_client_protocol::{self as acp, Client as _};
+use async_trait::async_trait;
 use atomcode_core::config::Config;
 use atomcode_core::conversation::Conversation;
 use atomcode_core::provider;
@@ -19,7 +20,6 @@ use atomcode_core::tool::{
 use atomcode_core::turn::event::{TurnEvent, TurnResult};
 use atomcode_core::turn::permission::{AutoPermissionDecider, AutoPermissionMode};
 use atomcode_core::turn::runner::TurnRunner;
-use async_trait::async_trait;
 use tokio::sync::{oneshot, Mutex, RwLock};
 use tokio_util::compat::{TokioAsyncReadCompatExt as _, TokioAsyncWriteCompatExt as _};
 use tokio_util::sync::CancellationToken;
@@ -59,8 +59,14 @@ impl AtomCodeAcpAgent {
                 acp::SessionNotification::new(acp::SessionId::new(session_id.to_string()), update),
                 tx,
             ))
-            .map_err(|_| acp::Error::internal_error())?;
-        rx.await.map_err(|_| acp::Error::internal_error())?;
+            .map_err(|e| {
+                acp::Error::into_internal_error(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    format!("ACP notify channel closed: {e}"),
+                ))
+            })?;
+        rx.await
+            .map_err(|_| acp::Error::internal_error().data("ACP notify waiter dropped"))?;
         Ok(())
     }
 
@@ -112,7 +118,13 @@ impl acp::Agent for AtomCodeAcpAgent {
         _arguments: acp::InitializeRequest,
     ) -> acp::Result<acp::InitializeResponse> {
         Ok(acp::InitializeResponse::new(acp::ProtocolVersion::V1)
-            .agent_capabilities(acp::AgentCapabilities::new().load_session(true))
+            .agent_capabilities(
+                acp::AgentCapabilities::new()
+                    .load_session(true)
+                    .session_capabilities(
+                        acp::SessionCapabilities::new().close(acp::SessionCloseCapabilities::new()),
+                    ),
+            )
             .agent_info(
                 acp::Implementation::new("atomcode", env!("CARGO_PKG_VERSION")).title("AtomCode"),
             ))
@@ -125,7 +137,10 @@ impl acp::Agent for AtomCodeAcpAgent {
         Ok(acp::AuthenticateResponse::default())
     }
 
-    async fn new_session(&self, args: acp::NewSessionRequest) -> acp::Result<acp::NewSessionResponse> {
+    async fn new_session(
+        &self,
+        args: acp::NewSessionRequest,
+    ) -> acp::Result<acp::NewSessionResponse> {
         let working_dir = std::fs::canonicalize(&args.cwd).unwrap_or(args.cwd);
 
         let sid = uuid::Uuid::new_v4().to_string();
@@ -153,9 +168,13 @@ impl acp::Agent for AtomCodeAcpAgent {
 
         let atom_sid = SessionId::from_string(args.session_id.to_string());
         let sm = SessionManager::new(&working_dir);
-        let persist = sm
-            .load(&atom_sid)
-            .unwrap_or_else(|_| Session::new(working_dir.clone()));
+        let persist = sm.load(&atom_sid).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                acp::Error::resource_not_found(Some(format!("session {atom_sid}")))
+            } else {
+                acp::Error::into_internal_error(e)
+            }
+        })?;
         let mut conv = Conversation::new();
         conv.messages = persist.messages.clone();
 
@@ -166,8 +185,14 @@ impl acp::Agent for AtomCodeAcpAgent {
             persist,
         }));
 
+        let sid_key = args.session_id.to_string();
         let mut sessions = self.sessions.write().await;
-        sessions.insert(args.session_id.to_string(), inner);
+        if sessions.contains_key(&sid_key) {
+            return Err(
+                acp::Error::invalid_params().data("session is already active in this agent process"),
+            );
+        }
+        sessions.insert(sid_key, inner);
         Ok(acp::LoadSessionResponse::new())
     }
 
@@ -183,35 +208,40 @@ impl acp::Agent for AtomCodeAcpAgent {
             sessions
                 .get(&sid_key)
                 .cloned()
-                .ok_or_else(|| acp::Error::invalid_params())?
+                .ok_or_else(acp::Error::invalid_params)?
         };
 
-        {
-            let inner = session_arc.lock().await;
-            let mut conv = inner.conversation.lock().await;
-            conv.add_user_message(&user_text);
-        }
-
-        let cancel = CancellationToken::new();
-        {
-            let mut map = self.cancel_tokens.write().await;
-            map.insert(sid_key.clone(), cancel.clone());
-        }
+        let (working_dir, conv_for_task) = {
+            let session = session_arc.lock().await;
+            {
+                let mut conv = session.conversation.lock().await;
+                conv.add_user_message(&user_text);
+            }
+            (
+                session.working_dir.clone(),
+                session.conversation.clone(),
+            )
+        };
 
         let config = self.config.clone();
         let provider_name = config.default_provider.clone();
         let provider_config = config
             .providers
             .get(&provider_name)
-            .ok_or_else(|| acp::Error::internal_error())?
+            .ok_or_else(|| {
+                acp::Error::new(
+                    i32::from(acp::ErrorCode::InvalidParams),
+                    format!("default provider '{provider_name}' is not configured"),
+                )
+            })?
             .clone();
-        let provider = provider::create_provider(&provider_config)
-            .map_err(|_| acp::Error::internal_error())?;
+        let provider = provider::create_provider(&provider_config).map_err(acp::Error::from)?;
 
-        let working_dir = {
-            let inner = session_arc.lock().await;
-            inner.working_dir.clone()
-        };
+        let cancel = CancellationToken::new();
+        {
+            let mut map = self.cancel_tokens.write().await;
+            map.insert(sid_key.clone(), cancel.clone());
+        }
 
         let tool_context = ToolContext::new(working_dir.clone());
         let mut tool_registry = ToolRegistry::new();
@@ -240,10 +270,6 @@ impl acp::Agent for AtomCodeAcpAgent {
         let system_prompt = build_acp_system_prompt(&working_dir);
         let (turn_tx, mut turn_rx) = tokio::sync::mpsc::unbounded_channel::<TurnEvent>();
 
-        let conv_for_task = {
-            let inner = session_arc.lock().await;
-            inner.conversation.clone()
-        };
         let cancel_run = cancel.clone();
         tokio::task::spawn_local(async move {
             loop {
@@ -263,89 +289,95 @@ impl acp::Agent for AtomCodeAcpAgent {
             }
         });
 
-        while let Some(ev) = turn_rx.recv().await {
-            if cancel.is_cancelled() {
-                break;
+        let loop_result: acp::Result<()> = async {
+            while let Some(ev) = turn_rx.recv().await {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                match ev {
+                    TurnEvent::TextDelta(text) => {
+                        let chunk = acp::ContentChunk::new(acp::ContentBlock::Text(
+                            acp::TextContent::new(text),
+                        ));
+                        self.send_update(&sid_key, acp::SessionUpdate::AgentMessageChunk(chunk))
+                            .await?;
+                    }
+                    TurnEvent::ToolCallStarted {
+                        id,
+                        name,
+                        arguments,
+                    } => {
+                        let tool_id = acp::ToolCallId::new(id);
+                        let title = name.to_string();
+                        let tc =
+                            acp::ToolCall::new(tool_id.clone(), title).kind(acp::ToolKind::Other);
+                        self.send_update(&sid_key, acp::SessionUpdate::ToolCall(tc))
+                            .await?;
+                        let fields = acp::ToolCallUpdateFields::new()
+                            .status(acp::ToolCallStatus::InProgress)
+                            .title(name)
+                            .content(vec![acp::ToolCallContent::from(arguments)]);
+                        self.send_update(
+                            &sid_key,
+                            acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                                tool_id, fields,
+                            )),
+                        )
+                        .await?;
+                    }
+                    TurnEvent::ToolCallResult {
+                        call_id,
+                        name: _,
+                        output,
+                        success,
+                        duration: _,
+                    } => {
+                        let tool_id = acp::ToolCallId::new(call_id);
+                        let status = if success {
+                            acp::ToolCallStatus::Completed
+                        } else {
+                            acp::ToolCallStatus::Failed
+                        };
+                        let fields = acp::ToolCallUpdateFields::new()
+                            .status(status)
+                            .content(vec![acp::ToolCallContent::from(output)]);
+                        self.send_update(
+                            &sid_key,
+                            acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                                tool_id, fields,
+                            )),
+                        )
+                        .await?;
+                    }
+                    TurnEvent::TokenUsage { .. } => {}
+                    TurnEvent::Error(e) => {
+                        let chunk = acp::ContentChunk::new(acp::ContentBlock::Text(
+                            acp::TextContent::new(format!("[error] {e}")),
+                        ));
+                        self.send_update(&sid_key, acp::SessionUpdate::AgentMessageChunk(chunk))
+                            .await?;
+                    }
+                    TurnEvent::ContextStats { .. } | TurnEvent::ToolCallStreaming { .. } => {}
+                }
             }
-            match ev {
-                TurnEvent::TextDelta(text) => {
-                    let chunk = acp::ContentChunk::new(acp::ContentBlock::Text(acp::TextContent::new(
-                        text,
-                    )));
-                    self.send_update(&sid_key, acp::SessionUpdate::AgentMessageChunk(chunk))
-                        .await?;
-                }
-                TurnEvent::ToolCallStarted { id, name, arguments } => {
-                    let tool_id = acp::ToolCallId::new(id);
-                    let title = format!("{name}");
-                    let tc = acp::ToolCall::new(tool_id.clone(), title).kind(acp::ToolKind::Other);
-                    self.send_update(&sid_key, acp::SessionUpdate::ToolCall(tc))
-                        .await?;
-                    let fields = acp::ToolCallUpdateFields::new()
-                        .status(acp::ToolCallStatus::InProgress)
-                        .title(name)
-                        .content(vec![acp::ToolCallContent::from(arguments)]);
-                    self.send_update(
-                        &sid_key,
-                        acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
-                            tool_id,
-                            fields,
-                        )),
-                    )
-                    .await?;
-                }
-                TurnEvent::ToolCallResult {
-                    call_id,
-                    name: _,
-                    output,
-                    success,
-                    duration: _,
-                } => {
-                    let tool_id = acp::ToolCallId::new(call_id);
-                    let status = if success {
-                        acp::ToolCallStatus::Completed
-                    } else {
-                        acp::ToolCallStatus::Failed
-                    };
-                    let fields = acp::ToolCallUpdateFields::new()
-                        .status(status)
-                        .content(vec![acp::ToolCallContent::from(output)]);
-                    self.send_update(
-                        &sid_key,
-                        acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
-                            tool_id,
-                            fields,
-                        )),
-                    )
-                    .await?;
-                }
-                TurnEvent::TokenUsage { .. } => {}
-                TurnEvent::Error(e) => {
-                    let chunk = acp::ContentChunk::new(acp::ContentBlock::Text(
-                        acp::TextContent::new(format!("[error] {e}")),
-                    ));
-                    self.send_update(&sid_key, acp::SessionUpdate::AgentMessageChunk(chunk))
-                        .await?;
-                }
-                TurnEvent::ContextStats { .. } | TurnEvent::ToolCallStreaming { .. } => {}
-            }
+            Ok(())
         }
+        .await;
+
+        let _ = self.cancel_tokens.write().await.remove(&sid_key);
+
+        loop_result?;
 
         {
-            let mut map = self.cancel_tokens.write().await;
-            map.remove(&sid_key);
-        }
-
-        {
-            let mut inner = session_arc.lock().await;
+            let mut session = session_arc.lock().await;
             let msgs = {
-                let conv = inner.conversation.lock().await;
+                let conv = session.conversation.lock().await;
                 conv.messages.clone()
             };
-            inner.persist.messages = msgs;
-            inner.persist.touch();
-            let sm = SessionManager::new(&inner.working_dir);
-            if let Err(e) = sm.save(&inner.persist) {
+            session.persist.messages = msgs;
+            session.persist.touch();
+            let sm = SessionManager::new(&session.working_dir);
+            if let Err(e) = sm.save(&session.persist) {
                 eprintln!("[atomcode acp] warning: failed to save session: {e}");
             }
         }
@@ -366,11 +398,23 @@ impl acp::Agent for AtomCodeAcpAgent {
         Ok(())
     }
 
+    async fn close_session(
+        &self,
+        args: acp::CloseSessionRequest,
+    ) -> acp::Result<acp::CloseSessionResponse> {
+        let key = args.session_id.to_string();
+        if let Some(t) = self.cancel_tokens.write().await.remove(&key) {
+            t.cancel();
+        }
+        self.sessions.write().await.remove(&key);
+        Ok(acp::CloseSessionResponse::new())
+    }
+
     async fn set_session_mode(
         &self,
         _args: acp::SetSessionModeRequest,
     ) -> acp::Result<acp::SetSessionModeResponse> {
-        Ok(acp::SetSessionModeResponse::default())
+        Err(acp::Error::method_not_found())
     }
 
     async fn set_session_config_option(
@@ -381,7 +425,7 @@ impl acp::Agent for AtomCodeAcpAgent {
     }
 }
 
-fn build_acp_system_prompt(working_dir: &PathBuf) -> String {
+fn build_acp_system_prompt(working_dir: &Path) -> String {
     let cwd = working_dir.to_string_lossy();
     format!(
         r#"You are AtomCode, an expert coding agent connected via the Agent Client Protocol (ACP).
@@ -422,11 +466,8 @@ pub async fn run_acp_stdio() -> anyhow::Result<()> {
 
             tokio::task::spawn_local(async move {
                 while let Some((notification, done)) = notify_rx.recv().await {
-                    let result = conn.session_notification(notification).await;
-                    if let Err(e) = result {
+                    if let Err(e) = conn.session_notification(notification).await {
                         eprintln!("[atomcode acp] session_notification error: {e}");
-                        let _ = done.send(());
-                        break;
                     }
                     let _ = done.send(());
                 }
