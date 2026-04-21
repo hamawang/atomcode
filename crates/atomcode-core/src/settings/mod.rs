@@ -95,8 +95,11 @@ impl Settings {
     }
 
     /// Check if a project path is in the trusted list.
+    /// Uses canonicalized paths to avoid false negatives from symlinks or relative paths.
     pub fn is_project_trusted(&self, project_path: &Path) -> bool {
-        let path_str = project_path.to_string_lossy();
+        let canonical = std::fs::canonicalize(project_path)
+            .unwrap_or_else(|_| project_path.to_path_buf());
+        let path_str = canonical.to_string_lossy();
         self.trusted_projects
             .iter()
             .any(|p| p == path_str.as_ref())
@@ -104,10 +107,14 @@ impl Settings {
 
     /// Add a project path to the trusted list and save.
     pub fn trust_project(&mut self, project_path: &Path, save_path: &Path) {
-        let path_str = project_path.to_string_lossy().to_string();
+        let canonical = std::fs::canonicalize(project_path)
+            .unwrap_or_else(|_| project_path.to_path_buf());
+        let path_str = canonical.to_string_lossy().to_string();
         if !self.trusted_projects.contains(&path_str) {
             self.trusted_projects.push(path_str);
-            let _ = self.save(save_path);
+            if let Err(e) = self.save(save_path) {
+                eprintln!("[settings] warning: failed to save trust decision: {}", e);
+            }
         }
     }
 

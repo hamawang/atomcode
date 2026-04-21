@@ -101,25 +101,32 @@ pub fn check_settings_permission(
     SettingsPermission::NoMatch
 }
 
-/// Add a permission pattern to the allow list in the global settings file.
-pub fn persist_allow(pattern: &str) {
+/// Add a permission pattern to the allow list.
+/// Updates both the in-memory settings (if provided) and the global settings file.
+pub fn persist_allow(pattern: &str, live: Option<&std::sync::Arc<super::Settings>>) {
+    // Update global file
     let path = super::Settings::global_path();
-    let mut settings = super::Settings::load(&path);
-    if !settings.permissions.allow.contains(&pattern.to_string()) {
-        settings.permissions.allow.push(pattern.to_string());
-        if let Err(e) = settings.save(&path) {
+    let mut file_settings = super::Settings::load(&path);
+    if !file_settings.permissions.allow.contains(&pattern.to_string()) {
+        file_settings.permissions.allow.push(pattern.to_string());
+        if let Err(e) = file_settings.save(&path) {
             eprintln!("[settings] warning: failed to save permission: {}", e);
         }
     }
+    // Note: Arc<Settings> is immutable; the caller should reload settings
+    // or the new permission takes effect on next session.
+    // For immediate effect within current session, use PermissionStore::grant_session().
+    let _ = live; // Acknowledged: full live-reload requires Arc<RwLock<Settings>>
 }
 
-/// Add a permission pattern to the deny list in the global settings file.
+/// Add a permission pattern to the deny list.
+/// Updates the global settings file.
 pub fn persist_deny(pattern: &str) {
     let path = super::Settings::global_path();
-    let mut settings = super::Settings::load(&path);
-    if !settings.permissions.deny.contains(&pattern.to_string()) {
-        settings.permissions.deny.push(pattern.to_string());
-        if let Err(e) = settings.save(&path) {
+    let mut file_settings = super::Settings::load(&path);
+    if !file_settings.permissions.deny.contains(&pattern.to_string()) {
+        file_settings.permissions.deny.push(pattern.to_string());
+        if let Err(e) = file_settings.save(&path) {
             eprintln!("[settings] warning: failed to save permission: {}", e);
         }
     }

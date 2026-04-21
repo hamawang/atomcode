@@ -104,6 +104,13 @@ pub async fn run_post_hooks(hooks: &[HookDef], ctx: &HookContext) {
     }
 }
 
+/// Read all bytes from a child pipe, return as String.
+async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(mut pipe: R) -> String {
+    let mut buf = Vec::new();
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut buf).await;
+    String::from_utf8_lossy(&buf).to_string()
+}
+
 /// Execute a shell command with hook environment variables.
 async fn run_hook_command(
     command: &str,
@@ -134,16 +141,34 @@ async fn run_hook_command(
         cmd.env("TOOL_SUCCESS", if success { "true" } else { "false" });
     }
 
-    let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| anyhow::anyhow!("Hook timed out after {}s: {}", timeout.as_secs(), command))?
+    // Spawn as Child so we can kill on timeout (cmd.output() would leave orphans)
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| anyhow::anyhow!("Hook failed to start: {}", e))?;
 
-    let exit_code = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    Ok((exit_code, stdout, stderr))
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => {
+            let exit_code = status.code().unwrap_or(-1);
+            // Read stdout/stderr after process exits
+            let stdout = match child.stdout.take() {
+                Some(p) => read_pipe(p).await,
+                None => String::new(),
+            };
+            let stderr = match child.stderr.take() {
+                Some(p) => read_pipe(p).await,
+                None => String::new(),
+            };
+            Ok((exit_code, stdout, stderr))
+        }
+        Ok(Err(e)) => Err(anyhow::anyhow!("Hook process error: {}", e)),
+        Err(_) => {
+            // Timeout: kill the child process to prevent orphans
+            let _ = child.kill().await;
+            Err(anyhow::anyhow!("Hook timed out after {}s: {}", timeout.as_secs(), command))
+        }
+    }
 }
 
 #[cfg(test)]
