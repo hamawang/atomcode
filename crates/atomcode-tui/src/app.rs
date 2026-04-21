@@ -833,7 +833,9 @@ impl App {
                 }
             }
             AgentEvent::WorkingDirChanged(new_dir) => {
-                // Only /cd (user command) triggers this — LLM tools cannot change working dir.
+                // Fires for both user `/cd` and LLM tool-driven cd (change_dir
+                // tool or a `bash` call starting with `cd`). Idempotent — if
+                // nothing changed we still rewrite the same path.
                 self.previous_working_dir = Some(self.working_dir.clone());
                 self.working_dir = new_dir.clone();
                 self.project_context_cache = None;
@@ -909,6 +911,29 @@ impl App {
                         self.flush_rapid_buf();
                     }
                     self.rapid_streak = 0;
+                }
+
+                // PASTE FALLBACK for Enter: when the terminal delivered a paste
+                // as a raw key burst (bracketed paste unsupported, or stripped
+                // by tmux/screen/SSH), the first Enter arrives before the
+                // streak reaches RAPID_PASTE_THRESHOLD and would submit the
+                // prompt prematurely. No human types two keys inside 50ms, so
+                // treat a hot-Enter as a newline and keep the streak alive so
+                // the remainder of the burst enters buffer mode.
+                if paste_eligible
+                    && matches!(key.code, KeyCode::Enter)
+                    && key.modifiers == KeyModifiers::NONE
+                    && interval_ms < 50
+                {
+                    if self.rapid_streak >= RAPID_PASTE_THRESHOLD {
+                        self.rapid_buf.push('\n');
+                    } else {
+                        self.input.insert_newline();
+                        // Force the next key into buffer mode regardless of
+                        // its timing — we already know this is a paste burst.
+                        self.rapid_streak = RAPID_PASTE_THRESHOLD;
+                    }
+                    return;
                 }
 
                 // Once the streak crosses the threshold, divert the current key
@@ -1107,11 +1132,8 @@ impl App {
                     if self.slash_menu.visible {
                         // Slash menu is open — close it instead of cancelling the agent
                         self.slash_menu.close();
-                    } else if !self.input.is_empty() {
-                        // Clear input instead of cancelling
-                        self.input.clear();
                     } else {
-                        // Esc cancels the operation
+                        // Esc cancels the operation, preserving user input
                         let _ = self.agent_handle.cmd_tx.send(AgentCommand::Cancel);
                         self.cancel_token.cancel();
                         self.conversation.stream_buffer = None;
@@ -1699,7 +1721,8 @@ impl App {
             // Enter handling:
             // - Plain Enter (no modifiers) = send message
             // - Any modifier + Enter (Shift/Ctrl/Alt) = newline
-            // - Rapid Enter (<50ms since last key) = newline (paste fallback)
+            // - Rapid Enter (<50ms since last key) = newline (paste fallback,
+            //   handled earlier in `handle_input_event` before reaching here).
             (KeyModifiers::NONE, KeyCode::Enter) => {
                 // Backslash at end of line = insert newline instead of sending
                 // (fallback for terminals that can't distinguish Shift+Enter)
@@ -1723,17 +1746,8 @@ impl App {
                 self.send_message(event_tx);
             }
             (_, KeyCode::Esc) => {
-                if !self.pasted_blocks.is_empty() {
-                    // Esc peels off one paste block at a time so users can undo
-                    // an accidental extra paste without losing the rest.
-                    self.pasted_blocks.pop();
-                } else if !self.attached_files.is_empty() {
-                    // Then peel off attached files one at a time
-                    self.attached_files.pop();
-                } else if !self.input.is_empty() {
-                    self.input.clear();
-                    self.slash_menu.close();
-                }
+                // In Normal mode, Esc does not clear input or attachments
+                // Users can continue typing without losing their work
             }
             // Ctrl+L: clear conversation (like Claude Code)
             (KeyModifiers::CONTROL, KeyCode::Char('l')) => {
