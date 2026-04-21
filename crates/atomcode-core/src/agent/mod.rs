@@ -674,12 +674,24 @@ impl AgentLoop {
             if pending_count > 5 {
                 init_msg.push_str(&format!("... and {} more\n", pending_count - 5));
             }
-            init_msg.push_str("\nAI assistant will use ralph_start, ralph_status, ralph_update tools to drive development.\n");
         } else {
             init_msg.push_str("No pending stories found in PRD.\n");
         }
 
         let _ = self.event_tx.send(AgentEvent::TextDelta(init_msg));
+
+        if let Some(ref desc) = task_description {
+            let _ = self.event_tx.send(AgentEvent::TextDelta(
+                "\n**Initializing Ralph Loop...**\n\nPlease wait, I'll start working on the task.\n".to_string()
+            ));
+            self.handle_send_message(format!(
+                "Please help me with the following Ralph Loop task:\n{}\n\n\
+                First, analyze the current working directory and understand the project structure. \
+                Then use ralph_start tool to initialize the loop with the task description, \
+                and proceed with the first user story.",
+                desc
+            )).await;
+        }
     }
 
     async fn handle_send_message(&mut self, content: String) {
