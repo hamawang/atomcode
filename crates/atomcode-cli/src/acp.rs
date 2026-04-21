@@ -315,6 +315,8 @@ impl acp::Agent for AtomCodeAcpAgent {
             config: session_config.clone(),
             permission,
             recently_edited_files: Vec::new(),
+            recent_calls: Vec::new(),
+            file_read_counts: HashMap::new(),
         };
 
         let system_prompt = build_acp_system_prompt(&working_dir);
@@ -417,7 +419,9 @@ impl acp::Agent for AtomCodeAcpAgent {
                         self.send_update(&sid_key, acp::SessionUpdate::AgentMessageChunk(chunk))
                             .await?;
                     }
-                    TurnEvent::ContextStats { .. } | TurnEvent::ToolCallStreaming { .. } => {}
+                    TurnEvent::ContextStats { .. }
+                    | TurnEvent::ToolCallStreaming { .. }
+                    | TurnEvent::WorkingDirChanged(_) => {}
                 }
             }
             Ok(())
