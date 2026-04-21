@@ -62,6 +62,8 @@ const BUILTIN_COMMANDS: &[Command] = &[
     Command { name: "cost",    desc: "Show token cost" },
     Command { name: "undo",    desc: "Undo last change (not yet supported)" },
     Command { name: "upgrade", desc: "Upgrade atomcode to latest (subcommand: rollback)" },
+    Command { name: "mcp",     desc: "Show MCP server status" },
+    Command { name: "worktree",desc: "Git worktree (create / leave / list)" },
     Command { name: "help",    desc: "Show this help" },
     Command { name: "quit",    desc: "Exit AtomCode" },
 ];

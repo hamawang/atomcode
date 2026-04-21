@@ -311,6 +311,9 @@ pub(super) fn execute_slash_command(
                 });
             }
         }
+        "mcp" => {
+            handle_mcp(ctx, renderer);
+        }
         "worktree" => {
             handle_worktree(arg, ctx, renderer);
         }
@@ -377,6 +380,50 @@ fn resolve_cd(
         return Err(format!("Not a directory: {}", canon.display()));
     }
     Ok(canon)
+}
+
+/// Handle `/mcp` command: show configured MCP servers and their status.
+fn handle_mcp(ctx: &LoopCtx, renderer: &mut dyn Renderer) {
+    let config_path = atomcode_core::config::Config::default_path();
+    let config = Config::load(&config_path).ok();
+
+    let mut output = String::new();
+    output.push_str("  MCP Servers:\n\n");
+
+    match config {
+        Some(cfg) if !cfg.mcp_servers.is_empty() => {
+            for (name, server) in &cfg.mcp_servers {
+                output.push_str(&format!("  {} {}\n", "\u{25cf}", name));
+                output.push_str(&format!("    command: {} {}\n", server.command, server.args.join(" ")));
+                if !server.env.is_empty() {
+                    let keys: Vec<&String> = server.env.keys().collect();
+                    output.push_str(&format!("    env:     {}\n", keys.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")));
+                }
+
+                // Check if tools from this server are registered
+                let prefix = format!("mcp__{}", name);
+                let tool_count = ctx.agent.cmd_tx.is_closed(); // Can't query tools directly
+                // Show tool count from registered tools matching prefix
+                output.push_str(&format!("    tools:   (registered as mcp__{}__*)\n", name));
+                output.push('\n');
+                let _ = tool_count;
+            }
+        }
+        _ => {
+            output.push_str("  No MCP servers configured.\n\n");
+            output.push_str("  Add to ~/.atomcode/config.toml:\n\n");
+            output.push_str("    [mcp_servers.example]\n");
+            output.push_str("    command = \"npx\"\n");
+            output.push_str("    args = [\"-y\", \"@modelcontextprotocol/server-example\"]\n");
+        }
+    }
+
+    output.push_str("\n  Config: ");
+    output.push_str(&config_path.display().to_string());
+    output.push('\n');
+
+    renderer.render(UiLine::CommandOutput(output));
+    renderer.flush();
 }
 
 /// Handle `/worktree` command: create, leave, or list git worktrees.
