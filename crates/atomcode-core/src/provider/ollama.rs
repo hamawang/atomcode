@@ -50,6 +50,13 @@ impl OllamaProvider {
                         }
                         Some(json!({"role": role, "content": s}))
                     }
+                    MessageContent::UserWithImages { text, images } => {
+                        let mut msg = json!({"role": "user", "content": text});
+                        if !images.is_empty() {
+                            msg["images"] = json!(images.iter().map(|img| &img.data).collect::<Vec<_>>());
+                        }
+                        Some(msg)
+                    }
                     MessageContent::AssistantWithToolCalls { text, tool_calls } => {
                         if tool_calls.is_empty() {
                             let t = text.as_deref().unwrap_or("");

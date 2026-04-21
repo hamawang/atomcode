@@ -210,6 +210,8 @@ pub async fn run(
         reader: reader_handle,
         upgrade_tx,
         upgrade_rx,
+        worktree_origin: None,
+        worktree_branch: None,
     };
 
     let result = run_loop(ctx, renderer.as_mut()).await;

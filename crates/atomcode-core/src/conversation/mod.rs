@@ -1112,8 +1112,8 @@ impl Conversation {
                     // Don't remove it — just reset and accept the new one.
                     expecting_tool_results = tool_calls.len();
                 }
-                MessageContent::Text(_) => {
-                    // A text message breaks any pending tool result expectation.
+                MessageContent::Text(_) | MessageContent::UserWithImages { .. } => {
+                    // A text/image message breaks any pending tool result expectation.
                     // If we were expecting tool results, the preceding AssistantWithToolCalls
                     // is broken — but removing it would be complex. Just reset.
                     expecting_tool_results = 0;

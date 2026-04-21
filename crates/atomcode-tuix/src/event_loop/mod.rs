@@ -69,6 +69,10 @@ pub struct LoopCtx {
     /// Consumed in the main `select!` so upgrade progress is rendered
     /// alongside agent events.
     pub upgrade_rx: mpsc::UnboundedReceiver<atomcode_core::self_update::UpgradeEvent>,
+    /// Original working directory before entering a git worktree. None = not in worktree.
+    pub worktree_origin: Option<PathBuf>,
+    /// Branch name of current worktree (for leave/cleanup).
+    pub worktree_branch: Option<String>,
 }
 
 /// Line-edit buffer for input composition. Byte-indexed cursor.

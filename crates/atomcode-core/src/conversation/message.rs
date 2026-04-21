@@ -9,9 +9,23 @@ pub enum Role {
     Tool,
 }
 
+/// An image attached to a user message (base64-encoded).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ImageContent {
+    /// MIME type: "image/png", "image/jpeg", "image/gif", "image/webp"
+    pub media_type: String,
+    /// Base64-encoded image data
+    pub data: String,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum MessageContent {
     Text(String),
+    /// User message with attached images (multimodal/vision).
+    UserWithImages {
+        text: String,
+        images: Vec<ImageContent>,
+    },
     AssistantWithToolCalls {
         text: Option<String>,
         tool_calls: Vec<ToolCall>,
@@ -39,6 +53,7 @@ impl Message {
     pub fn text(&self) -> Option<&str> {
         match &self.content {
             MessageContent::Text(s) => Some(s),
+            MessageContent::UserWithImages { text, .. } => Some(text),
             MessageContent::AssistantWithToolCalls { text, .. } => text.as_deref(),
             MessageContent::ToolResult(r) => Some(&r.output),
             MessageContent::ToolResultRef(r) => Some(&r.summary),
@@ -50,6 +65,10 @@ impl Message {
     pub fn estimate_tokens(&self) -> usize {
         let char_count = match &self.content {
             MessageContent::Text(s) => s.len(),
+            MessageContent::UserWithImages { text, images } => {
+                // Images are ~85 tokens per tile (Claude) but we estimate conservatively
+                text.len() + images.len() * 1000
+            }
             MessageContent::AssistantWithToolCalls { text, tool_calls } => {
                 let text_len = text.as_ref().map_or(0, |t| t.len());
                 let calls_len: usize = tool_calls

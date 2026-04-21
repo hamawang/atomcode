@@ -57,6 +57,20 @@ impl ClaudeProvider {
                 Role::User => {
                     let content = match &m.content {
                         MessageContent::Text(s) => json!(s),
+                        MessageContent::UserWithImages { text, images } => {
+                            let mut parts = vec![json!({"type": "text", "text": text})];
+                            for img in images {
+                                parts.push(json!({
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": img.media_type,
+                                        "data": img.data,
+                                    }
+                                }));
+                            }
+                            json!(parts)
+                        }
                         _ => json!(""),
                     };
                     msgs.push(json!({"role": "user", "content": content}));
@@ -88,7 +102,8 @@ impl ClaudeProvider {
                             }
                             msgs.push(json!({"role": "assistant", "content": parts}));
                         }
-                        MessageContent::ToolResult(_) | MessageContent::ToolResultRef(_) => {
+                        MessageContent::ToolResult(_) | MessageContent::ToolResultRef(_)
+                        | MessageContent::UserWithImages { .. } => {
                             // Should not appear on assistant role; skip.
                         }
                     }

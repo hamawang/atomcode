@@ -231,6 +231,9 @@ impl From<&atomcode_core::conversation::message::Message> for MessageInfo {
                 // No artifacts from plain text messages (code blocks not extracted)
                 (s.clone(), None, None, None)
             }
+            atomcode_core::conversation::message::MessageContent::UserWithImages { text, .. } => {
+                (format!("{} [+images]", text), None, None, None)
+            }
             atomcode_core::conversation::message::MessageContent::AssistantWithToolCalls { text, tool_calls } => {
                 let calls: Vec<ToolCallInfo> = tool_calls.iter()
                     .map(|tc| ToolCallInfo {

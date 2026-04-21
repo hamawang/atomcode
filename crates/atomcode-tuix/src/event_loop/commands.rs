@@ -311,6 +311,9 @@ pub(super) fn execute_slash_command(
                 });
             }
         }
+        "worktree" => {
+            handle_worktree(arg, ctx, renderer);
+        }
         "cd" => {
             let new_dir = resolve_cd(arg, &ctx.working_dir, ctx.previous_dir.as_deref());
             match new_dir {
@@ -374,6 +377,106 @@ fn resolve_cd(
         return Err(format!("Not a directory: {}", canon.display()));
     }
     Ok(canon)
+}
+
+/// Handle `/worktree` command: create, leave, or list git worktrees.
+fn handle_worktree(arg: &str, ctx: &mut LoopCtx, renderer: &mut dyn Renderer) {
+    let arg = arg.trim();
+
+    match arg {
+        "" | "help" => {
+            renderer.render(UiLine::CommandOutput(
+                "Usage:\n  /worktree <branch>  — create worktree and switch\n  /worktree leave     — return to original dir and remove worktree\n  /worktree list      — show git worktrees\n".to_string()
+            ));
+        }
+        "list" => {
+            match std::process::Command::new("git")
+                .args(["worktree", "list"])
+                .current_dir(&ctx.working_dir)
+                .output()
+            {
+                Ok(output) => {
+                    let out = String::from_utf8_lossy(&output.stdout);
+                    renderer.render(UiLine::CommandOutput(format!("{}\n", out)));
+                }
+                Err(e) => {
+                    renderer.render(UiLine::Error(format!("git worktree list failed: {}", e)));
+                }
+            }
+        }
+        "leave" => {
+            let origin = match ctx.worktree_origin.take() {
+                Some(o) => o,
+                None => {
+                    renderer.render(UiLine::Error("Not in a worktree.".to_string()));
+                    renderer.flush();
+                    return;
+                }
+            };
+            let branch = ctx.worktree_branch.take().unwrap_or_default();
+            let wt_path = ctx.working_dir.clone();
+
+            // Switch back to original directory
+            ctx.working_dir = origin.clone();
+            ctx.agent
+                .cmd_tx
+                .send(AgentCommand::ChangeDir(origin.to_string_lossy().to_string()))
+                .ok();
+
+            // Remove worktree (best-effort)
+            let _ = std::process::Command::new("git")
+                .args(["worktree", "remove", "--force", &wt_path.to_string_lossy()])
+                .current_dir(&origin)
+                .output();
+
+            renderer.render(UiLine::CommandOutput(format!(
+                "  Left worktree '{}'. Back to: {}\n",
+                branch,
+                origin.display()
+            )));
+        }
+        branch => {
+            if ctx.worktree_origin.is_some() {
+                renderer.render(UiLine::Error(
+                    "Already in a worktree. Use /worktree leave first.".to_string(),
+                ));
+                renderer.flush();
+                return;
+            }
+
+            let wt_dir = ctx.working_dir.join(".atomcode").join("worktrees").join(branch);
+
+            let output = std::process::Command::new("git")
+                .args(["worktree", "add", &wt_dir.to_string_lossy(), "-b", branch])
+                .current_dir(&ctx.working_dir)
+                .output();
+
+            match output {
+                Ok(out) if out.status.success() => {
+                    ctx.worktree_origin = Some(ctx.working_dir.clone());
+                    ctx.worktree_branch = Some(branch.to_string());
+                    ctx.working_dir = wt_dir.clone();
+                    ctx.agent
+                        .cmd_tx
+                        .send(AgentCommand::ChangeDir(wt_dir.to_string_lossy().to_string()))
+                        .ok();
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  Entered worktree: {} (branch: {})\n",
+                        wt_dir.display(),
+                        branch
+                    )));
+                }
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    renderer.render(UiLine::Error(format!("git worktree add failed: {}", stderr.trim())));
+                }
+                Err(e) => {
+                    renderer.render(UiLine::Error(format!("Failed to run git: {}", e)));
+                }
+            }
+        }
+    }
+    renderer.flush();
 }
 
 /// Build the AtomGit OAuth ProviderConfig. api_key is intentionally None —

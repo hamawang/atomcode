@@ -143,6 +143,10 @@ pub fn render(
                     Role::Assistant => render_assistant(render_cache, text, term_width),
                     _ => {}
                 },
+                MessageContent::UserWithImages { text, images } => {
+                    let label = format!("{} [+{} image(s)]", text, images.len());
+                    render_user(render_cache, &label);
+                },
                 MessageContent::AssistantWithToolCalls { text, tool_calls } => {
                     if let Some(t) = text {
                         if !t.trim().is_empty() {
@@ -1146,6 +1150,9 @@ pub fn total_lines(conversation: &Conversation) -> usize {
             MessageContent::AssistantWithToolCalls { text, tool_calls } => {
                 if let Some(t) = text { count += render_markdown(t).len(); }
                 count += tool_calls.len();
+            }
+            MessageContent::UserWithImages { text, .. } => {
+                count += 2 + text.lines().count();
             }
             MessageContent::ToolResult(_) => count += 1,
             MessageContent::ToolResultRef(_) => count += 1,

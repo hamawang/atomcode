@@ -65,6 +65,18 @@ impl OpenAiProvider {
                         }
                         Some(json!({"role": role, "content": s}))
                     }
+                    MessageContent::UserWithImages { text, images } => {
+                        let mut parts = vec![json!({"type": "text", "text": text})];
+                        for img in images {
+                            parts.push(json!({
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": format!("data:{};base64,{}", img.media_type, img.data)
+                                }
+                            }));
+                        }
+                        Some(json!({"role": "user", "content": parts}))
+                    }
                     MessageContent::AssistantWithToolCalls { text, tool_calls } => {
                         if tool_calls.is_empty() {
                             // No tool calls — send as plain assistant text
