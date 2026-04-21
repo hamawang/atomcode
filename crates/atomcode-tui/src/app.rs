@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use tokio::sync::mpsc;
 
 use atomcode_core::agent::{AgentCommand, AgentEvent, AgentHandle};
@@ -17,8 +17,6 @@ use crate::event::AppEvent;
 use crate::provider_manager::{ManagerAction, ProviderManager};
 
 /// App-level text selection state for mouse drag-to-select.
-/// When mouse tracking is enabled, the terminal doesn't do native selection,
-/// so we implement it ourselves: drag to select, auto-copy to clipboard on mouse-up.
 #[derive(Debug, Clone)]
 pub struct TextSelection {
     /// Whether a drag is currently in progress.
@@ -1916,9 +1914,15 @@ impl App {
         }
     }
 
-    /// Handle mouse events: scroll wheel only.
-    /// Mouse selection is now handled natively by the terminal (mouse capture is disabled during drag).
+    /// Handle mouse events: scroll wheel + drag-to-select.
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // Compute chat area bounds: row 1 to (terminal_height - input_height - 2)
+        // These are stable across calls since terminal dimensions don't change mid-drag.
+        let terminal_height = self.last_viewport_height.saturating_add(1); // +1 for status bar row
+        let input_height: u16 = 2; // approximate, used to keep selection out of input box
+        let chat_top: u16 = 1;     // row 0 is status bar
+        let chat_bottom: u16 = terminal_height.saturating_sub(input_height);
+
         match mouse.kind {
             // ── Scroll wheel ──
             MouseEventKind::ScrollUp => {
@@ -1937,6 +1941,35 @@ impl App {
                 self.scroll_offset = (self.scroll_offset + 3).min(max_scroll);
                 if self.scroll_offset >= max_scroll {
                     self.at_bottom = true;
+                }
+            }
+            // ── Drag-to-select (clamped to chat area) ──
+            MouseEventKind::Down(MouseButton::Left) => {
+                let col = mouse.column;
+                let row = mouse.row.clamp(chat_top, chat_bottom);
+                self.selection.start = (col, row);
+                self.selection.end = (col, row);
+                self.selection.dragging = true;
+                self.selection.has_selection = false;
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if self.selection.dragging {
+                    let col = mouse.column;
+                    let row = mouse.row.clamp(chat_top, chat_bottom);
+                    self.selection.end = (col, row);
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if self.selection.dragging {
+                    self.selection.dragging = false;
+                    let ((sc, sr), (ec, er)) = self.selection.normalized();
+                    // Only count as selection if it spans at least one character
+                    if sc != ec || sr != er {
+                        self.selection.has_selection = true;
+                        self.copy_selection_to_clipboard();
+                    } else {
+                        self.selection.has_selection = false;
+                    }
                 }
             }
             _ => {}
@@ -1958,8 +1991,7 @@ impl App {
     fn extract_selection_text(&self) -> String {
         let ((start_col, start_row), (end_col, end_row)) = self.selection.normalized();
 
-        // The layout is: row 0 = status bar (1 line), then chat panel, then input box.
-        // Chat panel starts at row 1. We need to map terminal rows to render_cache indices.
+        // Layout: row 0 = status bar (1 line), then chat panel, then input box.
         let chat_start_row: u16 = 1;
 
         // Convert terminal rows to line indices in the full content
@@ -1968,36 +2000,44 @@ impl App {
 
         let mut result = String::new();
         for i in start_line..=end_line {
-            let line_text = if i < self.render_cache.len() {
-                // Get text from render cache line
-                self.render_cache[i]
-                    .spans
-                    .iter()
-                    .map(|s| s.content.as_ref())
-                    .collect::<String>()
-            } else {
+            // Guard: skip out-of-bounds lines
+            if i >= self.render_cache.len() {
                 continue;
-            };
+            }
 
+            let line_text: String = self.render_cache[i]
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect();
+
+            // Guard: skip empty lines (avoids panic on empty chars vec)
+            if line_text.is_empty() {
+                continue;
+            }
+
+            // Collect chars and work with byte indices for proper UTF-8 handling
             let chars: Vec<char> = line_text.chars().collect();
+            let char_len = chars.len();
 
             if i == start_line && i == end_line {
-                // Single line selection
+                // Single-line selection
                 let s = start_col as usize;
                 let e = end_col as usize;
-                let slice: String = chars[s.min(chars.len())..=e.min(chars.len().saturating_sub(1))]
-                    .iter()
-                    .collect();
-                result.push_str(&slice);
+                let s_idx = s.min(char_len);
+                let e_idx = e.min(char_len.saturating_sub(1));
+                if s_idx <= e_idx {
+                    result.extend(chars[s_idx..=e_idx].iter());
+                }
             } else if i == start_line {
                 let s = start_col as usize;
-                let slice: String = chars[s.min(chars.len())..].iter().collect();
-                result.push_str(&slice);
+                let s_idx = s.min(char_len);
+                result.extend(chars[s_idx..].iter());
                 result.push('\n');
             } else if i == end_line {
                 let e = end_col as usize;
-                let slice: String = chars[..=e.min(chars.len().saturating_sub(1))].iter().collect();
-                result.push_str(&slice);
+                let e_idx = e.min(char_len.saturating_sub(1));
+                result.extend(chars[..=e_idx].iter());
             } else {
                 result.push_str(&line_text);
                 result.push('\n');
@@ -2447,7 +2487,7 @@ impl App {
                 help.push_str("  `/quit` — Exit\n");
                 help.push_str("\n**Copy text:**\n\n");
                 help.push_str("  `/copy` — Copy last AI response to clipboard\n");
-                help.push_str("  `Drag` — Native text selection and copy\n");
+                help.push_str("  `Drag` — Select text, auto-copies on release\n");
                 help.push_str("  `Ctrl+Shift+C` — Copy current selection\n");
                 self.conversation.push_delta(&help);
                 self.conversation.finalize_stream();
