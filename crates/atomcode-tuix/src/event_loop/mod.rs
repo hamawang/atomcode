@@ -13,7 +13,7 @@
 // Over time more subfiles should split out (agent_events, redraw helpers,
 // Buffer); modal overlays already live in `crate::modals`.
 
-mod commands;
+pub(crate) mod commands;
 use commands::execute_slash_command;
 
 use std::collections::VecDeque;
@@ -42,6 +42,11 @@ pub struct LoopCtx {
     pub agent: AgentHandle,
     pub working_dir: PathBuf,
     pub previous_dir: Option<PathBuf>,
+    /// Recently visited project directories, most recent first (max 5).
+    /// Persisted to `~/.atomcode/recent_dirs.txt`. Drives the `/cd`
+    /// picker when invoked with no argument and is updated whenever
+    /// the working directory changes (via slash command or agent tool).
+    pub recent_dirs: Vec<PathBuf>,
     pub history: History,
     pub input_rx: mpsc::UnboundedReceiver<InputEvent>,
     pub commands: CommandRegistry,
@@ -132,7 +137,7 @@ impl Buffer {
     /// mis-handle payloads that mix CR-only separators. We fold `\r\n`
     /// and lone `\r` to `\n` at ingress so both the placeholder summary
     /// and the expanded agent payload are in canonical form.
-    fn insert_paste(&mut self, text: String) -> String {
+    pub fn insert_paste(&mut self, text: String) -> String {
         let text = normalize_newlines(&text);
         let line_count = text.lines().count().max(1);
         let char_count = text.chars().count();
@@ -600,12 +605,21 @@ pub struct App {
     /// agent events — a tag straddling two chunks would break if the
     /// stripper were re-constructed each event.
     pub think: ThinkStripper,
-    /// call_id → (tool_name, detail). Populated on ToolCallStarted,
-    /// consumed on ToolCallResult so the result line reads
-    /// "name(detail) — summary" instead of a bare "✓ summary" detached
-    /// from its originating call.
-    pub pending_tools: std::collections::HashMap<String, (String, String)>,
+    /// call_id → (tool_name, detail, call_rendered). Populated on
+    /// ToolCallStarted, read by `ApprovalNeeded` (which renders the
+    /// `▸ Tool(detail)` line eagerly so the user sees *what* they're
+    /// being asked to approve), and consumed on ToolCallResult. The
+    /// `call_rendered` flag prevents rendering the tool-call line
+    /// twice when ApprovalNeeded fired first.
+    pub pending_tools: std::collections::HashMap<String, (String, String, bool)>,
+    /// Timestamp of the first Ctrl+C press on an empty idle buffer.
+    /// Requires a second press within `CTRL_C_EXIT_WINDOW` to actually
+    /// exit — protects against accidental single-tap exits.
+    pub exit_pending: Option<std::time::Instant>,
 }
+
+/// How long the "press Ctrl+C again to exit" confirmation stays armed.
+const CTRL_C_EXIT_WINDOW: Duration = Duration::from_secs(2);
 
 impl App {
     fn new() -> Self {
@@ -617,6 +631,7 @@ impl App {
             message_queue: VecDeque::new(),
             think: ThinkStripper::new(),
             pending_tools: std::collections::HashMap::new(),
+            exit_pending: None,
         }
     }
 }
@@ -639,6 +654,18 @@ pub async fn run_loop(
         &ctx.working_dir.to_string_lossy(),
     );
     renderer.render(UiLine::Welcome { model: ctx.model_name.clone(), working_dir: dir_display.clone() });
+    // If this process was spawned by `apply_pending_upgrade` → `re_exec_self`,
+    // an env var carries the version we just upgraded from. Surface one line
+    // on the welcome screen so the user knows the upgrade succeeded, then
+    // clear the var so any subprocesses we spawn don't inherit a stale hint.
+    if let Ok(prev) = std::env::var("ATOMCODE_UPGRADED_FROM") {
+        std::env::remove_var("ATOMCODE_UPGRADED_FROM");
+        let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+        renderer.render(UiLine::CommandOutput(format!(
+            "  ✓ Upgraded {} → {}\n",
+            prev, current
+        )));
+    }
     renderer.render(UiLine::InputPrompt {
         buf: String::new(),
         cursor_byte: 0,
@@ -771,11 +798,18 @@ pub async fn run_loop(
                 }
             }
 
-            // ── Agent events (always listen — background tasks emit while Idle) ──
+            // ── Agent events ──
+            // Consumed regardless of phase. Gating on Streaming missed
+            // the TurnComplete that arrives *after* an Error event: the
+            // Error handler flips phase to Idle, so the very next event
+            // on the channel is stuck until the user submits again —
+            // which is what "得发两次你好才结束" looked like in the UI.
+            // Phase-specific behaviour (spinner redraw, type-ahead queue
+            // drain) lives inside the match arms on `app.state.phase`.
             maybe = ctx.agent.event_rx.recv() => {
                 let Some(ev) = maybe else { break };
                 let pre_phase = app.state.phase;
-                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools);
+                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx);
                 if pre_phase != app.state.phase {
                     crate::tuix_trace!("PH", "{:?} -> {:?}", pre_phase, app.state.phase);
                 }
@@ -869,11 +903,18 @@ pub async fn run_loop(
                 }
             }
 
-            // ── Agent events (always listen — background tasks emit while Idle) ──
+            // ── Agent events ──
+            // Consumed regardless of phase. Gating on Streaming missed
+            // the TurnComplete that arrives *after* an Error event: the
+            // Error handler flips phase to Idle, so the very next event
+            // on the channel is stuck until the user submits again —
+            // which is what "得发两次你好才结束" looked like in the UI.
+            // Phase-specific behaviour (spinner redraw, type-ahead queue
+            // drain) lives inside the match arms on `app.state.phase`.
             maybe = ctx.agent.event_rx.recv() => {
                 let Some(ev) = maybe else { break };
                 let pre_phase = app.state.phase;
-                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools);
+                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx);
                 if pre_phase != app.state.phase {
                     crate::tuix_trace!("PH", "{:?} -> {:?}", pre_phase, app.state.phase);
                 }
@@ -944,12 +985,30 @@ fn handle_input(
             renderer.on_resize(cols, rows);
         }
         InputEvent::Paste(text) => {
-            // Allow pasting during Streaming too — it goes into the
-            // type-ahead buffer just like keyboard input. Modals have
-            // their own key handling and ignore paste events.
-            if matches!(app.state.phase, UiPhase::Idle | UiPhase::Streaming)
-                && app.active_modal.is_none()
-            {
+            // Route paste to the active modal when one is installed — the
+            // provider/model/session wizards all have text-input steps
+            // where pasting URLs / API keys / tokens is the natural UX.
+            // Modals that don't want paste can override `handle_paste`
+            // to drop it; the default inserts into `buf` + redraws.
+            if matches!(app.state.phase, UiPhase::Idle) {
+                if let Some(modal) = app.active_modal.as_mut() {
+                    let action = modal.handle_paste(
+                        &text,
+                        &mut app.buf,
+                        &mut app.state,
+                        ctx,
+                        renderer,
+                    )?;
+                    if matches!(action, crate::modals::ModalAction::Close) {
+                        app.active_modal = None;
+                        redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                    }
+                    return Ok(());
+                }
+            }
+            // No modal: paste goes into the type-ahead buffer just like
+            // keyboard input (Idle or Streaming, both consume it).
+            if matches!(app.state.phase, UiPhase::Idle | UiPhase::Streaming) {
                 app.buf.insert_paste(text);
                 if matches!(app.state.phase, UiPhase::Streaming) {
                     draw_spinner_now(&mut app.state, &app.buf, ctx, renderer, app.message_queue.len(), app.menu.selected);
@@ -1115,6 +1174,12 @@ fn handle_idle_key(
         app.buf.text.len(),
         app.buf.cursor
     );
+    // Any key that's not the Ctrl+C-on-empty-buffer exit path resets the
+    // "press again to exit" arming — otherwise the prompt would stick around
+    // across arbitrary edits, defeating the point of a short time window.
+    if !matches!(result, BufferResult::Exit) {
+        app.exit_pending = None;
+    }
     match result {
         BufferResult::NoOp => {}
         BufferResult::Redraw => {
@@ -1140,7 +1205,15 @@ fn handle_idle_key(
             app.buf.cursor = 0;
             app.buf.clear_pastes();
             app.menu.selected = 0;
-            if let Some((cmd, arg)) = parse_slash_line(&line) {
+            // Only treat `/name …` as a slash command when `name` is
+            // actually registered. Unrecognised `/foo …` (e.g. the user
+            // typed `/test 文件下有哪些文件` meaning to *ask about*
+            // `/test`, or just `/test` as a question) falls through to
+            // the regular message path — better than the old
+            // "Unknown command: /foo" dead-end.
+            let as_slash = parse_slash_line(&line)
+                .filter(|(cmd, _)| ctx.commands.find(cmd).is_some());
+            if let Some((cmd, arg)) = as_slash {
                 execute_slash_command(cmd, arg, &mut app.state, ctx, renderer, &mut app.active_modal)?;
                 if matches!(app.state.phase, UiPhase::Idle) {
                     redraw_after_slash(&app.buf, &app.state, ctx, &app.active_modal, renderer);
@@ -1325,8 +1398,13 @@ fn handle_streaming_key(
         BufferResult::Commit(line) => {
             // Slash commands are not queued — they need ctx access
             // that only makes sense between turns. Show a hint and
-            // leave the buf alone.
-            if line.starts_with('/') {
+            // leave the buf alone. Gate strictly on *registered*
+            // commands; unrecognised `/foo …` falls through to the
+            // type-ahead queue as a regular message.
+            let is_known_slash = parse_slash_line(&line)
+                .map(|(cmd, _)| ctx.commands.find(cmd).is_some())
+                .unwrap_or(false);
+            if is_known_slash {
                 renderer.render(UiLine::CommandOutput(
                     "  (slash commands are disabled while a turn is running)\n".into(),
                 ));
@@ -1463,7 +1541,8 @@ fn handle_agent_event(
     state: &mut UiState,
     think: &mut ThinkStripper,
     renderer: &mut dyn Renderer,
-    pending_tools: &mut std::collections::HashMap<String, (String, String)>,
+    pending_tools: &mut std::collections::HashMap<String, (String, String, bool)>,
+    ctx: &mut LoopCtx,
 ) {
     match ev {
         AgentEvent::TextDelta(text) => {
@@ -1477,13 +1556,15 @@ fn handle_agent_event(
             state.on_tool_call_streaming(&display_tool_name(&name));
         }
         AgentEvent::ToolCallStarted { id, name, arguments } => {
-            // Don't emit the ▸ line yet; hold it in pending_tools until the
-            // matching ToolCallResult arrives. This preserves CC-style
-            // visual pairing even when the agent runs tools in parallel
-            // (all Starts then all Results in the event stream).
+            // Don't emit the ▸ line yet; hold it in pending_tools until
+            // either (a) an ApprovalNeeded for this call arrives and
+            // renders the line eagerly so the user can see what they're
+            // approving, or (b) the matching ToolCallResult arrives and
+            // renders the pair. `call_rendered=false` means no one has
+            // emitted the line yet.
             let detail = format_tool_detail(&name, &arguments);
             let display = display_tool_name(&name);
-            pending_tools.insert(id, (display.clone(), detail));
+            pending_tools.insert(id, (display.clone(), detail, false));
             state.on_tool_call_started(&display);
         }
         AgentEvent::ToolCallResult { call_id, name, output, success, .. } => {
@@ -1493,9 +1574,9 @@ fn handle_agent_event(
             // Prefer the display-name we stored at ToolCallStarted time;
             // fall back to converting the raw name if we missed the Start
             // (e.g. protocol surfaced a Result without a matching Start).
-            let (display_name, detail) = pending_tools
+            let (display_name, detail, call_rendered) = pending_tools
                 .remove(&call_id)
-                .unwrap_or_else(|| (display_tool_name(&name), String::new()));
+                .unwrap_or_else(|| (display_tool_name(&name), String::new(), false));
 
             // Filter empty tool names (model occasionally emits malformed
             // tool calls with "" as the name; agent surfaces the error via
@@ -1506,10 +1587,14 @@ fn handle_agent_event(
                 display_name
             };
 
-            renderer.render(UiLine::ToolCall {
-                name: safe_name.clone(),
-                detail: detail.clone(),
-            });
+            // Only emit the tool-call line here if ApprovalNeeded didn't
+            // already render it — otherwise we'd print it twice.
+            if !call_rendered {
+                renderer.render(UiLine::ToolCall {
+                    name: safe_name.clone(),
+                    detail: detail.clone(),
+                });
+            }
             let summary = summarise(&output);
             renderer.render(UiLine::ToolResult { success, summary });
             // Collect diff lines into a single batch — N individual
@@ -1542,9 +1627,33 @@ fn handle_agent_event(
             let _ = name;
         }
         AgentEvent::ApprovalNeeded { tool_name, call, .. } => {
+            // Emit the `▸ Tool(detail)` row BEFORE the approval prompt
+            // so the user sees what they're approving. If the matching
+            // ToolCallStarted already populated pending_tools, reuse
+            // its stored display/detail and flag the entry as rendered
+            // so ToolCallResult won't re-emit. If not (race condition
+            // where Approval arrives first), fall back to deriving
+            // display/detail from the event itself.
+            let display = display_tool_name(&tool_name);
             let detail = format_tool_detail(&tool_name, &call.arguments);
+            if let Some(entry) = pending_tools.get_mut(&call.id) {
+                let (disp, det, rendered) = entry;
+                if !*rendered {
+                    renderer.render(UiLine::ToolCall {
+                        name: disp.clone(),
+                        detail: det.clone(),
+                    });
+                    *rendered = true;
+                }
+            } else {
+                renderer.render(UiLine::ToolCall {
+                    name: display.clone(),
+                    detail: detail.clone(),
+                });
+                pending_tools.insert(call.id.clone(), (display.clone(), detail.clone(), true));
+            }
             renderer.render(UiLine::ApprovalPrompt {
-                tool: display_tool_name(&tool_name),
+                tool: display,
                 detail,
             });
             renderer.flush();
@@ -1571,9 +1680,11 @@ fn handle_agent_event(
         AgentEvent::TurnCancelled { .. } => {
             // Render any in-flight tool calls that never got a result
             // as "(cancelled)" so the user sees what was mid-flight.
-            for (_id, (name, detail)) in pending_tools.drain() {
+            for (_id, (name, detail, call_rendered)) in pending_tools.drain() {
                 let safe_name = if name.is_empty() { "(invalid)".into() } else { name };
-                renderer.render(UiLine::ToolCall { name: safe_name, detail });
+                if !call_rendered {
+                    renderer.render(UiLine::ToolCall { name: safe_name, detail });
+                }
                 renderer.render(UiLine::ToolResult {
                     success: false,
                     summary: "(cancelled)".into(),
@@ -1611,9 +1722,20 @@ fn handle_agent_event(
             renderer.render(UiLine::CommandOutput(output));
             renderer.flush();
         }
+        AgentEvent::WorkingDirChanged(new_dir) => {
+            // Fires when a tool (change_dir / bash cd) or an AgentCommand::ChangeDir
+            // mutated the shared cwd. Sync the footer's view so the status row
+            // reflects the new directory on the next redraw (spinner tick if
+            // streaming, idle redraw after turn complete). Without this the
+            // footer is stuck on the old path until the user types `/cd` or
+            // restarts the session.
+            if ctx.working_dir != new_dir {
+                ctx.previous_dir = Some(std::mem::replace(&mut ctx.working_dir, new_dir.clone()));
+                commands::push_recent_dir(&mut ctx.recent_dirs, new_dir);
+            }
+        }
         AgentEvent::ContextStats { .. }
-        | AgentEvent::SubAgentProgress { .. }
-        | AgentEvent::WorkingDirChanged(_) => {}
+        | AgentEvent::SubAgentProgress { .. } => {}
     }
 }
 
