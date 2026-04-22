@@ -54,6 +54,14 @@ impl OllamaProvider {
             })
             .collect()
     }
+
+    fn build_request_body(model: &str, messages: &[Message]) -> serde_json::Value {
+        json!({
+            "model": model,
+            "messages": Self::format_messages(messages),
+            "stream": true,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -78,12 +86,8 @@ impl LlmProvider for OllamaProvider {
         messages: &[Message],
         _tools: Option<&[ToolDef]>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>> {
-        let url = format!("{}/api/chat", self.base_url);
-        let body = json!({
-            "model": self.model,
-            "messages": Self::format_messages(messages),
-            "stream": true,
-        });
+        let url = normalize_base_url(&self.base_url);
+        let body = Self::build_request_body(&self.model, messages);
 
         let request = self
             .client
@@ -107,9 +111,10 @@ impl LlmProvider for OllamaProvider {
             if !response.status().is_success() {
                 let status = response.status();
                 let body = response.text().await.unwrap_or_default();
-                let _ = tx.send(Ok(StreamEvent::Error(
-                    format!("Ollama error ({}): {}", status, body),
-                )));
+                let _ = tx.send(Ok(StreamEvent::Error(format!(
+                    "Ollama error ({}): {}",
+                    status, body
+                ))));
                 return;
             }
 
@@ -138,13 +143,12 @@ impl LlmProvider for OllamaProvider {
                     if let Ok(chunk) = serde_json::from_str::<OllamaChunk>(&line) {
                         if chunk.done {
                             if chunk.eval_count > 0 || chunk.prompt_eval_count > 0 {
-                                let _ = tx.send(Ok(StreamEvent::Usage(
-                                    crate::stream::TokenUsage {
+                                let _ =
+                                    tx.send(Ok(StreamEvent::Usage(crate::stream::TokenUsage {
                                         prompt_tokens: chunk.prompt_eval_count,
                                         completion_tokens: chunk.eval_count,
                                         cached_tokens: 0,
-                                    }
-                                )));
+                                    })));
                             }
                             let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
                             return;
@@ -160,10 +164,164 @@ impl LlmProvider for OllamaProvider {
             let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
         });
 
-        Ok(Box::pin(tokio_stream::wrappers::UnboundedReceiverStream::new(rx)))
+        Ok(Box::pin(
+            tokio_stream::wrappers::UnboundedReceiverStream::new(rx),
+        ))
     }
 
     fn model_name(&self) -> &str {
         &self.model
+    }
+}
+
+fn normalize_base_url(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    if base.ends_with("/api/chat") {
+        base.to_string()
+    } else {
+        format!("{}/api/chat", base)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::result_store::ToolResultRef;
+    use crate::tool::{ToolCall, ToolResult};
+    use serde_json::json;
+
+    #[test]
+    fn normalize_base_url_bare_host() {
+        assert_eq!(
+            normalize_base_url("http://localhost:11434"),
+            "http://localhost:11434/api/chat"
+        );
+    }
+
+    #[test]
+    fn normalize_base_url_trailing_slash() {
+        assert_eq!(
+            normalize_base_url("http://localhost:11434/"),
+            "http://localhost:11434/api/chat"
+        );
+    }
+
+    #[test]
+    fn normalize_base_url_full_path_preserved() {
+        assert_eq!(
+            normalize_base_url("http://localhost:11434/api/chat"),
+            "http://localhost:11434/api/chat"
+        );
+    }
+
+    #[test]
+    fn format_messages_maps_all_supported_message_variants() {
+        let messages = vec![
+            Message::new(Role::System, "system"),
+            Message::new(Role::User, "hello"),
+            Message {
+                role: Role::Assistant,
+                content: MessageContent::AssistantWithToolCalls {
+                    text: Some("thinking".into()),
+                    tool_calls: vec![ToolCall {
+                        id: "call_1".into(),
+                        name: "grep".into(),
+                        arguments: "{\"pattern\":\"foo\"}".into(),
+                    }],
+                },
+            },
+            Message {
+                role: Role::Tool,
+                content: MessageContent::ToolResult(ToolResult {
+                    call_id: "call_1".into(),
+                    output: "done".into(),
+                    success: true,
+                }),
+            },
+        ];
+
+        let formatted = OllamaProvider::format_messages(&messages);
+
+        assert_eq!(
+            formatted,
+            vec![
+                json!({"role": "system", "content": "system"}),
+                json!({"role": "user", "content": "hello"}),
+                json!({"role": "assistant", "content": "thinking"}),
+                json!({"role": "tool", "content": "done"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn format_messages_tool_result_ref_maps_to_summary() {
+        let messages = vec![Message {
+            role: Role::Tool,
+            content: MessageContent::ToolResultRef(ToolResultRef {
+                call_id: "call_1".into(),
+                hash: "abc123".into(),
+                summary: "short summary".into(),
+                byte_size: 2048,
+                success: true,
+            }),
+        }];
+
+        let formatted = OllamaProvider::format_messages(&messages);
+
+        assert_eq!(
+            formatted,
+            vec![json!({"role": "tool", "content": "short summary"})]
+        );
+    }
+
+    #[test]
+    fn format_messages_assistant_with_tool_calls_text_none() {
+        let messages = vec![Message {
+            role: Role::Assistant,
+            content: MessageContent::AssistantWithToolCalls {
+                text: None,
+                tool_calls: vec![ToolCall {
+                    id: "call_1".into(),
+                    name: "read_file".into(),
+                    arguments: "{\"path\":\"src/main.rs\"}".into(),
+                }],
+            },
+        }];
+
+        let formatted = OllamaProvider::format_messages(&messages);
+
+        assert_eq!(formatted.len(), 1);
+        assert_eq!(formatted[0]["role"], "assistant");
+        assert_eq!(formatted[0]["content"], "");
+    }
+
+    #[test]
+    fn format_messages_preserves_empty_and_plain_tool_text() {
+        let messages = vec![
+            Message::new(Role::User, "   "),
+            Message {
+                role: Role::Tool,
+                content: MessageContent::Text("plain".into()),
+            },
+        ];
+
+        let formatted = OllamaProvider::format_messages(&messages);
+
+        assert_eq!(formatted.len(), 2);
+        assert_eq!(formatted[0]["content"], "   ");
+        assert_eq!(formatted[1]["content"], "plain");
+    }
+
+    #[test]
+    fn build_request_body_has_expected_shape() {
+        let messages = vec![Message::new(Role::User, "hello")];
+        let body = OllamaProvider::build_request_body("qwen3:8b", &messages);
+
+        assert_eq!(body["model"], "qwen3:8b");
+        assert_eq!(body["stream"], true);
+        assert_eq!(
+            body["messages"],
+            json!([{"role": "user", "content": "hello"}])
+        );
     }
 }
