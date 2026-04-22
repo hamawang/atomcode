@@ -381,9 +381,23 @@ fn check_destructive_command(command: &str) -> Option<String> {
         ("git clean -f",     "Force clean — removes untracked files permanently"),
         ("git filter-branch","History rewriting — permanently destructive"),
         ("git repack -a -d", "Repack without bitmap — may lose objects"),
-        ("| sh -c",  "Shell wrapper — may execute arbitrary destructive commands"),
+("| sh -c",  "Shell wrapper — may execute arbitrary destructive commands"),
         ("; sh -c",  "Shell wrapper — may execute arbitrary destructive commands"),
         ("&& sh -c", "Shell wrapper — may execute arbitrary destructive commands"),
+        ("| bash",   "Pipeline to bash — may hide destructive commands in stream"),
+        ("bash -c",  "bash -c — may execute encoded/hidden destructive commands"),
+        ("sh -c",    "sh -c — may execute arbitrary destructive commands"),
+        ("eval ",    "eval — executes dynamically constructed destructive commands"),
+        ("source ",  "source — executes hidden destructive commands in sourced file"),
+        (". ./",     "Relative source — may execute hidden destructive scripts"),
+        ("<(",       "Process substitution — hides command content"),
+        ("<<",       "Here-doc — hides command content from static analysis"),
+        ("<<<",      "Here-string — may encode destructive commands"),
+        ("base64 -d","base64 decode — may decode hidden destructive commands"),
+        ("frombase64","base64 decode — may decode hidden destructive commands"),
+        ("morse decode","Morse decode — obfuscated command delivery"),
+        (": $(",     "No-op prefix wrapping destructive command substitution"),
+        ("exec >",   "Redirect stdout — often used in destructive overwrite scripts"),
     ];
 
     for (pattern, reason) in dangerous {
@@ -425,6 +439,21 @@ fn check_destructive_command(command: &str) -> Option<String> {
                 command
             ));
         }
+    }
+
+    // ── Stage 5: Pipeline / here-string feeding shell ─────────────────────────
+    // Patterns like `echo "..." | sh`, `echo "..." | bash`, `cmd1 | cmd2 | sh`,
+    // `cmd | base64 -d | sh`, or `cmd <<< ...` hide destructive action inside
+    // the pipeline / heredoc content which is invisible to static analysis.
+    // Treat any pipeline that ends in sh/bash/eval as potentially dangerous.
+    if normalized.contains("| sh") || normalized.contains("| bash")
+        || normalized.contains("| eval") || normalized.contains("<<<")
+    {
+        return Some(format!(
+            "Pipeline feeding shell (echo ... | sh / <<< / base64 -d | sh): \
+            hidden destructive commands cannot be statically analyzed. Command: {}",
+            command
+        ));
     }
 
     None
