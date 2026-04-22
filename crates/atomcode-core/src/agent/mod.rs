@@ -633,6 +633,21 @@ impl AgentLoop {
                             )));
                         }
                     }
+                    if let Some(ref mut ralph_loop) = self.ralph_loop {
+                        let result = crate::ralph::main_loop::ExecutionResult {
+                            story_id: story_id.clone(),
+                            success: passes,
+                            modified_files: Vec::new(),
+                            learnings: learnings.clone(),
+                            used_commands: Vec::new(),
+                            errors: Vec::new(),
+                        };
+                        if passes {
+                            let _ = ralph_loop.mark_story_complete(&story_id, &result);
+                        } else {
+                            let _ = ralph_loop.mark_story_failed(&story_id, &learnings);
+                        }
+                    }
                 }
                 AgentCommand::Shutdown => break,
             }

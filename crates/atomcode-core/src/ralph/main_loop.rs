@@ -14,8 +14,6 @@ pub struct RalphLoop {
     pub current_story: Option<String>,
 }
 
-impl RalphLoop {}
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RalphSession {
     pub id: String,
@@ -84,7 +82,7 @@ impl RalphSession {
         std::fs::create_dir_all(&dir)?;
         let path = Self::session_path(&self.working_dir, &self.id);
         let json = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Serialization failed: {}", e)))?;
         std::fs::write(path, json)
     }
 
@@ -92,7 +90,7 @@ impl RalphSession {
         let path = Self::session_path(working_dir, session_id);
         let json = std::fs::read_to_string(path)?;
         serde_json::from_str(&json)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Deserialization failed: {}", e)))
     }
 
     pub fn list_sessions(working_dir: &PathBuf) -> std::io::Result<Vec<Self>> {
@@ -292,6 +290,7 @@ impl RalphLoop {
         result: &ExecutionResult,
     ) -> std::io::Result<()> {
         self.prd.mark_complete(story_id, &result.learnings);
+        let _ = self.prd.save(&Prd::prd_path(&self.working_dir));
 
         let story = self
             .prd
@@ -311,6 +310,7 @@ impl RalphLoop {
                 learnings: result.learnings.clone(),
                 commands: result.used_commands.clone(),
             });
+            let _ = self.progress.save(&Prd::progress_path(&self.working_dir));
         }
 
         self.current_story = None;
@@ -324,6 +324,7 @@ impl RalphLoop {
         error: &str,
     ) -> std::io::Result<()> {
         self.prd.mark_failed(story_id, error);
+        let _ = self.prd.save(&Prd::prd_path(&self.working_dir));
         Ok(())
     }
 
@@ -387,45 +388,4 @@ impl RalphLoop {
     }
 }
 
-pub fn detect_project_build_command(working_dir: &PathBuf) -> Option<(String, String)> {
-    let markers: &[(&str, &str, &str)] = &[
-        ("package.json", "npm", "npm run build 2>&1 | head -30"),
-        ("package.json", "pnpm", "pnpm build 2>&1 | head -30"),
-        ("Cargo.toml", "cargo", "cargo build 2>&1 | tail -20"),
-        ("go.mod", "go", "go build ./... 2>&1 | tail -20"),
-        ("pom.xml", "maven", "mvn compile -q 2>&1 | tail -20"),
-        ("build.gradle", "gradle", "gradle build 2>&1 | tail -20"),
-        ("pyproject.toml", "python", "python -m py_compile . 2>&1 | head -10"),
-        ("requirements.txt", "python", "pip install -r requirements.txt 2>&1 | tail -5"),
-    ];
 
-    for (marker, _tool_name, cmd) in markers {
-        if working_dir.join(marker).exists() {
-            return Some((marker.to_string(), cmd.to_string()));
-        }
-    }
-
-    None
-}
-
-pub fn detect_file_type(path: &str) -> Option<&'static str> {
-    let path = path.to_lowercase();
-    if path.ends_with(".vue")
-        || path.ends_with(".jsx")
-        || path.ends_with(".tsx")
-        || path.ends_with(".ts")
-        || path.ends_with(".js")
-    {
-        Some("javascript/typescript")
-    } else if path.ends_with(".rs") {
-        Some("rust")
-    } else if path.ends_with(".py") {
-        Some("python")
-    } else if path.ends_with(".go") {
-        Some("go")
-    } else if path.ends_with(".java") {
-        Some("java")
-    } else {
-        None
-    }
-}

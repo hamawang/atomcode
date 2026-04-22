@@ -112,7 +112,7 @@ impl Prd {
         let mut current_story: Option<UserStory> = None;
         let mut in_criteria = false;
 
-        let story_header_re = Regex::new(r"^#{1,3}\s+(.+?)(?:\s*-\s*(\d+))?\s*$").unwrap();
+        let story_header_re = Regex::new(r"^#{1,3}\s+(?:US-\d+[:\-\s]+|Story[:\-\s]+|Task[:\-\s]+)?(.+?)(?:\s*-\s*(\d+))?\s*$").unwrap();
         let checkbox_re = Regex::new(r#"^\s*-\s*\[\s*[xX]?\s*\]\s*(.+)$"#).unwrap();
         let bullet_re = Regex::new(r#"^\s*[-*]\s+(.+)$"#).unwrap();
         let priority_re = Regex::new(r"(?i)\*\*Priority:\*\*|Priority:?\s*(\d+)").unwrap();
@@ -128,11 +128,20 @@ impl Prd {
             }
 
             if let Some(caps) = story_header_re.captures(trimmed) {
-                if caps.get(1).is_some() {
+                if let Some(m) = caps.get(1) {
+                    let title = m.as_str().trim();
+                    let title_lower = title.to_lowercase();
+                    let is_ignored = ["overview", "background", "context", "introduction", "requirements", "goals", "architecture"].iter().any(|&h| title_lower == h);
+                    if is_ignored {
+                        if let Some(story) = current_story.take() {
+                            prd.add_story(story);
+                        }
+                        continue;
+                    }
+
                     if let Some(story) = current_story.take() {
                         prd.add_story(story);
                     }
-                    let title = caps.get(1).unwrap().as_str().trim();
                     let priority = caps.get(2)
                         .and_then(|m| m.as_str().parse().ok())
                         .unwrap_or(1);

@@ -2,6 +2,7 @@ pub mod prd;
 pub mod progress;
 pub mod main_loop;
 pub mod tools;
+pub mod project_detection;
 
 pub use prd::{Prd, UserStory};
 pub use progress::{ProgressEntry, ProgressLog};

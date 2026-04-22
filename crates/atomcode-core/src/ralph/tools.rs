@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::main_loop::{RalphLoop, detect_project_build_command};
+use super::main_loop::RalphLoop;
+use super::project_detection::detect_project_build_command;
 use super::prd::Prd;
 use super::progress::ProgressLog;
 use crate::tool::{Tool, ToolContext, ToolDef, ToolResult};
@@ -51,6 +52,15 @@ async fn run_verification(working_dir: &PathBuf, commands: &[String]) -> (bool, 
         }
 
         let program = parts[0].clone();
+        
+        // Validation: Only allow specific safe build/test commands
+        let allowed_programs = ["npm", "pnpm", "yarn", "cargo", "go", "mvn", "gradle", "python", "pip", "pytest", "jest", "vitest"];
+        if !allowed_programs.contains(&program.as_str()) {
+            output.push_str(&format!("[ERROR: Command '{}' is not in the allowed list for auto-verification]\n", program));
+            all_passed = false;
+            continue;
+        }
+
         let args: Vec<String> = parts[1..].to_vec();
         let working_dir = working_dir.clone();
 
@@ -168,10 +178,7 @@ impl RalphTools {
     fn get_loop(&self) -> Option<RalphLoop> {
         match self.loop_state.read() {
             Ok(guard) => guard.as_ref().cloned().map(|state| state.loop_instance),
-            Err(poisoned) => {
-                drop(self.loop_state.write());
-                None
-            }
+            Err(poisoned) => poisoned.into_inner().as_ref().cloned().map(|state| state.loop_instance),
         }
     }
 
@@ -471,6 +478,14 @@ impl RalphTools {
             };
 
             let state = guard.as_mut().unwrap();
+
+            if state.loop_instance.current_story.as_deref() != Some(story_id_clone.as_str()) {
+                return ToolResult {
+                    call_id: String::new(),
+                    output: "Story state changed during verification. Update aborted to prevent TOCTOU.".to_string(),
+                    success: false,
+                };
+            }
 
             let story_result = if passes_after_verification {
                 state.loop_instance.mark_story_complete(&story_id_clone, &execution_result)

@@ -4,7 +4,7 @@ description: "Ralph Loop: iterative PRD-driven development with cross-story lear
 disable-model-invocation: false
 user-invocable: true
 argument-hint: "[start|status|update]"
-allowed-tools: Read,Glob,Bash,Grep,Edit,Write,CreateFile
+allowed-tools: read_file,glob,bash,grep,edit_file,write_file
 ---
 
 # Ralph Loop - PRD-Driven Development
