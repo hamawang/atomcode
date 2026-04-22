@@ -771,8 +771,8 @@ pub async fn run_loop(
                 }
             }
 
-            // ── Agent events ──
-            maybe = ctx.agent.event_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming) => {
+            // ── Agent events (always listen — background tasks emit while Idle) ──
+            maybe = ctx.agent.event_rx.recv() => {
                 let Some(ev) = maybe else { break };
                 let pre_phase = app.state.phase;
                 handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools);
@@ -869,8 +869,8 @@ pub async fn run_loop(
                 }
             }
 
-            // ── Agent events ──
-            maybe = ctx.agent.event_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming) => {
+            // ── Agent events (always listen — background tasks emit while Idle) ──
+            maybe = ctx.agent.event_rx.recv() => {
                 let Some(ev) = maybe else { break };
                 let pre_phase = app.state.phase;
                 handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools);

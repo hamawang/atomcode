@@ -94,14 +94,11 @@ async fn run_background_inner(
     let mut last_text = String::new();
 
     for i in 0..MAX_BACKGROUND_TURNS {
-        eprintln!("[background] starting turn {}/{}...", i + 1, MAX_BACKGROUND_TURNS);
-
         let result = runner
             .run(&mut conversation, system_prompt, &event_tx, cancel.clone())
             .await;
 
         turns += 1;
-        eprintln!("[background] turn {} completed: {:?}", turns, std::mem::discriminant(&result));
 
         // Drain tool events for tracking
         while let Ok(_event) = event_rx.try_recv() {}
