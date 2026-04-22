@@ -175,6 +175,7 @@ fn test_config() -> Config {
         providers,
         mcp_servers: std::collections::HashMap::new(),
         datalog: Default::default(),
+        auto_update: false,
     }
 }
 

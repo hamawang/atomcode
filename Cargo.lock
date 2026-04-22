@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode"
-version = "4.19.0"
+version = "4.19.3"
 dependencies = [
  "anyhow",
  "atomcode-core",
@@ -126,6 +126,7 @@ dependencies = [
  "clap",
  "crossterm 0.29.0",
  "dirs 6.0.0",
+ "libc",
  "mimalloc",
  "reqwest",
  "serde",
@@ -137,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-core"
-version = "4.19.0"
+version = "4.19.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -175,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-daemon"
-version = "4.19.0"
+version = "4.19.3"
 dependencies = [
  "anyhow",
  "atomcode-core",
@@ -198,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-tui"
-version = "4.19.0"
+version = "4.19.3"
 dependencies = [
  "anyhow",
  "atomcode-core",
@@ -224,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-tuix"
-version = "4.19.0"
+version = "4.19.3"
 dependencies = [
  "anyhow",
  "atomcode-core",
