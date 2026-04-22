@@ -1,6 +1,7 @@
 //! Background agent — runs a task in an isolated context.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use tokio::sync::mpsc;
@@ -17,16 +18,44 @@ use crate::turn::runner::TurnRunner;
 use super::AgentEvent;
 
 /// Maximum turns for a background task.
-const MAX_BACKGROUND_TURNS: usize = 10;
+const MAX_BACKGROUND_TURNS: usize = 5;
+/// Overall timeout for the entire background task.
+const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Run a background task with an independent conversation and turn runner.
+/// Sends progress events through `progress_tx` so the TUI can show updates.
 pub async fn run_background_task(
     task: &str,
     provider: Arc<dyn LlmProvider>,
     tools: Arc<ToolRegistry>,
     context: ToolContext,
     config: Config,
-) -> Result<AgentEvent> {
+    progress_tx: mpsc::UnboundedSender<AgentEvent>,
+) -> AgentEvent {
+    match tokio::time::timeout(
+        BACKGROUND_TIMEOUT,
+        run_background_inner(task, provider, tools, context, config, &progress_tx),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => AgentEvent::BackgroundComplete {
+            summary: format!("Background task timed out after {}s.", BACKGROUND_TIMEOUT.as_secs()),
+            files_edited: vec![],
+            turns: 0,
+            success: false,
+        },
+    }
+}
+
+async fn run_background_inner(
+    task: &str,
+    provider: Arc<dyn LlmProvider>,
+    tools: Arc<ToolRegistry>,
+    context: ToolContext,
+    config: Config,
+    progress_tx: &mpsc::UnboundedSender<AgentEvent>,
+) -> AgentEvent {
     let ctx = context.isolate().await;
     let permission = Box::new(AutoPermissionDecider::new(AutoPermissionMode::AcceptEdits));
 
@@ -50,48 +79,54 @@ pub async fn run_background_task(
          Be concise. Report what you changed when done.";
 
     let cancel = CancellationToken::new();
-    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
     let mut turns = 0usize;
     let mut last_text = String::new();
 
-    for _ in 0..MAX_BACKGROUND_TURNS {
+    for i in 0..MAX_BACKGROUND_TURNS {
+        // Send progress
+        let _ = progress_tx.send(AgentEvent::TextDelta(format!(
+            "\n  [background] turn {}/{}...", i + 1, MAX_BACKGROUND_TURNS
+        )));
+
         let result = runner
             .run(&mut conversation, system_prompt, &event_tx, cancel.clone())
             .await;
 
         turns += 1;
 
+        // Drain tool events for tracking
+        while let Ok(_event) = event_rx.try_recv() {}
+
         match result {
             TurnResult::Responded { text, .. } => {
                 last_text = text;
-                break; // Text only = done
+                break;
             }
             TurnResult::UsedTools { text, .. } => {
                 if let Some(t) = text {
                     last_text = t;
                 }
-                // Continue to next turn
             }
             TurnResult::Failed(e) => {
-                return Ok(AgentEvent::BackgroundComplete {
+                return AgentEvent::BackgroundComplete {
                     summary: format!("Error: {}", e),
                     files_edited: runner.recently_edited_files.clone(),
                     turns,
                     success: false,
-                });
+                };
             }
             TurnResult::Cancelled => {
-                return Ok(AgentEvent::BackgroundComplete {
+                return AgentEvent::BackgroundComplete {
                     summary: "Cancelled.".to_string(),
                     files_edited: runner.recently_edited_files.clone(),
                     turns,
                     success: false,
-                });
+                };
             }
         }
     }
 
-    // Truncate summary safely at char boundary
     let summary = if last_text.len() > 500 {
         let mut boundary = 497;
         while boundary > 0 && !last_text.is_char_boundary(boundary) {
@@ -104,10 +139,10 @@ pub async fn run_background_task(
         last_text
     };
 
-    Ok(AgentEvent::BackgroundComplete {
+    AgentEvent::BackgroundComplete {
         summary,
         files_edited: runner.recently_edited_files,
         turns,
         success: true,
-    })
+    }
 }

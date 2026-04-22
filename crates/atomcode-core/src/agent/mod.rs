@@ -614,19 +614,9 @@ impl AgentLoop {
 
                     tokio::spawn(async move {
                         let result = crate::agent::background::run_background_task(
-                            &task, provider, tools, context, config,
+                            &task, provider, tools, context, config, event_tx.clone(),
                         ).await;
-                        match result {
-                            Ok(r) => { let _ = event_tx.send(r); }
-                            Err(e) => {
-                                let _ = event_tx.send(AgentEvent::BackgroundComplete {
-                                    summary: format!("Background task failed: {}", e),
-                                    files_edited: vec![],
-                                    turns: 0,
-                                    success: false,
-                                });
-                            }
-                        }
+                        let _ = event_tx.send(result);
                     });
                 }
                 AgentCommand::Shutdown => break,
