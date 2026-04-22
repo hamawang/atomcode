@@ -15,18 +15,21 @@ use crate::tool::{Tool, ToolContext, ToolDef, ToolResult};
 fn parse_command(input: &str) -> Vec<String> {
     let mut result = Vec::new();
     let mut in_quotes = false;
+    let mut escape_next = false;
     let mut current = String::new();
 
     for ch in input.chars() {
         match ch {
-            '"' => in_quotes = !in_quotes,
-            ' ' if !in_quotes => {
+            '\\' if !escape_next => { escape_next = true; }
+            '"' if !escape_next => { in_quotes = !in_quotes; escape_next = false; }
+            ' ' if !in_quotes && !escape_next => {
                 if !current.is_empty() {
                     result.push(current.clone());
                     current.clear();
                 }
+                escape_next = false;
             }
-            _ => current.push(ch),
+            _ => { current.push(ch); escape_next = false; }
         }
     }
     if !current.is_empty() {
@@ -35,7 +38,7 @@ fn parse_command(input: &str) -> Vec<String> {
     result
 }
 
-fn run_verification(working_dir: &PathBuf, commands: &[String]) -> (bool, String) {
+async fn run_verification(working_dir: &PathBuf, commands: &[String]) -> (bool, String) {
     let mut all_passed = true;
     let mut output = String::new();
 
@@ -47,15 +50,19 @@ fn run_verification(working_dir: &PathBuf, commands: &[String]) -> (bool, String
             continue;
         }
 
-        let (program, args) = (parts[0].as_str(), &parts[1..]);
+        let program = parts[0].clone();
+        let args: Vec<String> = parts[1..].to_vec();
+        let working_dir = working_dir.clone();
 
-        let result = Command::new(program)
-            .current_dir(working_dir)
-            .args(args)
-            .output();
+        let result = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(&program)
+                .current_dir(&working_dir)
+                .args(&args)
+                .output()
+        }).await;
 
         match result {
-            Ok(out) => {
+            Ok(Ok(out)) => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 let stderr = String::from_utf8_lossy(&out.stderr);
 
@@ -73,6 +80,10 @@ fn run_verification(working_dir: &PathBuf, commands: &[String]) -> (bool, String
                 }
             }
             Err(e) => {
+                output.push_str(&format!("[ERROR: {}]\n", e));
+                all_passed = false;
+            }
+            Ok(Err(e)) => {
                 output.push_str(&format!("[ERROR: {}]\n", e));
                 all_passed = false;
             }
@@ -155,11 +166,13 @@ impl RalphTools {
     }
 
     fn get_loop(&self) -> Option<RalphLoop> {
-        self.loop_state
-            .read()
-            .ok()
-            .and_then(|guard| guard.as_ref().cloned())
-            .map(|state| state.loop_instance)
+        match self.loop_state.read() {
+            Ok(guard) => guard.as_ref().cloned().map(|state| state.loop_instance),
+            Err(poisoned) => {
+                drop(self.loop_state.write());
+                None
+            }
+        }
     }
 
     async fn do_start(&self, args: StartArgs, ctx: &ToolContext) -> ToolResult {
@@ -351,118 +364,145 @@ impl RalphTools {
     }
 
     async fn do_update(&self, args: UpdateArgs, ctx: &ToolContext) -> ToolResult {
-        let mut guard = match self.loop_state.write() {
-            Ok(g) => g,
-            Err(e) => {
+        let (max_iterations, completion_promise, auto_verify, working_dir, story_id_clone, args_passes, args_learnings) = {
+            let mut guard = match self.loop_state.write() {
+                Ok(g) => g,
+                Err(e) => {
+                    return ToolResult {
+                        call_id: String::new(),
+                        output: format!("Lock error: {}", e),
+                        success: false,
+                    };
+                }
+            };
+
+            let state = match guard.as_mut() {
+                Some(s) => s,
+                None => {
+                    return ToolResult {
+                        call_id: String::new(),
+                        output: "Ralph Loop not started. Use ralph_start first.".to_string(),
+                        success: false,
+                    };
+                }
+            };
+
+            state.current_iteration += 1;
+            let max_iterations = state.max_iterations;
+            let current_iteration = state.current_iteration;
+            let completion_promise = state.completion_promise.clone();
+            let auto_verify = state.auto_verify;
+            let working_dir = state.working_dir.clone();
+
+            let early_exit = if let Some(max) = max_iterations {
+                current_iteration >= max
+            } else {
+                false
+            };
+
+            let promise_triggered = completion_promise.as_ref().map_or(false, |p| args.learnings.contains(p));
+
+            if early_exit {
+                let summary = state.loop_instance.get_status_summary();
+                *guard = None;
                 return ToolResult {
                     call_id: String::new(),
-                    output: format!("Lock error: {}", e),
-                    success: false,
+                    output: format!(
+                        "Ralph Loop stopped: reached max iterations limit ({})!\n\n{}",
+                        max_iterations.unwrap(),
+                        summary
+                    ),
+                    success: true,
                 };
             }
-        };
 
-        let state = match guard.as_mut() {
-            Some(s) => s,
-            None => {
+            if promise_triggered {
+                let summary = state.loop_instance.get_status_summary();
+                *guard = None;
                 return ToolResult {
                     call_id: String::new(),
-                    output: "Ralph Loop not started. Use ralph_start first.".to_string(),
-                    success: false,
+                    output: format!(
+                        "Ralph Loop completed via completion promise!\n\n{}",
+                        summary
+                    ),
+                    success: true,
                 };
             }
+
+            (max_iterations, completion_promise, auto_verify, working_dir, args.story_id.clone(), args.passes, args.learnings.clone())
         };
 
-        state.current_iteration += 1;
-        let max_iterations = state.max_iterations;
-        let current_iteration = state.current_iteration;
-        let completion_promise = state.completion_promise.clone();
-        let auto_verify = state.auto_verify;
-        let working_dir = state.working_dir.clone();
-
-        let early_exit = if let Some(max) = max_iterations {
-            current_iteration >= max
-        } else {
-            false
-        };
-
-        let promise_triggered = completion_promise.as_ref().map_or(false, |p| args.learnings.contains(p));
-
-        if early_exit {
-            let summary = state.loop_instance.get_status_summary();
-            *guard = None;
-            return ToolResult {
-                call_id: String::new(),
-                output: format!(
-                    "Ralph Loop stopped: reached max iterations limit ({})!\n\n{}",
-                    max_iterations.unwrap(),
-                    summary
-                ),
-                success: true,
-            };
-        }
-
-        if promise_triggered {
-            let summary = state.loop_instance.get_status_summary();
-            *guard = None;
-            return ToolResult {
-                call_id: String::new(),
-                output: format!(
-                    "Ralph Loop completed via completion promise!\n\n{}",
-                    summary
-                ),
-                success: true,
-            };
-        }
-
-        let verification_result = if auto_verify && args.passes {
+        let verification_result = if auto_verify && args_passes {
             let commands = if let Some((_, cmd)) = detect_project_build_command(&working_dir) {
                 vec![cmd]
             } else {
                 vec!["cargo build".to_string()]
             };
-            let (success, output) = run_verification(&working_dir, &commands);
-            Some((success, output))
+            run_verification(&working_dir, &commands).await
         } else {
-            None
+            (true, String::new())
+        };
+
+        let passes_after_verification = if !verification_result.0 {
+            false
+        } else {
+            args_passes
         };
 
         let execution_result = super::main_loop::ExecutionResult {
-            story_id: args.story_id.clone(),
-            success: args.passes,
+            story_id: story_id_clone.clone(),
+            success: passes_after_verification,
             modified_files: args.modified_files,
-            learnings: args.learnings.clone(),
+            learnings: args_learnings.clone(),
             used_commands: args.commands,
             errors: Vec::new(),
         };
 
-        let story_result = if args.passes {
-            state.loop_instance.mark_story_complete(&args.story_id, &execution_result)
-        } else {
-            state.loop_instance.mark_story_failed(&args.story_id, &args.learnings)
+        let (is_complete_after, status_summary, next_story, story_result) = {
+            let mut guard = match self.loop_state.write() {
+                Ok(g) => g,
+                Err(e) => {
+                    return ToolResult {
+                        call_id: String::new(),
+                        output: format!("Lock error: {}", e),
+                        success: false,
+                    };
+                }
+            };
+
+            let state = guard.as_mut().unwrap();
+
+            let story_result = if passes_after_verification {
+                state.loop_instance.mark_story_complete(&story_id_clone, &execution_result)
+            } else {
+                state.loop_instance.mark_story_failed(&story_id_clone, &args_learnings)
+            };
+
+            match story_result {
+                Err(e) => {
+                    return ToolResult {
+                        call_id: String::new(),
+                        output: format!("Failed to save: {}", e),
+                        success: false,
+                    };
+                }
+                _ => {}
+            }
+
+            let is_complete_after = state.loop_instance.is_complete();
+            let status_summary = state.loop_instance.get_status_summary();
+            let next_story = state.loop_instance.select_next_story().map(|s| format!("{} - {}", s.id, s.title));
+
+            if is_complete_after {
+                *guard = None;
+            }
+
+            (is_complete_after, status_summary, next_story, story_result)
         };
 
-        match story_result {
-            Err(e) => {
-                return ToolResult {
-                    call_id: String::new(),
-                    output: format!("Failed to save: {}", e),
-                    success: false,
-                };
-            }
-            _ => {}
-        }
-
-        let is_complete_after = state.loop_instance.is_complete();
-        let status_summary = state.loop_instance.get_status_summary();
-        let next_story = state.loop_instance.select_next_story().map(|s| format!("{} - {}", s.id, s.title));
-
-        if is_complete_after {
-            *guard = None;
-        }
-
-        let verification_output = if let Some((success, output)) = verification_result {
-            if !success {
+        let verification_output = if auto_verify && args_passes {
+            let (success, output) = &verification_result;
+            if !*success {
                 format!("\n\n⚠️ Auto-verify FAILED:\n\n{}\n\nStory will be marked as FAILED.", output)
             } else {
                 format!("\n\n✅ Auto-verify passed:\n\n{}", output)
@@ -476,8 +516,8 @@ impl RalphTools {
                 call_id: String::new(),
                 output: format!(
                     "Story {} marked as {}!{}\n\nAll stories completed! Ralph Loop finished.\n\n{}",
-                    args.story_id,
-                    if args.passes { "COMPLETED" } else { "FAILED" },
+                    story_id_clone,
+                    if passes_after_verification { "COMPLETED" } else { "FAILED" },
                     verification_output,
                     status_summary
                 ),
@@ -488,8 +528,8 @@ impl RalphTools {
                 call_id: String::new(),
                 output: format!(
                     "Story {} marked as {}!{}\n\n{}",
-                    args.story_id,
-                    if args.passes { "COMPLETED" } else { "FAILED" },
+                    story_id_clone,
+                    if passes_after_verification { "COMPLETED" } else { "FAILED" },
                     verification_output,
                     match next_story {
                         Some(n) => format!("Next story: {}", n),

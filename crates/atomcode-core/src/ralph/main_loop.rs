@@ -66,8 +66,9 @@ impl RalphSession {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
-            .as_secs();
-        format!("ralph_{}", timestamp)
+            .as_nanos();
+        let unique = uuid::Uuid::new_v4();
+        format!("ralph_{:x}_{}", timestamp, unique.simple())
     }
 
     pub fn session_dir(working_dir: &PathBuf) -> PathBuf {
