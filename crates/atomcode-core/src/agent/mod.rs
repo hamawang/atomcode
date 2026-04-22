@@ -704,7 +704,6 @@ impl AgentLoop {
             if pending_count > 5 {
                 init_msg.push_str(&format!("... and {} more\n", pending_count - 5));
             }
-            init_msg.push_str("\n**Working on first story now...**\n");
         } else {
             init_msg.push_str("No pending stories found.\n");
         }
@@ -712,24 +711,21 @@ impl AgentLoop {
         let _ = self.event_tx.send(AgentEvent::TextDelta(init_msg));
 
         if let Some(ref desc) = task_description {
-            let stories = self.ralph_loop.as_ref().map(|l| {
+            let story_info = self.ralph_loop.as_ref().map(|l| {
                 l.get_pending_stories().iter().take(3)
-                    .map(|s| format!("- **{}**: {} - Acceptance: {:?}", s.id, s.title, s.acceptance_criteria))
+                    .map(|s| format!("- **{}**: {}", s.id, s.title))
                     .collect::<Vec<_>>()
                     .join("\n")
             }).unwrap_or_default();
 
             self.handle_send_message(format!(
-                "We have started a Ralph Loop for this task:\n{}\n\n\
-                Please follow the Ralph Loop workflow:\n\
-                1. Work on the first user story\n\
-                2. For each story, mark it complete with ralph_update when done\n\
-                3. If a story fails, use ralph_update with passes=false\n\
-                4. After all stories complete, output the completion_promise tag if set\n\n\
-                Current pending stories:\n{}\n\n\
-                Please begin working on the first story now.",
+                "Task: {}\n\n\
+                Pending stories:\n{}\n\n\
+                Work on these stories one by one. \
+                Tell the user when you complete each story. \
+                When all stories are done, say 'RALPH_COMPLETE'.",
                 desc,
-                stories
+                story_info
             )).await;
         }
     }
