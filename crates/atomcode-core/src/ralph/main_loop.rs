@@ -313,7 +313,6 @@ impl RalphLoop {
             });
         }
 
-        self.save()?;
         self.current_story = None;
 
         Ok(())
@@ -325,16 +324,6 @@ impl RalphLoop {
         error: &str,
     ) -> std::io::Result<()> {
         self.prd.mark_failed(story_id, error);
-        self.save()
-    }
-
-    pub fn save(&self) -> std::io::Result<()> {
-        let prd_path = Prd::prd_path(&self.working_dir);
-        self.prd.save(&prd_path)?;
-
-        let progress_path = Prd::progress_path(&self.working_dir);
-        self.progress.save(&progress_path)?;
-
         Ok(())
     }
 
@@ -345,7 +334,7 @@ impl RalphLoop {
         }
         self.progress = ProgressLog::new();
         self.current_story = None;
-        self.save()
+        Ok(())
     }
 
     pub fn get_status_summary(&self) -> String {

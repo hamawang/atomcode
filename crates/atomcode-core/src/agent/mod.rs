@@ -75,6 +75,12 @@ pub enum AgentCommand {
         /// Resume existing session (optional)
         resume_session: bool,
     },
+    /// Update Ralph Loop progress (story completion/failure).
+    UpdateRalphProgress {
+        story_id: String,
+        passes: bool,
+        learnings: String,
+    },
     /// Get Ralph Loop status.
     RalphStatus,
     /// Resume Ralph Loop from disk.
@@ -618,6 +624,15 @@ impl AgentLoop {
                 }
                 AgentCommand::RalphResume => {
                     self.handle_ralph_resume().await;
+                }
+                AgentCommand::UpdateRalphProgress { story_id, passes, learnings } => {
+                    if let Some(ref mut session) = self.ralph_session {
+                        if let Err(e) = session.update_progress(&story_id, passes, &learnings) {
+                            let _ = self.event_tx.send(AgentEvent::Error(format!(
+                                "Failed to update progress: {}", e
+                            )));
+                        }
+                    }
                 }
                 AgentCommand::Shutdown => break,
             }
