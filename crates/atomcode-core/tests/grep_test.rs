@@ -33,6 +33,12 @@ async fn test_simple_pattern() {
 
 #[tokio::test]
 async fn test_regex_or() {
+    // Skip if ripgrep is not installed on this machine.
+    if tokio::process::Command::new("rg").arg("--version").output().await.is_err() {
+        eprintln!("test_regex_or SKIPPED: rg (ripgrep) not found in PATH");
+        return;
+    }
+
     // First: verify rg works directly via Command
     let direct = tokio::process::Command::new("rg")
         .args(&["--line-number", "--no-heading", "--color=never",

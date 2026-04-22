@@ -11,29 +11,28 @@ use atomcode_core::agent::subtask_driver::SubtaskDriver;
 fn unified_prompt_has_all_sections() {
     let prompt = build_rules();
     assert!(prompt.contains("WORKFLOW"), "Must have workflow section");
-    assert!(prompt.contains("RULES"), "Must have rules section");
     assert!(prompt.contains("TOOLS"), "Must have tool guide");
-    assert!(prompt.contains("SCOPE"), "Must have scope discipline");
-    assert!(prompt.contains("VERIFY"), "Must have verify step");
-    assert!(prompt.contains("edit_file"), "Must mention edit_file");
-    assert!(prompt.contains("create_file"), "Must mention write_file");
+    assert!(prompt.contains("DOING TASKS"), "Must have doing tasks section");
+    assert!(prompt.contains("RISKY ACTIONS"), "Must have risky actions section");
+    assert!(prompt.contains("OUTPUT"), "Must have output section");
+    assert!(prompt.contains("CONTEXT"), "Must have context section");
 }
 
 #[test]
 fn unified_prompt_has_key_guidance() {
     let prompt = build_rules();
-    assert!(prompt.contains("### File:"), "Must guide EXECUTE mode format");
-    assert!(prompt.contains("old_string/new_string"), "Must guide text-match editing");
-    assert!(prompt.contains("NEVER write_file on existing"), "Must ban write_file on existing files");
+    assert!(prompt.contains("Prefer editing existing files over creating new ones"),
+        "Must guide editing over creating");
+    assert!(prompt.contains("When executing tasks"), "Must guide EXECUTE mode format");
 }
 
 #[test]
 fn unified_prompt_size_reasonable() {
     let prompt = build_rules();
     let tokens = prompt.len() / 4;
-    // After "Less is More" refactor: ~80-200 tokens. Keep it minimal.
+    // Current prompt is ~1000-1600 tokens; keep it reasonable.
     assert!(tokens > 50, "Too short: {} tokens — rules may be missing", tokens);
-    assert!(tokens < 500, "Too long: {} tokens — violates Less is More principle", tokens);
+    assert!(tokens < 2000, "Too long: {} tokens — consider trimming", tokens);
 }
 
 // ═══════════════════════════════════════════════════════════════

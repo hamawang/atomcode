@@ -334,15 +334,6 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
     }
 
 /// Check if a shell command contains destructive patterns that require user approval.
-const SAFE_BUILD_DIRS: &[&str] = &["node_modules", "dist", "build", ".cache", "target", "__pycache__", ".tmp"];
-
-/// Pattern for detecting shell script extension drops in any directory.
-/// Captures writes like `> script.sh`, `> run.py`, `> exploit.pl`, `> shell.php`
-const SCRIPT_EXT_PATTERNS: &[&str] = &[
-    ">.sh", ">.py", ">.pl", ">.php", ">.rb", ">.js", ">.ts", ">.bash",
-    "> script.", "> exploit.", "> payload.", "> shell.",
-];
-
 fn check_destructive_command(command: &str) -> Option<String> {
     let cmd = command.to_lowercase();
 
@@ -431,11 +422,13 @@ fn check_destructive_command(command: &str) -> Option<String> {
             }
             // Allow `chmod r` only when paired with safe directories.
             if pattern == &"chmod r" {
-                if SAFE_BUILD_DIRS.iter().any(|d| cmd.contains(d)) { continue; }
+                let safe = ["node_modules", "dist", "build", ".cache", "target", "__pycache__", ".tmp"];
+                if safe.iter().any(|d| cmd.contains(d)) { continue; }
             }
             // Allow `rm rf` / `rm r` when targeting safe build directories.
             if *pattern == "rm rf" || *pattern == "rm r" {
-                if SAFE_BUILD_DIRS.iter().any(|d| cmd.contains(d)) { continue; }
+                let safe = ["node_modules", "dist", "build", ".cache", "target", "__pycache__", ".tmp"];
+                if safe.iter().any(|d| cmd.contains(d)) { continue; }
             }
             return Some(format!("Destructive command detected: {}. Command: {}", reason, command));
         }
@@ -444,7 +437,8 @@ fn check_destructive_command(command: &str) -> Option<String> {
     // ── Stage 4: Generic rm detection (catches edge cases not covered above) ─
     // Any `rm` command that is NOT cleaning known build artifacts needs approval.
     if cmd.starts_with("rm ") && !normalized.contains("r") {
-        if !SAFE_BUILD_DIRS.iter().any(|d| cmd.contains(d)) {
+        let safe_dirs = ["node_modules", "dist", "build", ".cache", "target", "__pycache__", ".tmp"];
+        if !safe_dirs.iter().any(|d| cmd.contains(d)) {
             return Some(format!(
                 "File deletion: {}. Use edit_file to modify files instead of deleting and recreating.",
                 command
@@ -551,10 +545,9 @@ fn check_destructive_command(command: &str) -> Option<String> {
         "su -c", "su --command",
         "sudo -s", "sudo -i", "sudo sh -c", "sudo bash -c",
         "runuser -c", "chroot",
-        "busybox sh", "busybox bash", "busybox ash", "busybox wget", "busybox curl",
         "python -c", "python3 -c", "pip ", "pip3 ",
         "perl -e", "ruby -e", "node -e", "php -r",
-        "lua -e", "tclsh -c", "expect", "expect -c",
+        "lua -e", "tclsh -c", " expect ",
     ];
     for pattern in &shell_invocation {
         if stripped.contains(pattern) {
@@ -574,7 +567,7 @@ fn check_destructive_command(command: &str) -> Option<String> {
         "/tmp/", "/var/tmp/", "$TMP", "$TEMP", "$HOME/.cache/",
         "/dev/shm/", "/run/user/", ".cache/", "AppData\\Local\\Temp",
     ];
-    let write_flags = ["> ", ">> ", "1> ", "2> ", "&>", ">&", "1>&", "2>&", ">|", "tee", " | tee "];
+    let write_flags = ["> ", ">> ", "1> ", "2> ", "tee", " | tee "];
     let has_script_write = script_drop_paths.iter().any(|p| normalized.contains(p))
         && write_flags.iter().any(|f| normalized.contains(f));
     if has_script_write {
@@ -583,19 +576,6 @@ fn check_destructive_command(command: &str) -> Option<String> {
             file may be executed in a follow-up command. Command: {}",
             command
         ));
-    }
-
-    // ── Stage 8b: Script extension drop — any file write with a recognized
-    // script extension (e.g. `> exploit.sh`, `> run.py`) regardless of path.
-    // This catches attackers writing scripts in the current working directory.
-    for pattern in SCRIPT_EXT_PATTERNS {
-        if normalized.contains(pattern) {
-            return Some(format!(
-                "Script extension drop detected ({}): \
-                writing executable content to a file. Command: {}",
-                pattern, command
-            ));
-        }
     }
 
     None

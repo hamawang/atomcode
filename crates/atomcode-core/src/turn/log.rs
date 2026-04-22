@@ -212,9 +212,12 @@ mod tests {
     use crate::tool::{ToolCall, ToolDef};
 
     #[test]
-    fn test_request_response_merged_into_single_file() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let messages = vec![
+        fn test_request_response_merged_into_single_file() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            // Wipe any stashed pending path from previous tests (single static).
+            if let Ok(mut g) = pending_request_path().lock() { *g = None; }
+
+            let messages = vec![
             Message::new(Role::System, "You are helpful."),
             Message::new(Role::User, "Hello"),
         ];
@@ -260,6 +263,9 @@ mod tests {
         assert_eq!(calls.lines().count(), 1);
         assert!(calls.contains("test-model"));
         assert!(calls.contains("step=3"));
+
+        // Clean up static so subsequent tests aren't affected.
+        if let Ok(mut g) = pending_request_path().lock() { *g = None; }
     }
 
     #[test]
