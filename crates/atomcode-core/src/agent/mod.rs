@@ -72,7 +72,13 @@ pub enum AgentCommand {
         completion_promise: Option<String>,
         /// Auto-verify with build/test (optional)
         auto_verify: bool,
+        /// Resume existing session (optional)
+        resume_session: bool,
     },
+    /// Get Ralph Loop status.
+    RalphStatus,
+    /// Resume Ralph Loop from disk.
+    RalphResume,
     /// Shutdown the agent.
     Shutdown,
 }
@@ -216,15 +222,6 @@ pub(crate) struct DisciplineState {
     pub last_diagnosed_error: String,
 }
 
-/// Ralph Loop configuration.
-#[derive(Clone)]
-pub struct RalphConfig {
-    pub max_iterations: Option<usize>,
-    pub completion_promise: Option<String>,
-    pub auto_verify: bool,
-    pub current_iteration: usize,
-}
-
 /// The agent loop state.
 pub struct AgentLoop {
     // Core components
@@ -286,10 +283,12 @@ pub struct AgentLoop {
     /// Last git checkpoint ref (SHA) for /undo rollback.
     pub last_checkpoint: Option<String>,
 
+    /// Ralph Session for persistence and recovery.
+    pub ralph_session: Option<crate::ralph::RalphSession>,
     /// Ralph Loop state (when active).
     pub ralph_loop: Option<crate::ralph::RalphLoop>,
     /// Ralph Loop configuration.
-    pub ralph_config: Option<RalphConfig>,
+    pub ralph_config: Option<crate::ralph::SessionConfig>,
 
     /// Most recently edited file (absolute path). Injected as full content in system prompt
     /// so the model doesn't need to re-read it next turn. Capped at ~6K tokens.
@@ -473,6 +472,7 @@ impl AgentLoop {
             current_tool_name: String::new(),
             prev_turn_edited_files: Vec::new(),
             last_checkpoint: None,
+            ralph_session: None,
             ralph_loop: None,
             ralph_config: None,
             active_file: None,
@@ -610,8 +610,14 @@ impl AgentLoop {
                 AgentCommand::SetPlanMode(enabled) => {
                     self.plan_mode = enabled;
                 }
-                AgentCommand::StartRalph { prd_path, task_description, max_iterations, completion_promise, auto_verify } => {
-                    self.handle_start_ralph(prd_path, task_description, max_iterations, completion_promise, auto_verify).await;
+                AgentCommand::StartRalph { prd_path, task_description, max_iterations, completion_promise, auto_verify, resume_session } => {
+                    self.handle_start_ralph(prd_path, task_description, max_iterations, completion_promise, auto_verify, resume_session).await;
+                }
+                AgentCommand::RalphStatus => {
+                    self.handle_ralph_status().await;
+                }
+                AgentCommand::RalphResume => {
+                    self.handle_ralph_resume().await;
                 }
                 AgentCommand::Shutdown => break,
             }
@@ -629,105 +635,167 @@ impl AgentLoop {
         max_iterations: Option<usize>,
         completion_promise: Option<String>,
         auto_verify: bool,
+        resume_session: bool,
     ) {
-        use crate::ralph::RalphLoop;
-        use crate::ralph::Prd;
+        use crate::ralph::{RalphLoop, RalphSession, SessionConfig, Prd};
         use std::path::PathBuf;
 
         let working_dir = self.turn_runner.context.working_dir.try_read()
             .map(|g| g.clone())
             .unwrap_or_else(|_| PathBuf::from("."));
 
-        let loop_instance = if let Some(ref path) = prd_path {
-            let full_path = if PathBuf::from(path).is_absolute() {
-                PathBuf::from(path)
-            } else {
-                working_dir.join(path)
-            };
-            match RalphLoop::from_prd_file(&full_path, working_dir.clone()) {
-                Ok(loop_inst) => loop_inst,
+        let session = if resume_session {
+            match RalphSession::get_or_create_session(&working_dir, None, None, None) {
+                Ok(s) => {
+                    let _ = self.event_tx.send(AgentEvent::TextDelta(
+                        format!("**Resuming Ralph Session: {}**\n\n", s.id)
+                    ));
+                    s
+                }
                 Err(e) => {
                     let _ = self.event_tx.send(AgentEvent::TextDelta(
-                        format!("**Failed to load PRD file: {}**\n\n{}", full_path.display(), e)
+                        format!("**No Ralph session to resume.**\n\nError: {}\n", e)
                     ));
                     return;
                 }
             }
-        } else if let Some(ref desc) = task_description {
-            let prd = Prd::from_task_description(desc);
-            RalphLoop::new(prd, working_dir.clone())
         } else {
-            let _ = self.event_tx.send(AgentEvent::TextDelta(
-                "**Must provide either --prd or --task**\n".to_string()
-            ));
-            return;
+            let config = SessionConfig {
+                max_iterations,
+                completion_promise,
+                auto_verify,
+                current_iteration: 0,
+            };
+
+            let prd = if let Some(ref path) = prd_path {
+                let full_path = if PathBuf::from(path).is_absolute() {
+                    PathBuf::from(path)
+                } else {
+                    working_dir.join(path)
+                };
+                match Prd::from_prd_file(&full_path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = self.event_tx.send(AgentEvent::TextDelta(
+                            format!("**Failed to load PRD file: {}**\n\n{}", full_path.display(), e)
+                        ));
+                        return;
+                    }
+                }
+            } else if let Some(ref desc) = task_description {
+                Prd::from_task_description(desc)
+            } else {
+                let _ = self.event_tx.send(AgentEvent::TextDelta(
+                    "**Must provide either --prd or --task**\n".to_string()
+                ));
+                return;
+            };
+
+            RalphSession::new(
+                task_description.unwrap_or_else(|| "Untitled task".to_string()),
+                config,
+                prd,
+                working_dir.clone(),
+            )
         };
 
-        let pending_count = loop_instance.get_pending_stories().len();
+        self.ralph_session = Some(session.clone());
+        self.ralph_loop = Some(RalphLoop::new(session.loop_data.prd.clone(), working_dir.clone()));
+        self.ralph_config = Some(session.config.clone());
 
-        let completion_promise_clone = completion_promise.clone();
-        let max_iterations_clone = max_iterations;
-
-        let config = RalphConfig {
-            max_iterations: max_iterations_clone,
-            completion_promise,
-            auto_verify,
-            current_iteration: 0,
-        };
-
-        self.ralph_loop = Some(loop_instance);
-        self.ralph_config = Some(config);
+        let pending_count = session.loop_data.prd.get_pending_stories().len();
+        let completed_count = session.loop_data.prd.get_completed_stories().len();
 
         let mut init_msg = String::from("**Ralph Loop Started!**\n\n");
-        if let Some(ref path) = prd_path {
-            init_msg.push_str(&format!("PRD File: {}\n", path));
-        } else if let Some(ref desc) = task_description {
-            init_msg.push_str(&format!("Task: {}\n", desc));
-        }
-        if let Some(max) = max_iterations_clone {
+        init_msg.push_str(&format!("Session ID: {}\n", session.id));
+        init_msg.push_str(&format!("Task: {}\n", session.task_description));
+        if let Some(max) = session.config.max_iterations {
             init_msg.push_str(&format!("Max Iterations: {}\n", max));
         }
-        if let Some(ref promise) = completion_promise_clone {
-            init_msg.push_str(&format!("Completion Promise: {}\n", promise));
-        }
-        if auto_verify {
+        if session.config.auto_verify {
             init_msg.push_str("Auto-Verify: enabled\n");
         }
-        init_msg.push_str("\n");
+        init_msg.push_str(&format!("\nProgress: {} completed, {} pending\n\n", completed_count, pending_count));
 
         if pending_count > 0 {
-            init_msg.push_str(&format!("**{} user stories pending.**\n\n", pending_count));
             init_msg.push_str("Stories:\n");
-            for story in self.ralph_loop.as_ref().unwrap().get_pending_stories().iter().take(5) {
+            for story in session.loop_data.prd.get_pending_stories().iter().take(5) {
                 init_msg.push_str(&format!("- **{}**: {}\n", story.id, story.title));
             }
             if pending_count > 5 {
                 init_msg.push_str(&format!("... and {} more\n", pending_count - 5));
             }
         } else {
-            init_msg.push_str("No pending stories found.\n");
+            init_msg.push_str("All stories completed!\n");
         }
 
         let _ = self.event_tx.send(AgentEvent::TextDelta(init_msg));
 
-        if let Some(ref desc) = task_description {
-            let story_info = self.ralph_loop.as_ref().map(|l| {
-                l.get_pending_stories().iter().take(3)
-                    .map(|s| format!("- **{}**: {}", s.id, s.title))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }).unwrap_or_default();
+        let session_clone = session.clone();
+        self.handle_send_message(format!(
+            "Continue working on Ralph Loop task.\n\n\
+            Session ID: {}\n\
+            Task: {}\n\
+            Pending stories:\n{}\n\n\
+            IMPORTANT RULES:\n\
+            1. When you complete a story, you MUST call ralph_update to mark it done:\n\
+               ralph_update({{\"story_id\": \"US-XXX\", \"passes\": true, \"learnings\": \"what you learned\"}})\n\
+            2. When a story fails or you can't complete it, call:\n\
+               ralph_update({{\"story_id\": \"US-XXX\", \"passes\": false, \"learnings\": \"what went wrong\"}})\n\
+            3. Keep working until all stories are complete.\n\
+            4. When ALL stories are done, say 'RALPH_COMPLETE'.\n",
+            session_clone.id,
+            session_clone.task_description,
+            session_clone.loop_data.prd.get_pending_stories().iter()
+                .take(5)
+                .map(|s| format!("- **{}**: {}", s.id, s.title))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )).await;
+    }
 
-            self.handle_send_message(format!(
-                "Task: {}\n\n\
-                Pending stories:\n{}\n\n\
-                Work on these stories one by one. \
-                Tell the user when you complete each story. \
-                When all stories are done, say 'RALPH_COMPLETE'.",
-                desc,
-                story_info
-            )).await;
+    async fn handle_ralph_status(&mut self) {
+        use crate::ralph::RalphSession;
+        use std::path::PathBuf;
+
+        let working_dir = self.turn_runner.context.working_dir.try_read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| PathBuf::from("."));
+
+        match RalphSession::list_sessions(&working_dir) {
+            Ok(sessions) if !sessions.is_empty() => {
+                let current = sessions.first().unwrap();
+                let pending = current.loop_data.prd.get_pending_stories();
+                let completed = current.loop_data.prd.get_completed_stories();
+
+                let msg = format!(
+                    "**Ralph Session Status**\n\n\
+                    Session ID: {}\n\
+                    Task: {}\n\
+                    Last Updated: {}\n\n\
+                    Progress: {} completed, {} pending\n\n\
+                    Pending Stories:\n{}\n\n\
+                    Completed Stories:\n{}\n",
+                    current.id,
+                    current.task_description,
+                    current.last_updated,
+                    completed.len(),
+                    pending.len(),
+                    pending.iter().map(|s| format!("- **{}**: {}", s.id, s.title)).collect::<Vec<_>>().join("\n"),
+                    completed.iter().map(|s| format!("- **{}**: {} (passes: {})", s.id, s.title, s.passes)).collect::<Vec<_>>().join("\n"),
+                );
+                let _ = self.event_tx.send(AgentEvent::TextDelta(msg));
+            }
+            Ok(_) | Err(_) => {
+                let _ = self.event_tx.send(AgentEvent::TextDelta(
+                    "**No Ralph session found.**\n\nStart a new session with `/ralph <task description>`\n".to_string()
+                ));
+            }
         }
+    }
+
+    async fn handle_ralph_resume(&mut self) {
+        self.handle_start_ralph(None, None, None, None, false, true).await;
     }
 
     async fn handle_send_message(&mut self, content: String) {

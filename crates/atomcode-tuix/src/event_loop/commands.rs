@@ -207,17 +207,44 @@ pub(super) fn execute_slash_command(
 
   使用方法：
 
-    /ralph <任务描述>     - 直接开始任务
+    /ralph <任务描述>     - 直接开始新任务
+    /ralph resume         - 恢复之前的任务
+    /ralph status         - 查看当前进度
 
   示例：
 
     /ralph 帮我添加单元测试
-    /ralph 丰富数据分析维度
+    /ralph resume
+    /ralph status
 
 "#;
                 renderer.render(UiLine::CommandOutput(help.into()));
                 renderer.flush();
                 return Ok(());
+            }
+
+            let (subcmd, rest) = if arg_trimmed.starts_with("resume") {
+                ("resume", arg_trimmed.trim_start_matches("resume").trim())
+            } else if arg_trimmed.starts_with("status") {
+                ("status", arg_trimmed.trim_start_matches("status").trim())
+            } else {
+                ("start", arg_trimmed)
+            };
+
+            match subcmd {
+                "status" => {
+                    ctx.agent.cmd_tx.send(atomcode_core::agent::AgentCommand::RalphStatus).ok();
+                    renderer.render(UiLine::CommandOutput("Checking Ralph status...\n".into()));
+                    renderer.flush();
+                    return Ok(());
+                }
+                "resume" => {
+                    ctx.agent.cmd_tx.send(atomcode_core::agent::AgentCommand::RalphResume).ok();
+                    renderer.render(UiLine::CommandOutput("Resuming Ralph Loop...\n".into()));
+                    renderer.flush();
+                    return Ok(());
+                }
+                _ => {}
             }
 
             let task_description = if arg_trimmed.starts_with("start") {
@@ -240,6 +267,7 @@ pub(super) fn execute_slash_command(
                 max_iterations: None,
                 completion_promise: None,
                 auto_verify: false,
+                resume_session: false,
             }).ok();
             renderer.render(UiLine::CommandOutput("Starting Ralph Loop...\n".into()));
             renderer.flush();

@@ -64,6 +64,23 @@ impl Prd {
         (completed, total)
     }
 
+    pub fn get_pending_stories(&self) -> Vec<&UserStory> {
+        self.user_stories.iter().filter(|s| !s.passes).collect()
+    }
+
+    pub fn get_completed_stories(&self) -> Vec<&UserStory> {
+        self.user_stories.iter().filter(|s| s.passes).collect()
+    }
+
+    pub fn from_prd_file(path: &Path) -> std::io::Result<Self> {
+        let content = std::fs::read_to_string(path)?;
+        if path.extension().and_then(|s| s.to_str()) == Some("json") {
+            Self::load(path)
+        } else {
+            Ok(Self::from_markdown(&content))
+        }
+    }
+
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

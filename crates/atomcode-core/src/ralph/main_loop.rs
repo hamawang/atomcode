@@ -8,10 +8,159 @@ use crate::ralph::progress::{ProgressEntry, ProgressLog};
 
 #[derive(Clone)]
 pub struct RalphLoop {
-    prd: Prd,
+    pub prd: Prd,
     progress: ProgressLog,
     working_dir: PathBuf,
     current_story: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RalphSession {
+    pub id: String,
+    pub task_description: String,
+    pub config: SessionConfig,
+    pub created_at: String,
+    pub last_updated: String,
+    pub loop_data: RalphLoopData,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SessionConfig {
+    pub max_iterations: Option<usize>,
+    pub completion_promise: Option<String>,
+    pub auto_verify: bool,
+    pub current_iteration: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RalphLoopData {
+    pub prd: Prd,
+    pub progress: ProgressLog,
+    pub current_story: Option<String>,
+}
+
+impl RalphSession {
+    pub fn new(task_description: String, config: SessionConfig, prd: Prd, working_dir: PathBuf) -> Self {
+        let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        Self {
+            id: Self::generate_session_id(),
+            task_description,
+            config,
+            created_at: now.clone(),
+            last_updated: now,
+            loop_data: RalphLoopData {
+                prd,
+                progress: ProgressLog::new(),
+                current_story: None,
+            },
+        }
+    }
+
+    fn generate_session_id() -> String {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        format!("ralph_{}", timestamp)
+    }
+
+    pub fn session_dir(working_dir: &PathBuf) -> PathBuf {
+        working_dir.join(".atomcode").join("ralph").join("sessions")
+    }
+
+    pub fn session_path(working_dir: &PathBuf, session_id: &str) -> PathBuf {
+        Self::session_dir(working_dir).join(format!("{}.json", session_id))
+    }
+
+    pub fn save(&self, working_dir: &PathBuf) -> std::io::Result<()> {
+        if let Some(parent) = Self::session_dir(working_dir).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let path = Self::session_path(working_dir, &self.id);
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        std::fs::write(path, json)
+    }
+
+    pub fn load(working_dir: &PathBuf, session_id: &str) -> std::io::Result<Self> {
+        let path = Self::session_path(working_dir, session_id);
+        let json = std::fs::read_to_string(path)?;
+        serde_json::from_str(&json)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+    }
+
+    pub fn list_sessions(working_dir: &PathBuf) -> std::io::Result<Vec<Self>> {
+        let session_dir = Self::session_dir(working_dir);
+        if !session_dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut sessions = Vec::new();
+        for entry in std::fs::read_dir(session_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("json") {
+                if let Ok(json) = std::fs::read_to_string(&path) {
+                    if let Ok(session) = serde_json::from_str::<RalphSession>(&json) {
+                        sessions.push(session);
+                    }
+                }
+            }
+        }
+        sessions.sort_by(|a, b| b.last_updated.cmp(&a.last_updated));
+        Ok(sessions)
+    }
+
+    pub fn get_or_create_session(
+        working_dir: &PathBuf,
+        task_description: Option<String>,
+        config: Option<SessionConfig>,
+        prd: Option<Prd>,
+    ) -> std::io::Result<Self> {
+        let sessions = Self::list_sessions(working_dir)?;
+        if let Some(mut session) = sessions.into_iter().next() {
+            if task_description.is_none() && config.is_none() {
+                return Ok(session);
+            }
+            if let Some(desc) = task_description {
+                session.task_description = desc;
+            }
+            if let Some(cfg) = config {
+                session.config = cfg;
+            }
+            if let Some(new_prd) = prd {
+                session.loop_data.prd = new_prd;
+                session.loop_data.progress = ProgressLog::new();
+                session.loop_data.current_story = None;
+            }
+            session.last_updated = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            session.save(working_dir)?;
+            Ok(session)
+        } else {
+            let desc = task_description.unwrap_or_else(|| "Untitled task".to_string());
+            let cfg = config.unwrap_or_else(|| SessionConfig {
+                max_iterations: None,
+                completion_promise: None,
+                auto_verify: false,
+                current_iteration: 0,
+            });
+            let new_prd = prd.unwrap_or_else(|| Prd::from_task_description(&desc));
+            let session = Self::new(desc, cfg, new_prd, working_dir.clone());
+            session.save(working_dir)?;
+            Ok(session)
+        }
+    }
+
+    pub fn update_progress(&mut self, story_id: &str, passes: bool, learnings: &str) -> std::io::Result<()> {
+        if passes {
+            self.loop_data.prd.mark_complete(story_id, learnings);
+        } else {
+            self.loop_data.prd.mark_failed(story_id, learnings);
+        }
+        self.last_updated = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        self.save(&PathBuf::from("."))?;
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
