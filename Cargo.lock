@@ -172,7 +172,6 @@ version = "4.19.3"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
- "async-trait",
  "atomcode-core",
  "atomcode-tui",
  "atomcode-tuix",

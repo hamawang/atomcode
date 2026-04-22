@@ -13,7 +13,6 @@ atomcode-core = { path = "../atomcode-core" }
 atomcode-tui = { path = "../atomcode-tui" }
 atomcode-tuix = { path = "../atomcode-tuix" }
 agent-client-protocol = { version = "0.11.1", features = ["unstable_session_close"] }
-async-trait = "0.1"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
