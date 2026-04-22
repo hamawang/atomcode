@@ -352,20 +352,20 @@ cargo build --release
 
 ```bash
 # 直接运行 TUI（debug 模式）
-cargo run -p atomcode-cli
+cargo run -p atomcode
 
 # 带参数
-cargo run -p atomcode-cli -- -C /path/to/project
-cargo run -p atomcode-cli -- --model gpt-4o
+cargo run -p atomcode -- -C /path/to/project
+cargo run -p atomcode -- --model gpt-4o
 
 # Headless 模式
-cargo run -p atomcode-cli -- -p "总结一下这个仓库"
+cargo run -p atomcode -- -p "总结一下这个仓库"
 
 # Daemon（HTTP API）
 cargo run -p atomcode-daemon
 
 # ACP（标准输入输出上的 JSON-RPC，供支持 ACP 的编辑器使用）
-cargo run -p atomcode-cli -- acp
+cargo run -p atomcode -- acp
 ```
 
 ### 测试
