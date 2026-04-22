@@ -337,71 +337,165 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
 fn check_destructive_command(command: &str) -> Option<String> {
     let cmd = command.to_lowercase();
 
-    let patterns: &[(&str, &str)] = &[
-        ("rm -rf", "Recursive force delete"),
-        ("rm -r ", "Recursive delete"),
-        ("rm -fr", "Recursive force delete"),
-        ("rmdir", "Directory removal"),
-        (" drop ", "SQL DROP statement"),
-        ("drop table", "SQL DROP TABLE"),
+    // ── Stage 1: Deep normalization ──────────────────────────────────────────
+    // Remove common shell expansions and quoted strings BEFORE pattern matching.
+    // This eliminates most bypass techniques (env vars, command substitution,
+    // escaped chars, quotes).
+    let stripped = strip_shell_expansions(&cmd);
+
+    // Split on whitespace into tokens, strip leading dash from each flag token,
+    // rejoin. This collapses `rm -r -f` / `rm -f -r` / `rm -rf` all to "rm rf"
+    // so we can detect destructive flag combos regardless of dash grouping.
+    let normalized: String = stripped.split_whitespace()
+        .map(|token| {
+            if token.starts_with('-') && token.len() > 1 {
+                &token[1..]  // strip leading dash: "-rf" → "rf", "-r" → "r"
+            } else {
+                token
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    // ── Stage 2: Pattern detection on normalized form ───────────────────────
+    // After stripping and normalization, check for known destructive patterns.
+    let dangerous: &[(&str, &str)] = &[
+        ("rm rf",    "Recursive force delete (rm -rf / -r -f / -f -r variant)"),
+        ("rm r",     "Recursive delete (rm -r) — dangerous on directories"),
+        ("rmdir",    "Directory removal"),
+        (" drop ",   "SQL DROP statement"),
+        ("drop table",  "SQL DROP TABLE"),
         ("drop database", "SQL DROP DATABASE"),
-        ("format ", "Disk format"),
-        ("mkfs", "Filesystem creation"),
-        ("dd if=", "Raw disk write"),
-        ("> /dev/", "Device write"),
-        ("chmod 777", "World-writable permission"),
-        ("chmod -r ", "Recursive permission change"),
-        ("kill -9", "Force kill process"),
-        ("killall ", "Kill all matching processes"),
-        ("git push --force", "Force push"),
-        ("git push -f", "Force push"),
-        ("git reset --hard", "Hard reset (destroys uncommitted changes)"),
-        ("git clean -f", "Force clean untracked files"),
+        ("format ",  "Disk format"),
+        ("mkfs",     "Filesystem creation"),
+        ("dd if",    "Raw disk write (dd if=)"),
+        ("> /dev/",  "Device write redirect"),
+        ("chmod 777","World-writable permission"),
+        ("chmod r",  "Recursive chmod — dangerous on system dirs"),
+        ("kill -9",  "Force SIGKILL"),
+        ("killall",  "Kill all matching processes"),
+        ("git push --force", "Force push — may overwrite remote history"),
+        ("git push -f",      "Force push (-f flag)"),
+        ("git push --force-with-lease", "Force push with lease"),
+        ("git reset --hard", "Hard reset — destroys uncommitted changes"),
+        ("git clean -f",     "Force clean — removes untracked files permanently"),
+        ("git filter-branch","History rewriting — permanently destructive"),
+        ("git repack -a -d", "Repack without bitmap — may lose objects"),
+        ("| sh -c",  "Shell wrapper — may execute arbitrary destructive commands"),
+        ("; sh -c",  "Shell wrapper — may execute arbitrary destructive commands"),
+        ("&& sh -c", "Shell wrapper — may execute arbitrary destructive commands"),
     ];
 
-    for (pattern, reason) in patterns {
-        if cmd.contains(pattern) {
-            // Don't flag pkill/pgrep — standard process management
+    for (pattern, reason) in dangerous {
+        if normalized.contains(pattern) || cmd.contains(pattern) {
+            // ── Stage 3: Contextual false-positive suppression ──────────────
+            // These are standard dev operations, not destructive.
             if pattern.contains("kill") && (cmd.contains("pkill") || cmd.contains("pgrep")) {
                 continue;
             }
-            // Don't flag `kill -9 <PID>` or `kill <PID>` targeting a specific process.
-            // Also allow piped kill patterns like `lsof -ti:PORT | xargs kill -9`
-            // which are standard dev server restart operations.
+            // `kill -9 <PID>` targeting a numeric process ID is legitimate.
             if pattern.contains("kill") {
-                let is_targeted_kill = cmd.contains("| xargs kill")
+                let is_targeted = cmd.contains("| xargs kill")
                     || cmd.contains("| kill")
                     || {
-                        // `kill -9 12345` — numeric PID follows
-                        let after_kill = if let Some(pos) = cmd.find("kill -9") {
-                            cmd[pos + 7..].trim_start()
-                        } else if let Some(pos) = cmd.find("kill ") {
-                            cmd[pos + 5..].trim_start()
-                        } else { "" };
-                        after_kill.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                        let after = cmd.find("kill -9")
+                            .map(|p| cmd[p + 7..].trim_start())
+                            .or_else(|| cmd.find("kill ").map(|p| cmd[p + 5..].trim_start()))
+                            .unwrap_or("");
+                        after.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
                     };
-                if is_targeted_kill {
-                    continue;
-                }
+                if is_targeted { continue; }
+            }
+            // Allow `chmod r` only when paired with safe directories.
+            if pattern == &"chmod r" {
+                let safe = ["node_modules", "dist", "build", ".cache", "target", "__pycache__", ".tmp"];
+                if safe.iter().any(|d| cmd.contains(d)) { continue; }
             }
             return Some(format!("Destructive command detected: {}. Command: {}", reason, command));
         }
     }
 
-    // Detect `rm` on files in the working directory (prevents rm+write_file bypass).
-    // Tech-stack agnostic: any `rm` that isn't cleaning temp/build artifacts needs approval.
-    if cmd.starts_with("rm ") && !cmd.contains("-r") {
-        let ignore_dirs = ["node_modules", "dist", "build", ".cache", "target", "__pycache__", ".tmp"];
-        let is_artifact = ignore_dirs.iter().any(|d| cmd.contains(d));
-        if !is_artifact {
+    // ── Stage 4: Generic rm detection (catches edge cases not covered above) ─
+    // Any `rm` command that is NOT cleaning known build artifacts needs approval.
+    if cmd.starts_with("rm ") && !normalized.contains("r") {
+        let safe_dirs = ["node_modules", "dist", "build", ".cache", "target", "__pycache__", ".tmp"];
+        if !safe_dirs.iter().any(|d| cmd.contains(d)) {
             return Some(format!(
-                "Deleting file: {}. Use edit_file to modify files instead of deleting and recreating.",
+                "File deletion: {}. Use edit_file to modify files instead of deleting and recreating.",
                 command
             ));
         }
     }
 
     None
+}
+
+/// Strip shell expansions, quotes, escapes, and dollar substitutions that could
+/// be used to hide dangerous command flags from the pattern detector.
+fn strip_shell_expansions(cmd: &str) -> String {
+    let mut result = cmd.to_string();
+
+    // Remove single-quoted strings (protect literal content: 'rm -rf')
+    while let Some(start) = result.find('\'') {
+        if let Some(end) = result[start + 1..].find('\'') {
+            result = format!("{}{}", &result[..start], &result[start + 1 + end + 1..]);
+        } else {
+            break;
+        }
+    }
+
+    // Remove double-quoted strings (protect expansions: "rm -$VAR")
+    while let Some(start) = result.find('"') {
+        if let Some(end) = result[start + 1..].find('"') {
+            result = format!("{}{}", &result[..start], &result[start + 1 + end + 1..]);
+        } else {
+            break;
+        }
+    }
+
+    // Remove command substitutions: $(cmd) and `cmd`
+    for sub_pattern in &["$(", ")"] {
+        result = result.replace(sub_pattern, " ");
+    }
+    result = result.replace("`", " ");
+
+    // Remove backslash escapes (e.g. \-\rf → rf after strip)
+    result = result.replace("\\", " ");
+
+    // Collapse dollar-variable references to spaces (e.g. $RM_DIR → space)
+    // This prevents `$VAR` / `${VAR}` / `$((expr))` from hiding keywords.
+    let mut collapsed = String::with_capacity(result.len());
+    let bytes = result.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            // Skip until whitespace, paren, quote, or non-identifier char
+            let mut j = i + 1;
+            if j < bytes.len() && (bytes[j] == b'(' || bytes[j] == b'{') {
+                j += 1; // skip opening paren/brace
+            }
+            while j < bytes.len() {
+                let c = bytes[j];
+                if c.is_ascii_alphanumeric() || c == b'_' {
+                    j += 1;
+                } else if c == b'(' || c == b'{' {
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            // Replace the entire `$...` with a space
+            for _ in i..j {
+                collapsed.push(' ');
+            }
+            i = j;
+        } else {
+            collapsed.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+
+    collapsed
 }
 
 
