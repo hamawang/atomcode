@@ -11,8 +11,10 @@ pub struct RalphLoop {
     pub prd: Prd,
     progress: ProgressLog,
     working_dir: PathBuf,
-    current_story: Option<String>,
+    pub current_story: Option<String>,
 }
+
+impl RalphLoop {}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RalphSession {
@@ -77,11 +79,9 @@ impl RalphSession {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let working_dir = &self.working_dir;
-        if let Some(parent) = Self::session_dir(working_dir).parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let path = Self::session_path(working_dir, &self.id);
+        let dir = Self::session_dir(&self.working_dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = Self::session_path(&self.working_dir, &self.id);
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         std::fs::write(path, json)

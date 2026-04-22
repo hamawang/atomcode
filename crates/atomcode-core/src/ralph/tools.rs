@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::main_loop::RalphLoop;
+use super::main_loop::{RalphLoop, detect_project_build_command};
 use super::prd::Prd;
 use super::progress::ProgressLog;
 use crate::tool::{Tool, ToolContext, ToolDef, ToolResult};
@@ -416,10 +416,12 @@ impl RalphTools {
         }
 
         let verification_result = if auto_verify && args.passes {
-            let (success, output) = run_verification(
-                &working_dir,
-                &["cargo build".to_string(), "cargo test".to_string()],
-            );
+            let commands = if let Some((_, cmd)) = detect_project_build_command(&working_dir) {
+                vec![cmd]
+            } else {
+                vec!["cargo build".to_string()]
+            };
+            let (success, output) = run_verification(&working_dir, &commands);
             Some((success, output))
         } else {
             None
@@ -566,7 +568,7 @@ impl RalphTools {
     }
 
     async fn do_resume(&self) -> ToolResult {
-        let mut guard = match self.loop_state.write() {
+        let guard = match self.loop_state.read() {
             Ok(g) => g,
             Err(e) => {
                 return ToolResult {
@@ -577,11 +579,20 @@ impl RalphTools {
             }
         };
 
-        match guard.as_mut() {
+        match guard.as_ref() {
             Some(state) => {
                 let iteration = state.current_iteration;
                 let remaining = state.loop_instance.get_pending_stories().len();
-                let next_story = state.loop_instance.select_next_story();
+                let current_story = state.loop_instance.current_story.clone();
+
+                let story_info = if let Some(ref story_id) = current_story {
+                    state.loop_instance.prd.user_stories.iter()
+                        .find(|s| &s.id == story_id)
+                        .map(|s| format!("Current story: {} - {}", s.id, s.title))
+                        .unwrap_or_else(|| "Story not found".to_string())
+                } else {
+                    "No current story".to_string()
+                };
 
                 ToolResult {
                     call_id: String::new(),
@@ -589,10 +600,7 @@ impl RalphTools {
                         "Ralph Loop RESUMED at iteration {}.\n\nRemaining stories: {}\n\n{}",
                         iteration,
                         remaining,
-                        match next_story {
-                            Some(s) => format!("Next story: {} - {}", s.id, s.title),
-                            None => "No more stories!".to_string(),
-                        }
+                        story_info
                     ),
                     success: true,
                 }

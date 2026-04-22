@@ -646,7 +646,7 @@ impl AgentLoop {
                 let _ = self.event_tx.send(AgentEvent::Error(format!(
                     "Failed to acquire working_dir lock: {}", e
                 )));
-                PathBuf::from(".")
+                return;
             }
         };
 
@@ -770,9 +770,30 @@ impl AgentLoop {
                 let _ = self.event_tx.send(AgentEvent::Error(format!(
                     "Failed to acquire working_dir lock: {}", e
                 )));
-                PathBuf::from(".")
+                return;
             }
         };
+
+        // 优先返回内存中的状态
+        if let Some(ref session) = self.ralph_session {
+            let pending = session.loop_data.prd.get_pending_stories();
+            let completed = session.loop_data.prd.get_completed_stories();
+
+            let msg = format!(
+                "**Active Ralph Session Status**\n\n\
+                Session ID: {}\n\
+                Task: {}\n\
+                Progress: {} completed, {} pending\n\n\
+                Pending Stories:\n{}\n",
+                session.id,
+                session.task_description,
+                completed.len(),
+                pending.len(),
+                pending.iter().map(|s| format!("- **{}**: {}", s.id, s.title)).collect::<Vec<_>>().join("\n"),
+            );
+            let _ = self.event_tx.send(AgentEvent::TextDelta(msg));
+            return;
+        }
 
         match RalphSession::list_sessions(&working_dir) {
             Ok(sessions) if !sessions.is_empty() => {

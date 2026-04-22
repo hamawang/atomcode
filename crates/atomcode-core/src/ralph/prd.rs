@@ -27,6 +27,15 @@ impl Prd {
         }
     }
 
+    fn generate_next_id(&self) -> String {
+        let max_id = self.user_stories.iter()
+            .filter_map(|s| s.id.strip_prefix("US-")
+                .and_then(|n| n.parse::<usize>().ok()))
+            .max()
+            .unwrap_or(0);
+        format!("US-{:03}", max_id + 1)
+    }
+
     pub fn add_story(&mut self, story: UserStory) {
         self.user_stories.push(story);
     }
@@ -47,6 +56,7 @@ impl Prd {
 
     pub fn mark_failed(&mut self, id: &str, notes: &str) {
         if let Some(story) = self.user_stories.iter_mut().find(|s| s.id == id) {
+            story.passes = false;
             if !story.notes.is_empty() {
                 story.notes.push_str("\n");
             }
@@ -117,7 +127,7 @@ impl Prd {
                 }
                 let title = trimmed.trim_start_matches("### ").trim_start_matches("## ").trim();
                 current_story = Some(UserStory {
-                    id: format!("US-{:03}", prd.user_stories.len() + 1),
+                    id: prd.generate_next_id(),
                     title: title.to_string(),
                     acceptance_criteria: Vec::new(),
                     priority: 1,
