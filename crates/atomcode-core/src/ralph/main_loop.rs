@@ -1,10 +1,70 @@
 use std::path::PathBuf;
-use std::sync::Arc;
-use tokio::sync::Mutex;
 
-use crate::provider::LlmProvider;
 use crate::ralph::prd::{Prd, UserStory};
 use crate::ralph::progress::{ProgressEntry, ProgressLog};
+
+struct SessionDirLock {
+    path: PathBuf,
+}
+
+impl SessionDirLock {
+    fn acquire(session_dir: &PathBuf) -> std::io::Result<Self> {
+        std::fs::create_dir_all(session_dir)?;
+        let path = session_dir.join(".session.lock");
+
+        for _ in 0..50 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Ok(Self { path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+
+        Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "Timed out waiting for Ralph session directory lock",
+        ))
+    }
+}
+
+impl Drop for SessionDirLock {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("failed to remove Ralph session lock {}: {}", self.path.display(), e);
+            }
+        }
+    }
+}
+
+fn build_progress_entry(
+    prd: &Prd,
+    story_id: &str,
+    result: &ExecutionResult,
+) -> Option<ProgressEntry> {
+    let story = prd
+        .user_stories
+        .iter()
+        .find(|s| s.id == story_id)
+        .cloned()?;
+
+    Some(ProgressEntry {
+        date: chrono::Local::now()
+            .format("%Y-%m-%d %H:%M")
+            .to_string(),
+        story_id: story.id,
+        story_title: story.title,
+        files: result.modified_files.clone(),
+        learnings: result.learnings.clone(),
+        commands: result.used_commands.clone(),
+    })
+}
 
 #[derive(Clone)]
 pub struct RalphLoop {
@@ -63,7 +123,7 @@ impl RalphSession {
         use std::time::{SystemTime, UNIX_EPOCH};
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_nanos();
         let unique = uuid::Uuid::new_v4();
         format!("ralph_{:x}_{}", timestamp, unique.simple())
@@ -120,6 +180,8 @@ impl RalphSession {
         config: Option<SessionConfig>,
         prd: Option<Prd>,
     ) -> std::io::Result<Self> {
+        let session_dir = Self::session_dir(working_dir);
+        let _lock = SessionDirLock::acquire(&session_dir)?;
         let sessions = Self::list_sessions(working_dir)?;
         if let Some(mut session) = sessions.into_iter().next() {
             session.working_dir = working_dir.clone();
@@ -155,14 +217,31 @@ impl RalphSession {
         }
     }
 
-    pub fn update_progress(&mut self, story_id: &str, passes: bool, learnings: &str) -> std::io::Result<()> {
-        if passes {
-            self.loop_data.prd.mark_complete(story_id, learnings);
+    pub fn apply_execution_result(&mut self, result: &ExecutionResult) -> std::io::Result<()> {
+        let mut next_loop_data = self.loop_data.clone();
+
+        if result.success {
+            next_loop_data
+                .prd
+                .mark_complete(&result.story_id, &result.learnings);
+            if let Some(entry) = build_progress_entry(&next_loop_data.prd, &result.story_id, result) {
+                next_loop_data.progress.append(entry);
+            }
         } else {
-            self.loop_data.prd.mark_failed(story_id, learnings);
+            next_loop_data
+                .prd
+                .mark_failed(&result.story_id, &result.learnings);
         }
-        self.last_updated = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        self.save()?;
+
+        next_loop_data.current_story = None;
+        let next_last_updated = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let mut next_session = self.clone();
+        next_session.loop_data = next_loop_data.clone();
+        next_session.last_updated = next_last_updated.clone();
+        next_session.save()?;
+
+        self.loop_data = next_loop_data;
+        self.last_updated = next_last_updated;
         Ok(())
     }
 }
@@ -231,6 +310,11 @@ impl RalphLoop {
         &self.progress
     }
 
+    pub fn persist(&self) -> std::io::Result<()> {
+        self.prd.save(&Prd::prd_path(&self.working_dir))?;
+        self.progress.save(&Prd::progress_path(&self.working_dir))
+    }
+
     pub fn completion_status(&self) -> (usize, usize) {
         self.prd.completion_rate()
     }
@@ -289,30 +373,19 @@ impl RalphLoop {
         story_id: &str,
         result: &ExecutionResult,
     ) -> std::io::Result<()> {
-        self.prd.mark_complete(story_id, &result.learnings);
-        let _ = self.prd.save(&Prd::prd_path(&self.working_dir));
+        let mut next_prd = self.prd.clone();
+        let mut next_progress = self.progress.clone();
 
-        let story = self
-            .prd
-            .user_stories
-            .iter()
-            .find(|s| s.id == story_id)
-            .cloned();
-
-        if let Some(story) = story {
-            self.progress.append(ProgressEntry {
-                date: chrono::Local::now()
-                    .format("%Y-%m-%d %H:%M")
-                    .to_string(),
-                story_id: story.id,
-                story_title: story.title,
-                files: result.modified_files.clone(),
-                learnings: result.learnings.clone(),
-                commands: result.used_commands.clone(),
-            });
-            let _ = self.progress.save(&Prd::progress_path(&self.working_dir));
+        next_prd.mark_complete(story_id, &result.learnings);
+        if let Some(entry) = build_progress_entry(&next_prd, story_id, result) {
+            next_progress.append(entry);
         }
 
+        next_prd.save(&Prd::prd_path(&self.working_dir))?;
+        next_progress.save(&Prd::progress_path(&self.working_dir))?;
+
+        self.prd = next_prd;
+        self.progress = next_progress;
         self.current_story = None;
 
         Ok(())
@@ -323,17 +396,26 @@ impl RalphLoop {
         story_id: &str,
         error: &str,
     ) -> std::io::Result<()> {
-        self.prd.mark_failed(story_id, error);
-        let _ = self.prd.save(&Prd::prd_path(&self.working_dir));
+        let mut next_prd = self.prd.clone();
+        next_prd.mark_failed(story_id, error);
+        next_prd.save(&Prd::prd_path(&self.working_dir))?;
+        self.prd = next_prd;
+        self.current_story = None;
         Ok(())
     }
 
     pub fn reset(&mut self) -> std::io::Result<()> {
-        for story in &mut self.prd.user_stories {
+        let mut next_prd = self.prd.clone();
+        for story in &mut next_prd.user_stories {
             story.passes = false;
             story.notes.clear();
         }
-        self.progress = ProgressLog::new();
+        let next_progress = ProgressLog::new();
+        next_prd.save(&Prd::prd_path(&self.working_dir))?;
+        next_progress.save(&Prd::progress_path(&self.working_dir))?;
+
+        self.prd = next_prd;
+        self.progress = next_progress;
         self.current_story = None;
         Ok(())
     }
@@ -387,5 +469,3 @@ impl RalphLoop {
             .collect()
     }
 }
-
-

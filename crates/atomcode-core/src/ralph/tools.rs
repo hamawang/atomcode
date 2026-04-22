@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
@@ -10,7 +9,6 @@ use serde_json::json;
 use super::main_loop::RalphLoop;
 use super::project_detection::detect_project_build_command;
 use super::prd::Prd;
-use super::progress::ProgressLog;
 use crate::tool::{Tool, ToolContext, ToolDef, ToolResult};
 
 fn parse_command(input: &str) -> Vec<String> {
@@ -39,6 +37,39 @@ fn parse_command(input: &str) -> Vec<String> {
     result
 }
 
+fn has_unsafe_verification_arg(arg: &str) -> bool {
+    arg.contains('|')
+        || arg.contains('&')
+        || arg.contains(';')
+        || arg.contains('>')
+        || arg.contains('<')
+        || arg.contains('`')
+        || arg.contains('$')
+        || arg.contains('\n')
+        || arg.contains('\r')
+}
+
+fn is_allowed_verification_command(program: &str, args: &[String]) -> bool {
+    if args.iter().any(|arg| has_unsafe_verification_arg(arg)) {
+        return false;
+    }
+
+    let args: Vec<&str> = args.iter().map(|arg| arg.as_str()).collect();
+
+    match program {
+        "cargo" => matches!(args.as_slice(), ["build"] | ["check"] | ["test"]),
+        "go" => matches!(args.as_slice(), ["build", "./..."]),
+        "mvn" => matches!(args.as_slice(), ["compile", "-q"]),
+        "gradle" => matches!(args.as_slice(), ["build"]),
+        "python" => matches!(args.as_slice(), ["-m", "py_compile", "."]),
+        "npm" => matches!(args.as_slice(), ["run", "build"]),
+        "pnpm" | "yarn" => matches!(args.as_slice(), ["build"]),
+        "pytest" => matches!(args.as_slice(), [] | ["-q"]),
+        "jest" | "vitest" => matches!(args.as_slice(), [] | ["run"]),
+        _ => false,
+    }
+}
+
 async fn run_verification(working_dir: &PathBuf, commands: &[String]) -> (bool, String) {
     let mut all_passed = true;
     let mut output = String::new();
@@ -52,16 +83,16 @@ async fn run_verification(working_dir: &PathBuf, commands: &[String]) -> (bool, 
         }
 
         let program = parts[0].clone();
-        
-        // Validation: Only allow specific safe build/test commands
-        let allowed_programs = ["npm", "pnpm", "yarn", "cargo", "go", "mvn", "gradle", "python", "pip", "pytest", "jest", "vitest"];
-        if !allowed_programs.contains(&program.as_str()) {
-            output.push_str(&format!("[ERROR: Command '{}' is not in the allowed list for auto-verification]\n", program));
+        let args: Vec<String> = parts[1..].to_vec();
+
+        if !is_allowed_verification_command(&program, &args) {
+            output.push_str(&format!(
+                "[ERROR: Verification command '{}' with args {:?} is not allowed]\n",
+                program, args
+            ));
             all_passed = false;
             continue;
         }
-
-        let args: Vec<String> = parts[1..].to_vec();
         let working_dir = working_dir.clone();
 
         let result = tokio::task::spawn_blocking(move || {
@@ -106,7 +137,7 @@ async fn run_verification(working_dir: &PathBuf, commands: &[String]) -> (bool, 
 
 #[derive(Clone)]
 pub struct RalphTools {
-    pub loop_state: Arc<RwLock<Option<RalphLoopState>>>,
+    loop_state: Arc<RwLock<Option<RalphLoopState>>>,
 }
 
 #[derive(Clone)]
@@ -117,6 +148,7 @@ struct RalphLoopState {
     current_iteration: usize,
     completion_promise: Option<String>,
     auto_verify: bool,
+    revision: u64,
 }
 
 #[derive(Deserialize)]
@@ -145,10 +177,7 @@ struct UpdateArgs {
 }
 
 #[derive(Deserialize, Default)]
-struct StatusArgs {
-    #[serde(default)]
-    story_id: String,
-}
+struct StatusArgs {}
 
 #[derive(Serialize)]
 struct RalphStatusOutput {
@@ -172,13 +201,6 @@ impl RalphTools {
     pub fn new() -> Self {
         Self {
             loop_state: Arc::new(RwLock::new(None)),
-        }
-    }
-
-    fn get_loop(&self) -> Option<RalphLoop> {
-        match self.loop_state.read() {
-            Ok(guard) => guard.as_ref().cloned().map(|state| state.loop_instance),
-            Err(poisoned) => poisoned.into_inner().as_ref().cloned().map(|state| state.loop_instance),
         }
     }
 
@@ -238,6 +260,7 @@ impl RalphTools {
             current_iteration: 0,
             completion_promise,
             auto_verify,
+            revision: 0,
         };
 
         if args.reset {
@@ -295,7 +318,7 @@ impl RalphTools {
         }
     }
 
-    async fn do_status(&self, _args: StatusArgs, ctx: &ToolContext) -> ToolResult {
+    async fn do_status(&self, _args: StatusArgs, _ctx: &ToolContext) -> ToolResult {
         let guard = match self.loop_state.read() {
             Ok(g) => g,
             Err(e) => {
@@ -370,8 +393,8 @@ impl RalphTools {
         }
     }
 
-    async fn do_update(&self, args: UpdateArgs, ctx: &ToolContext) -> ToolResult {
-        let (max_iterations, completion_promise, auto_verify, working_dir, story_id_clone, args_passes, args_learnings) = {
+    async fn do_update(&self, args: UpdateArgs, _ctx: &ToolContext) -> ToolResult {
+        let (auto_verify, working_dir, story_id_clone, args_passes, args_learnings, expected_revision) = {
             let mut guard = match self.loop_state.write() {
                 Ok(g) => g,
                 Err(e) => {
@@ -397,9 +420,9 @@ impl RalphTools {
             state.current_iteration += 1;
             let max_iterations = state.max_iterations;
             let current_iteration = state.current_iteration;
-            let completion_promise = state.completion_promise.clone();
             let auto_verify = state.auto_verify;
             let working_dir = state.working_dir.clone();
+            let expected_revision = state.revision;
 
             let early_exit = if let Some(max) = max_iterations {
                 current_iteration >= max
@@ -407,7 +430,10 @@ impl RalphTools {
                 false
             };
 
-            let promise_triggered = completion_promise.as_ref().map_or(false, |p| args.learnings.contains(p));
+            let promise_triggered = state
+                .completion_promise
+                .as_ref()
+                .is_some_and(|p| args.learnings.contains(p));
 
             if early_exit {
                 let summary = state.loop_instance.get_status_summary();
@@ -436,7 +462,14 @@ impl RalphTools {
                 };
             }
 
-            (max_iterations, completion_promise, auto_verify, working_dir, args.story_id.clone(), args.passes, args.learnings.clone())
+            (
+                auto_verify,
+                working_dir,
+                args.story_id.clone(),
+                args.passes,
+                args.learnings.clone(),
+                expected_revision,
+            )
         };
 
         let verification_result = if auto_verify && args_passes {
@@ -465,7 +498,7 @@ impl RalphTools {
             errors: Vec::new(),
         };
 
-        let (is_complete_after, status_summary, next_story, story_result) = {
+        let (is_complete_after, status_summary, next_story) = {
             let mut guard = match self.loop_state.write() {
                 Ok(g) => g,
                 Err(e) => {
@@ -479,7 +512,9 @@ impl RalphTools {
 
             let state = guard.as_mut().unwrap();
 
-            if state.loop_instance.current_story.as_deref() != Some(story_id_clone.as_str()) {
+            if state.revision != expected_revision
+                || state.loop_instance.current_story.as_deref() != Some(story_id_clone.as_str())
+            {
                 return ToolResult {
                     call_id: String::new(),
                     output: "Story state changed during verification. Update aborted to prevent TOCTOU.".to_string(),
@@ -492,27 +527,31 @@ impl RalphTools {
             } else {
                 state.loop_instance.mark_story_failed(&story_id_clone, &args_learnings)
             };
-
-            match story_result {
-                Err(e) => {
-                    return ToolResult {
-                        call_id: String::new(),
-                        output: format!("Failed to save: {}", e),
-                        success: false,
-                    };
-                }
-                _ => {}
+            if let Err(e) = story_result {
+                return ToolResult {
+                    call_id: String::new(),
+                    output: format!("Failed to save: {}", e),
+                    success: false,
+                };
             }
 
+            state.revision += 1;
+
             let is_complete_after = state.loop_instance.is_complete();
+            let next_story = if is_complete_after {
+                None
+            } else {
+                state.loop_instance
+                    .select_next_story()
+                    .map(|s| format!("{} - {}", s.id, s.title))
+            };
             let status_summary = state.loop_instance.get_status_summary();
-            let next_story = state.loop_instance.select_next_story().map(|s| format!("{} - {}", s.id, s.title));
 
             if is_complete_after {
                 *guard = None;
             }
 
-            (is_complete_after, status_summary, next_story, story_result)
+            (is_complete_after, status_summary, next_story)
         };
 
         let verification_output = if auto_verify && args_passes {
@@ -556,6 +595,7 @@ impl RalphTools {
         }
     }
 
+    #[allow(dead_code)]
     async fn do_reset(&self) -> ToolResult {
         let mut guard = match self.loop_state.write() {
             Ok(g) => g,
@@ -570,11 +610,14 @@ impl RalphTools {
 
         match guard.as_mut() {
             Some(state) => match state.loop_instance.reset() {
-                Ok(_) => ToolResult {
-                    call_id: String::new(),
-                    output: "Ralph Loop reset. All stories marked as pending.".to_string(),
-                    success: true,
-                },
+                Ok(_) => {
+                    state.revision += 1;
+                    ToolResult {
+                        call_id: String::new(),
+                        output: "Ralph Loop reset. All stories marked as pending.".to_string(),
+                        success: true,
+                    }
+                }
                 Err(e) => ToolResult {
                     call_id: String::new(),
                     output: format!("Failed to reset: {}", e),
@@ -768,7 +811,7 @@ impl Tool for RalphPauseTool {
         crate::tool::ApprovalRequirement::AutoApprove
     }
 
-    async fn execute(&self, _args: &str, ctx: &ToolContext) -> Result<ToolResult> {
+    async fn execute(&self, _args: &str, _ctx: &ToolContext) -> Result<ToolResult> {
         let tools = self.tools.read().ok().and_then(|t| t.clone());
         match tools {
             Some(t) => Ok(t.do_pause().await),
@@ -810,7 +853,7 @@ impl Tool for RalphResumeTool {
         crate::tool::ApprovalRequirement::AutoApprove
     }
 
-    async fn execute(&self, _args: &str, ctx: &ToolContext) -> Result<ToolResult> {
+    async fn execute(&self, _args: &str, _ctx: &ToolContext) -> Result<ToolResult> {
         let tools = self.tools.read().ok().and_then(|t| t.clone());
         match tools {
             Some(t) => Ok(t.do_resume().await),

@@ -112,10 +112,10 @@ impl Prd {
         let mut current_story: Option<UserStory> = None;
         let mut in_criteria = false;
 
-        let story_header_re = Regex::new(r"^#{1,3}\s+(?:US-\d+[:\-\s]+|Story[:\-\s]+|Task[:\-\s]+)?(.+?)(?:\s*-\s*(\d+))?\s*$").unwrap();
+        let story_header_re = Regex::new(r"^#{1,3}\s+(.+?)\s*$").unwrap();
         let checkbox_re = Regex::new(r#"^\s*-\s*\[\s*[xX]?\s*\]\s*(.+)$"#).unwrap();
         let bullet_re = Regex::new(r#"^\s*[-*]\s+(.+)$"#).unwrap();
-        let priority_re = Regex::new(r"(?i)\*\*Priority:\*\*|Priority:?\s*(\d+)").unwrap();
+        let priority_re = Regex::new(r"(?i)priority\s*:?\s*(\d+)").unwrap();
 
         for line in content.lines() {
             let trimmed = line.trim();
@@ -129,26 +129,17 @@ impl Prd {
 
             if let Some(caps) = story_header_re.captures(trimmed) {
                 if let Some(m) = caps.get(1) {
-                    let title = m.as_str().trim();
-                    let title_lower = title.to_lowercase();
-                    let is_ignored = ["overview", "background", "context", "introduction", "requirements", "goals", "architecture"].iter().any(|&h| title_lower == h);
-                    if is_ignored {
-                        if let Some(story) = current_story.take() {
-                            prd.add_story(story);
-                        }
+                    let Some((title, priority)) = parse_story_header(m.as_str(), &priority_re) else {
                         continue;
-                    }
+                    };
 
                     if let Some(story) = current_story.take() {
                         prd.add_story(story);
                     }
-                    let priority = caps.get(2)
-                        .and_then(|m| m.as_str().parse().ok())
-                        .unwrap_or(1);
 
                     current_story = Some(UserStory {
                         id: prd.generate_next_id(),
-                        title: title.to_string(),
+                        title,
                         acceptance_criteria: Vec::new(),
                         priority,
                         passes: false,
@@ -274,5 +265,54 @@ impl Prd {
         } else {
             format!("feature/{}", slug)
         }
+    }
+}
+
+fn parse_story_header(header: &str, priority_re: &Regex) -> Option<(String, u8)> {
+    let trimmed = header.trim();
+    let lower = trimmed.to_lowercase();
+    let ignored = [
+        "overview",
+        "background",
+        "context",
+        "introduction",
+        "requirements",
+        "goals",
+        "architecture",
+    ];
+    if ignored.iter().any(|item| *item == lower) {
+        return None;
+    }
+
+    let (title_part, default_priority) = if let Some(rest) = trimmed.strip_prefix("US-") {
+        let rest = rest
+            .split_once(':')
+            .map(|(_, title)| title)
+            .or_else(|| rest.split_once('-').map(|(_, title)| title))
+            .unwrap_or(rest);
+        (rest.trim(), 1)
+    } else if lower.starts_with("story:") || lower.starts_with("story-") {
+        (trimmed[5..].trim_start_matches([':', '-']).trim(), 1)
+    } else if lower.starts_with("task:") || lower.starts_with("task-") {
+        (trimmed[4..].trim_start_matches([':', '-']).trim(), 1)
+    } else {
+        return None;
+    };
+
+    if title_part.is_empty() {
+        return None;
+    }
+
+    let priority = priority_re
+        .captures(trimmed)
+        .and_then(|caps| caps.get(1))
+        .and_then(|m| m.as_str().parse::<u8>().ok())
+        .unwrap_or(default_priority);
+
+    let title = priority_re.replace(title_part, "").trim().to_string();
+    if title.is_empty() {
+        None
+    } else {
+        Some((title, priority))
     }
 }

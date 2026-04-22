@@ -2,14 +2,15 @@ use std::path::PathBuf;
 
 pub fn detect_project_build_command(working_dir: &PathBuf) -> Option<(String, String)> {
     let markers: &[(&str, &str, &str)] = &[
-        ("package.json", "npm", "npm run build 2>&1 | head -30"),
-        ("package.json", "pnpm", "pnpm build 2>&1 | head -30"),
-        ("Cargo.toml", "cargo", "cargo build 2>&1 | tail -20"),
-        ("go.mod", "go", "go build ./... 2>&1 | tail -20"),
-        ("pom.xml", "maven", "mvn compile -q 2>&1 | tail -20"),
-        ("build.gradle", "gradle", "gradle build 2>&1 | tail -20"),
-        ("pyproject.toml", "python", "python -m py_compile . 2>&1 | head -10"),
-        ("requirements.txt", "python", "pip install -r requirements.txt 2>&1 | tail -5"),
+        ("pnpm-lock.yaml", "pnpm", "pnpm build"),
+        ("yarn.lock", "yarn", "yarn build"),
+        ("package.json", "npm", "npm run build"),
+        ("Cargo.toml", "cargo", "cargo build"),
+        ("go.mod", "go", "go build ./..."),
+        ("pom.xml", "maven", "mvn compile -q"),
+        ("build.gradle", "gradle", "gradle build"),
+        ("pyproject.toml", "python", "python -m py_compile ."),
+        ("requirements.txt", "python", "python -m py_compile ."),
     ];
 
     for (marker, _tool_name, cmd) in markers {

@@ -358,6 +358,64 @@ pub struct AgentHandle {
 }
 
 impl AgentLoop {
+    fn send_agent_event(&self, event: AgentEvent) {
+        if let Err(e) = self.event_tx.send(event) {
+            eprintln!("failed to send agent event: {}", e);
+        }
+    }
+
+    fn apply_ralph_progress_update(
+        &mut self,
+        story_id: String,
+        passes: bool,
+        learnings: String,
+    ) -> std::io::Result<()> {
+        let result = crate::ralph::ExecutionResult {
+            story_id: story_id.clone(),
+            success: passes,
+            modified_files: Vec::new(),
+            learnings: learnings.clone(),
+            used_commands: Vec::new(),
+            errors: Vec::new(),
+        };
+
+        let original_session = self.ralph_session.clone();
+        let original_loop = self.ralph_loop.clone();
+        let mut next_session = original_session.clone();
+        let mut next_loop = original_loop.clone();
+        let mut updated_any = false;
+
+        if let Some(ref mut loop_instance) = next_loop {
+            if passes {
+                loop_instance.mark_story_complete(&story_id, &result)?;
+            } else {
+                loop_instance.mark_story_failed(&story_id, &learnings)?;
+            }
+            updated_any = true;
+        }
+
+        if let Some(ref mut session) = next_session {
+            if let Err(e) = session.apply_execution_result(&result) {
+                if let Some(ref original_loop) = original_loop {
+                    let _ = original_loop.persist();
+                }
+                return Err(e);
+            }
+            updated_any = true;
+        }
+
+        if !updated_any {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "Ralph Loop is not active",
+            ));
+        }
+
+        self.ralph_session = next_session;
+        self.ralph_loop = next_loop;
+        Ok(())
+    }
+
     /// Create a new agent loop and its corresponding UI handle.
     pub fn new(
         config: Config,
@@ -626,27 +684,11 @@ impl AgentLoop {
                     self.handle_ralph_resume().await;
                 }
                 AgentCommand::UpdateRalphProgress { story_id, passes, learnings } => {
-                    if let Some(ref mut session) = self.ralph_session {
-                        if let Err(e) = session.update_progress(&story_id, passes, &learnings) {
-                            let _ = self.event_tx.send(AgentEvent::Error(format!(
-                                "Failed to update progress: {}", e
-                            )));
-                        }
-                    }
-                    if let Some(ref mut ralph_loop) = self.ralph_loop {
-                        let result = crate::ralph::main_loop::ExecutionResult {
-                            story_id: story_id.clone(),
-                            success: passes,
-                            modified_files: Vec::new(),
-                            learnings: learnings.clone(),
-                            used_commands: Vec::new(),
-                            errors: Vec::new(),
-                        };
-                        if passes {
-                            let _ = ralph_loop.mark_story_complete(&story_id, &result);
-                        } else {
-                            let _ = ralph_loop.mark_story_failed(&story_id, &learnings);
-                        }
+                    if let Err(e) = self.apply_ralph_progress_update(story_id, passes, learnings) {
+                        self.send_agent_event(AgentEvent::Error(format!(
+                            "Failed to update progress: {}",
+                            e
+                        )));
                     }
                 }
                 AgentCommand::Shutdown => break,
@@ -673,8 +715,9 @@ impl AgentLoop {
         let working_dir = match self.turn_runner.context.working_dir.try_read() {
             Ok(g) => g.clone(),
             Err(e) => {
-                let _ = self.event_tx.send(AgentEvent::Error(format!(
-                    "Failed to acquire working_dir lock: {}", e
+                self.send_agent_event(AgentEvent::Error(format!(
+                    "Failed to acquire working_dir lock: {}",
+                    e
                 )));
                 return;
             }
@@ -683,13 +726,13 @@ impl AgentLoop {
         let session = if resume_session {
             match RalphSession::get_or_create_session(&working_dir, None, None, None) {
                 Ok(s) => {
-                    let _ = self.event_tx.send(AgentEvent::TextDelta(
+                    self.send_agent_event(AgentEvent::TextDelta(
                         format!("**Resuming Ralph Session: {}**\n\n", s.id)
                     ));
                     s
                 }
                 Err(e) => {
-                    let _ = self.event_tx.send(AgentEvent::TextDelta(
+                    self.send_agent_event(AgentEvent::TextDelta(
                         format!("**No Ralph session to resume.**\n\nError: {}\n", e)
                     ));
                     return;
@@ -712,7 +755,7 @@ impl AgentLoop {
                 match Prd::from_prd_file(&full_path) {
                     Ok(p) => p,
                     Err(e) => {
-                        let _ = self.event_tx.send(AgentEvent::TextDelta(
+                        self.send_agent_event(AgentEvent::TextDelta(
                             format!("**Failed to load PRD file: {}**\n\n{}", full_path.display(), e)
                         ));
                         return;
@@ -721,7 +764,7 @@ impl AgentLoop {
             } else if let Some(ref desc) = task_description {
                 Prd::from_task_description(desc)
             } else {
-                let _ = self.event_tx.send(AgentEvent::TextDelta(
+                self.send_agent_event(AgentEvent::TextDelta(
                     "**Must provide either --prd or --task**\n".to_string()
                 ));
                 return;
@@ -765,7 +808,7 @@ impl AgentLoop {
             init_msg.push_str("All stories completed!\n");
         }
 
-        let _ = self.event_tx.send(AgentEvent::TextDelta(init_msg));
+        self.send_agent_event(AgentEvent::TextDelta(init_msg));
 
         let session_clone = session.clone();
         self.handle_send_message(format!(
@@ -792,13 +835,13 @@ impl AgentLoop {
 
     async fn handle_ralph_status(&mut self) {
         use crate::ralph::RalphSession;
-        use std::path::PathBuf;
 
         let working_dir = match self.turn_runner.context.working_dir.try_read() {
             Ok(g) => g.clone(),
             Err(e) => {
-                let _ = self.event_tx.send(AgentEvent::Error(format!(
-                    "Failed to acquire working_dir lock: {}", e
+                self.send_agent_event(AgentEvent::Error(format!(
+                    "Failed to acquire working_dir lock: {}",
+                    e
                 )));
                 return;
             }
@@ -821,7 +864,7 @@ impl AgentLoop {
                 pending.len(),
                 pending.iter().map(|s| format!("- **{}**: {}", s.id, s.title)).collect::<Vec<_>>().join("\n"),
             );
-            let _ = self.event_tx.send(AgentEvent::TextDelta(msg));
+            self.send_agent_event(AgentEvent::TextDelta(msg));
             return;
         }
 
@@ -847,10 +890,10 @@ impl AgentLoop {
                     pending.iter().map(|s| format!("- **{}**: {}", s.id, s.title)).collect::<Vec<_>>().join("\n"),
                     completed.iter().map(|s| format!("- **{}**: {} (passes: {})", s.id, s.title, s.passes)).collect::<Vec<_>>().join("\n"),
                 );
-                let _ = self.event_tx.send(AgentEvent::TextDelta(msg));
+                self.send_agent_event(AgentEvent::TextDelta(msg));
             }
             Ok(_) | Err(_) => {
-                let _ = self.event_tx.send(AgentEvent::TextDelta(
+                self.send_agent_event(AgentEvent::TextDelta(
                     "**No Ralph session found.**\n\nStart a new session with `/ralph <task description>`\n".to_string()
                 ));
             }
@@ -2188,8 +2231,6 @@ fn short_path(path: &str) -> String {
         _ => format!(".../{}/{}", parts[1], parts[0]),
     }
 }
-
-
 
 
 
