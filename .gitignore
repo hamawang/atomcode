@@ -1,3 +1,6 @@
+# Local tasks/ PRD and development docs (not pushed)
+tasks/
+
 # Build
 /target
 /runs
