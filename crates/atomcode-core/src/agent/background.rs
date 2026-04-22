@@ -59,9 +59,19 @@ async fn run_background_inner(
     let ctx = context.isolate().await;
     let permission = Box::new(AutoPermissionDecider::new(AutoPermissionMode::AcceptEdits));
 
+    // Build a minimal tool registry for background tasks — only file I/O tools.
+    // Excludes MCP tools and bash to keep the prompt small and responses fast.
+    let mut bg_tools = crate::tool::ToolRegistry::new();
+    let essential = ["read_file", "write_file", "edit_file", "glob", "grep", "list_directory", "search_replace"];
+    for name in &essential {
+        if let Some(tool) = tools.get_arc(name) {
+            bg_tools.register_arc(name.to_string(), tool);
+        }
+    }
+
     let mut runner = TurnRunner {
         provider,
-        tools,
+        tools: Arc::new(bg_tools),
         context: ctx,
         config,
         permission,
@@ -84,16 +94,14 @@ async fn run_background_inner(
     let mut last_text = String::new();
 
     for i in 0..MAX_BACKGROUND_TURNS {
-        // Send progress
-        let _ = progress_tx.send(AgentEvent::TextDelta(format!(
-            "\n  [background] turn {}/{}...", i + 1, MAX_BACKGROUND_TURNS
-        )));
+        eprintln!("[background] starting turn {}/{}...", i + 1, MAX_BACKGROUND_TURNS);
 
         let result = runner
             .run(&mut conversation, system_prompt, &event_tx, cancel.clone())
             .await;
 
         turns += 1;
+        eprintln!("[background] turn {} completed: {:?}", turns, std::mem::discriminant(&result));
 
         // Drain tool events for tracking
         while let Ok(_event) = event_rx.try_recv() {}
