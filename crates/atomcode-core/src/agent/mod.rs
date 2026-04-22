@@ -1545,6 +1545,9 @@ impl AgentLoop {
         }
         self.conversation.apply_compression(n_msgs, content);
         self.inject_post_compress_state();
+        // Measure removed count from actual before/after, not from n_msgs —
+        // that way if apply_compression's internal policy changes (e.g. keeps
+        // some system messages), the user-facing count stays accurate.
         let after_msgs = self.conversation.messages.len();
         let removed = before_msgs.saturating_sub(after_msgs);
         if let Err(e) = self.event_tx.send(AgentEvent::TextDelta(
@@ -2013,6 +2016,29 @@ mod post_compress_state_tests {
         let task_line = out.lines().find(|l| l.starts_with("TASK: ")).unwrap();
         let payload = &task_line["TASK: ".len()..];
         assert_eq!(payload.chars().count(), 200);
+    }
+
+    #[test]
+    fn task_truncation_exactly_at_boundary_is_noop() {
+        // Input of exactly 200 chars — chars().take(200) should pass it through.
+        let exact: String = "字".repeat(200);
+        let out = build_post_compress_state(&exact, &[], &[]).unwrap();
+        let task_line = out.lines().find(|l| l.starts_with("TASK: ")).unwrap();
+        let payload = &task_line["TASK: ".len()..];
+        assert_eq!(payload.chars().count(), 200);
+        assert_eq!(payload, exact);
+    }
+
+    #[test]
+    fn task_truncation_at_201_drops_exactly_one_char() {
+        // 201 chars → 200. Confirms truncation is char-boundary precise, not
+        // byte-boundary (which would splinter the last 3-byte "字").
+        let over: String = "字".repeat(201);
+        let out = build_post_compress_state(&over, &[], &[]).unwrap();
+        let task_line = out.lines().find(|l| l.starts_with("TASK: ")).unwrap();
+        let payload = &task_line["TASK: ".len()..];
+        assert_eq!(payload.chars().count(), 200);
+        assert!(payload.is_char_boundary(payload.len()));
     }
 
     #[test]

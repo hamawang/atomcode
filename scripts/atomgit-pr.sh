@@ -21,11 +21,15 @@ BASE="https://api.atomgit.com/api/v5"
 api() {
   local method=$1 path=$2
   shift 2
+  # Pass the auth header via stdin (-K -) so the token never appears in argv /
+  # `ps` output. `header = "..."` is curl's -K syntax.
   curl -sS -X "$method" \
-    -H "PRIVATE-TOKEN: $ATOMGIT_TOKEN" \
+    -K - \
     -H "Content-Type: application/json" \
     "$@" \
-    "$BASE$path"
+    "$BASE$path" <<EOF
+header = "PRIVATE-TOKEN: $ATOMGIT_TOKEN"
+EOF
 }
 
 cmd_list() {
