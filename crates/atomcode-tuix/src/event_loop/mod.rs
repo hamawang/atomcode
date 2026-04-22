@@ -1577,6 +1577,23 @@ fn handle_agent_event(
             state.completion_tokens += u.completion_tokens;
             state.cached_tokens += u.cached_tokens;
         }
+        AgentEvent::CompactionComplete { before, after } => {
+            renderer.render(UiLine::CommandOutput(format!(
+                "  Compacted: {} messages → {} messages\n",
+                before, after
+            )));
+            renderer.flush();
+        }
+        AgentEvent::BackgroundComplete { summary, files_edited, turns, success } => {
+            let status = if success { "completed" } else { "failed" };
+            let mut output = format!("  Background task {} ({} turns):\n", status, turns);
+            if !files_edited.is_empty() {
+                output.push_str(&format!("  Files edited: {}\n", files_edited.join(", ")));
+            }
+            output.push_str(&format!("  {}\n", summary));
+            renderer.render(UiLine::CommandOutput(output));
+            renderer.flush();
+        }
         AgentEvent::ContextStats { .. }
         | AgentEvent::SubAgentProgress { .. }
         | AgentEvent::WorkingDirChanged(_) => {}

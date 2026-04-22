@@ -324,6 +324,48 @@ pub(super) fn execute_slash_command(
                 });
             }
         }
+        "init" => {
+            let path = ctx.working_dir.join(".atomcode.md");
+            if path.exists() && arg != "--force" {
+                renderer.render(UiLine::Error(
+                    ".atomcode.md already exists. Use /init --force to overwrite.".to_string(),
+                ));
+            } else {
+                let content = atomcode_core::init::generate_project_instructions(&ctx.working_dir);
+                match std::fs::write(&path, &content) {
+                    Ok(()) => {
+                        renderer.render(UiLine::CommandOutput(format!(
+                            "  Created {}\n\n{}\n",
+                            path.display(),
+                            content
+                        )));
+                    }
+                    Err(e) => {
+                        renderer.render(UiLine::Error(format!("Failed to write .atomcode.md: {}", e)));
+                    }
+                }
+            }
+            renderer.flush();
+        }
+        "compact" => {
+            ctx.agent.cmd_tx.send(AgentCommand::CompactConversation).ok();
+            renderer.render(UiLine::CommandOutput("  Compacting conversation...\n".to_string()));
+            renderer.flush();
+        }
+        "background" => {
+            if arg.is_empty() {
+                renderer.render(UiLine::CommandOutput(
+                    "  Usage: /background \"task description\"\n".to_string(),
+                ));
+            } else {
+                ctx.agent.cmd_tx.send(AgentCommand::BackgroundTask(arg.to_string())).ok();
+                renderer.render(UiLine::CommandOutput(format!(
+                    "  Background task started: {}\n",
+                    arg
+                )));
+            }
+            renderer.flush();
+        }
         "mcp" => {
             handle_mcp(ctx, renderer);
         }

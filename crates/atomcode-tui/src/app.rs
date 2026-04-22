@@ -862,6 +862,17 @@ impl App {
                 };
                 self.conversation.push_delta(&line);
             }
+            AgentEvent::CompactionComplete { before, after } => {
+                self.conversation.push_delta(&format!(
+                    "\n  Compacted: {} messages → {} messages\n", before, after
+                ));
+            }
+            AgentEvent::BackgroundComplete { summary, turns, success, .. } => {
+                let status = if success { "completed" } else { "failed" };
+                self.conversation.push_delta(&format!(
+                    "\n  Background task {} ({} turns): {}\n", status, turns, summary
+                ));
+            }
         }
     }
 

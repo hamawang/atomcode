@@ -544,6 +544,17 @@ AgentEvent::SubAgentProgress { file, status } => {
                     eprintln!("[sub-agent] {} {}", file, status);
                 }
             }
+            AgentEvent::CompactionComplete { before, after } => {
+                if verbose {
+                    eprintln!("[compact] {} → {} messages", before, after);
+                }
+            }
+            AgentEvent::BackgroundComplete { summary, turns, success, .. } => {
+                if verbose {
+                    let status = if success { "ok" } else { "failed" };
+                    eprintln!("[background] {} ({} turns): {}", status, turns, summary);
+                }
+            }
         }
     }
 

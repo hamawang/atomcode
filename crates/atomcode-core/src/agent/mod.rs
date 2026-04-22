@@ -2,6 +2,7 @@
 //! calls LLM providers, executes tools, and communicates with the UI
 //! via channels. Decoupled from any TUI concerns.
 
+pub mod background;
 pub mod git_checkpoint;
 // pub mod knowledge; // removed: low-value cross-session memory, see git history
 pub mod sub_agent;
@@ -60,6 +61,10 @@ pub enum AgentCommand {
     SetMessages(Vec<crate::conversation::message::Message>),
     /// Set plan mode (read-only exploration, no edits).
     SetPlanMode(bool),
+    /// Manually trigger conversation compression.
+    CompactConversation,
+    /// Start a background agent task.
+    BackgroundTask(String),
     /// Shutdown the agent.
     Shutdown,
 }
@@ -154,6 +159,15 @@ pub enum AgentEvent {
     },
     /// Working directory changed.
     WorkingDirChanged(PathBuf),
+    /// Conversation compaction completed.
+    CompactionComplete { before: usize, after: usize },
+    /// Background task completed.
+    BackgroundComplete {
+        summary: String,
+        files_edited: Vec<String>,
+        turns: usize,
+        success: bool,
+    },
     /// Context budget stats for logging (not displayed, only written to datalog).
     ContextStats {
         system_tokens: usize,
@@ -581,6 +595,39 @@ impl AgentLoop {
                 }
                 AgentCommand::SetPlanMode(enabled) => {
                     self.plan_mode = enabled;
+                }
+                AgentCommand::CompactConversation => {
+                    let before = self.conversation.messages.len();
+                    let (content, n_msgs) = self.conversation.build_compression_content();
+                    if !content.is_empty() && n_msgs > 0 {
+                        self.conversation.apply_compression(n_msgs, content);
+                    }
+                    let after = self.conversation.messages.len();
+                    let _ = self.event_tx.send(AgentEvent::CompactionComplete { before, after });
+                }
+                AgentCommand::BackgroundTask(task) => {
+                    let provider = self.turn_runner.provider.clone();
+                    let tools = self.turn_runner.tools.clone();
+                    let context = self.turn_runner.context.clone();
+                    let config = self.config.clone();
+                    let event_tx = self.event_tx.clone();
+
+                    tokio::spawn(async move {
+                        let result = crate::agent::background::run_background_task(
+                            &task, provider, tools, context, config,
+                        ).await;
+                        match result {
+                            Ok(r) => { let _ = event_tx.send(r); }
+                            Err(e) => {
+                                let _ = event_tx.send(AgentEvent::BackgroundComplete {
+                                    summary: format!("Background task failed: {}", e),
+                                    files_edited: vec![],
+                                    turns: 0,
+                                    success: false,
+                                });
+                            }
+                        }
+                    });
                 }
                 AgentCommand::Shutdown => break,
             }
