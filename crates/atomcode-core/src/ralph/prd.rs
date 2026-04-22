@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use regex::Regex;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Prd {
@@ -111,6 +112,11 @@ impl Prd {
         let mut current_story: Option<UserStory> = None;
         let mut in_criteria = false;
 
+        let story_header_re = Regex::new(r"^#{1,3}\s+(.+?)(?:\s*-\s*(\d+))?\s*$").unwrap();
+        let checkbox_re = Regex::new(r#"^\s*-\s*\[\s*[xX]?\s*\]\s*(.+)$"#).unwrap();
+        let bullet_re = Regex::new(r#"^\s*[-*]\s+(.+)$"#).unwrap();
+        let priority_re = Regex::new(r"(?i)\*\*Priority:\*\*|Priority:?\s*(\d+)").unwrap();
+
         for line in content.lines() {
             let trimmed = line.trim();
 
@@ -121,46 +127,52 @@ impl Prd {
                 continue;
             }
 
-            if trimmed.starts_with("### ") || trimmed.starts_with("## ") {
-                if let Some(story) = current_story.take() {
-                    prd.add_story(story);
+            if let Some(caps) = story_header_re.captures(trimmed) {
+                if caps.get(1).is_some() {
+                    if let Some(story) = current_story.take() {
+                        prd.add_story(story);
+                    }
+                    let title = caps.get(1).unwrap().as_str().trim();
+                    let priority = caps.get(2)
+                        .and_then(|m| m.as_str().parse().ok())
+                        .unwrap_or(1);
+
+                    current_story = Some(UserStory {
+                        id: prd.generate_next_id(),
+                        title: title.to_string(),
+                        acceptance_criteria: Vec::new(),
+                        priority,
+                        passes: false,
+                        notes: String::new(),
+                    });
+                    in_criteria = false;
                 }
-                let title = trimmed.trim_start_matches("### ").trim_start_matches("## ").trim();
-                current_story = Some(UserStory {
-                    id: prd.generate_next_id(),
-                    title: title.to_string(),
-                    acceptance_criteria: Vec::new(),
-                    priority: 1,
-                    passes: false,
-                    notes: String::new(),
-                });
-                in_criteria = false;
-            } else if trimmed.starts_with("- [ ] ") || trimmed.starts_with("- [x] ") {
+            } else if let Some(caps) = checkbox_re.captures(trimmed) {
                 if let Some(ref mut story) = current_story {
-                    let criteria = trimmed
-                        .trim_start_matches("- [ ] ")
-                        .trim_start_matches("- [x] ")
-                        .trim();
-                    story.acceptance_criteria.push(criteria.to_string());
-                    if trimmed.starts_with("- [x] ") {
+                    let criteria = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+                    if !criteria.is_empty() {
+                        story.acceptance_criteria.push(criteria.to_string());
+                    }
+                    if trimmed.contains("[x]") || trimmed.contains("[X]") {
                         story.passes = true;
                     }
                 }
-            } else if trimmed == "**Acceptance Criteria:**" || trimmed == "## Acceptance Criteria" {
+            } else if trimmed.to_lowercase().contains("acceptance criteria") {
                 in_criteria = true;
             } else if let Some(ref mut story) = current_story {
-                if trimmed.starts_with("**Priority:**") || trimmed.starts_with("Priority:") {
-                    let priority_str = trimmed
-                        .trim_start_matches("**Priority:**")
-                        .trim_start_matches("Priority:")
-                        .trim();
+                if let Some(caps) = priority_re.captures(trimmed) {
+                    let priority_str = caps.get(1).map(|m| m.as_str()).unwrap_or("");
                     if let Ok(p) = priority_str.parse::<u8>() {
                         story.priority = p;
                     }
-                } else if in_criteria && (trimmed.starts_with("- ") || trimmed.starts_with("* ")) {
-                    let criteria = trimmed.trim_start_matches("- ").trim_start_matches("* ").trim();
-                    if !criteria.is_empty() && !criteria.starts_with("**") {
-                        story.acceptance_criteria.push(criteria.to_string());
+                } else if in_criteria {
+                    if let Some(caps) = bullet_re.captures(trimmed) {
+                        if let Some(criteria) = caps.get(1) {
+                            let c = criteria.as_str().trim();
+                            if !c.is_empty() && !c.starts_with("**") {
+                                story.acceptance_criteria.push(c.to_string());
+                            }
+                        }
                     }
                 }
             }

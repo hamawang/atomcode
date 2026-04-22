@@ -2171,7 +2171,66 @@ impl App {
                 self.conversation.finalize_stream();
             }
             _ if cmd.starts_with("/ralph start") => {
-                self.conversation.push_delta("正在启动 Ralph Loop...\n\n请稍候，我将解析你的命令并初始化循环。\n\n如果你想用自然语言启动，请直接告诉我任务描述，例如：\n- \"添加单元测试\"\n- \"实现用户登录功能\"\n\n或者提供 PRD 文件路径：\n- `/ralph start --prd tasks/prd.md`");
+                let arg = cmd.strip_prefix("/ralph start").unwrap_or("").trim();
+                let mut prd_path = None;
+                let mut task_description = None;
+                let mut max_iterations = None;
+                let mut completion_promise = None;
+                let mut auto_verify = false;
+
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                let mut i = 0;
+                while i < parts.len() {
+                    match parts[i] {
+                        "--prd" | "-p" => {
+                            if i + 1 < parts.len() {
+                                prd_path = Some(parts[i + 1].to_string());
+                                i += 2;
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        "--task" | "-t" => {
+                            if i + 1 < parts.len() {
+                                task_description = Some(parts[i + 1].to_string());
+                                i += 2;
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        "--max-iterations" | "-m" => {
+                            if i + 1 < parts.len() {
+                                max_iterations = parts[i + 1].parse().ok();
+                                i += 2;
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        "--completion-promise" | "-c" => {
+                            if i + 1 < parts.len() {
+                                completion_promise = Some(parts[i + 1].to_string());
+                                i += 2;
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        "--auto-verify" | "-a" => {
+                            auto_verify = true;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+
+                let _ = self.agent_handle.cmd_tx.send(AgentCommand::StartRalph {
+                    prd_path,
+                    task_description,
+                    max_iterations,
+                    completion_promise,
+                    auto_verify,
+                    resume_session: false,
+                });
+                self.conversation.push_delta("正在启动 Ralph Loop...\n");
                 self.conversation.finalize_stream();
             }
             _ if cmd.starts_with("/cd ") || cmd == "/cd" => {
