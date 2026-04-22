@@ -39,7 +39,9 @@ impl OpenAiProvider {
                 .unwrap_or_else(|| "https://api.openai.com/v1".to_string()),
             // Cap at 16K: prevents models from spending 250s on thinking
             // with zero visible output. CC uses fixed 16-32K, not proportional.
-            max_tokens: config.max_tokens.unwrap_or((config.context_window / 4).clamp(8_000, 16_384)),
+            max_tokens: config
+                .max_tokens
+                .unwrap_or((config.context_window / 4).clamp(8_000, 16_384)),
         })
     }
 
@@ -69,35 +71,45 @@ impl OpenAiProvider {
                         if tool_calls.is_empty() {
                             // No tool calls — send as plain assistant text
                             let t = text.as_deref().unwrap_or("");
-                            if t.is_empty() { return None; }
+                            if t.is_empty() {
+                                return None;
+                            }
                             return Some(json!({"role": "assistant", "content": t}));
                         }
                         let mut msg = json!({"role": "assistant"});
                         // Always include content field — some APIs (DeepSeek/SiliconFlow)
                         // reject messages without it even when tool_calls is present.
                         msg["content"] = json!(text.as_deref().unwrap_or(""));
-                        msg["tool_calls"] = json!(tool_calls.iter().map(|tc| {
-                            // Ensure arguments is valid JSON — some APIs reject invalid JSON strings.
-                            let args = if serde_json::from_str::<serde_json::Value>(&tc.arguments).is_ok() {
-                                tc.arguments.clone()
-                            } else {
-                                // Try repair; if still invalid, wrap as a simple object
-                                let repaired = repair_tool_args(&tc.arguments);
-                                if serde_json::from_str::<serde_json::Value>(&repaired).is_ok() {
-                                    repaired
-                                } else {
-                                    json!({"input": tc.arguments}).to_string()
-                                }
-                            };
-                            json!({
-                                "id": tc.id,
-                                "type": "function",
-                                "function": {
-                                    "name": tc.name,
-                                    "arguments": args,
-                                }
+                        msg["tool_calls"] = json!(tool_calls
+                            .iter()
+                            .map(|tc| {
+                                // Ensure arguments is valid JSON — some APIs reject invalid JSON strings.
+                                let args =
+                                    if serde_json::from_str::<serde_json::Value>(&tc.arguments)
+                                        .is_ok()
+                                    {
+                                        tc.arguments.clone()
+                                    } else {
+                                        // Try repair; if still invalid, wrap as a simple object
+                                        let repaired = repair_tool_args(&tc.arguments);
+                                        if serde_json::from_str::<serde_json::Value>(&repaired)
+                                            .is_ok()
+                                        {
+                                            repaired
+                                        } else {
+                                            json!({"input": tc.arguments}).to_string()
+                                        }
+                                    };
+                                json!({
+                                    "id": tc.id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": tc.name,
+                                        "arguments": args,
+                                    }
+                                })
                             })
-                        }).collect::<Vec<_>>());
+                            .collect::<Vec<_>>());
                         Some(msg)
                     }
                     MessageContent::ToolResult(r) => {
@@ -123,6 +135,39 @@ impl OpenAiProvider {
                 }
             })
             .collect()
+    }
+
+    fn build_request_body(
+        model: &str,
+        max_tokens: usize,
+        messages: &[Message],
+        tools: Option<&[ToolDef]>,
+    ) -> serde_json::Value {
+        let mut body = json!({
+            "model": model,
+            "messages": Self::format_messages(messages),
+            "stream": true,
+            "stream_options": { "include_usage": true },
+            "max_tokens": max_tokens,
+        });
+
+        if let Some(tool_defs) = tools {
+            if !tool_defs.is_empty() {
+                body["tools"] = json!(tool_defs
+                    .iter()
+                    .map(|td| json!({
+                        "type": "function",
+                        "function": {
+                            "name": td.name,
+                            "description": td.description,
+                            "parameters": td.parameters,
+                        }
+                    }))
+                    .collect::<Vec<_>>());
+            }
+        }
+
+        body
     }
 }
 
@@ -191,27 +236,7 @@ impl LlmProvider for OpenAiProvider {
         tools: Option<&[ToolDef]>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>> {
         let url = normalize_base_url(&self.base_url);
-        let mut body = json!({
-            "model": self.model,
-            "messages": Self::format_messages(messages),
-            "stream": true,
-            "stream_options": { "include_usage": true },
-            "max_tokens": self.max_tokens,
-        });
-
-        if let Some(tool_defs) = tools {
-            if !tool_defs.is_empty() {
-                body["tools"] = json!(tool_defs.iter().map(|td| json!({
-                    "type": "function",
-                    "function": {
-                        "name": td.name,
-                        "description": td.description,
-                        "parameters": td.parameters,
-                    }
-                })).collect::<Vec<_>>());
-                // Allow the model to decide whether to call multiple tools in parallel
-            }
-        }
+        let body = Self::build_request_body(&self.model, self.max_tokens, messages, tools);
 
         let request = self
             .client
@@ -237,9 +262,10 @@ impl LlmProvider for OpenAiProvider {
                 let status = response.status();
                 let resp_url = response.url().to_string();
                 let body = response.text().await.unwrap_or_default();
-                let _ = tx.send(Ok(StreamEvent::Error(
-                    format!("API error ({}) at `{}`:\n{}", status, resp_url, body),
-                )));
+                let _ = tx.send(Ok(StreamEvent::Error(format!(
+                    "API error ({}) at `{}`:\n{}",
+                    status, resp_url, body
+                ))));
                 return;
             }
 
@@ -256,12 +282,14 @@ impl LlmProvider for OpenAiProvider {
                 let chunk = match tokio::time::timeout(
                     std::time::Duration::from_secs(120),
                     byte_stream.next(),
-                ).await {
+                )
+                .await
+                {
                     Ok(Some(chunk)) => chunk,
                     Ok(None) => break, // stream ended
                     Err(_) => {
                         let _ = tx.send(Ok(StreamEvent::Error(
-                            "Stream timeout: no data received for 120 seconds".to_string()
+                            "Stream timeout: no data received for 120 seconds".to_string(),
                         )));
                         return;
                     }
@@ -295,10 +323,15 @@ impl LlmProvider for OpenAiProvider {
                             // usage in multiple chunks; we only want the final value.
                             if let Some(usage) = &chunk.usage {
                                 // Extract cached tokens from whichever field the provider uses
-                                let cached = usage.prompt_cache_hit_tokens
+                                let cached = usage
+                                    .prompt_cache_hit_tokens
                                     .or(usage.cached_tokens)
-                                    .or_else(|| usage.prompt_tokens_details.as_ref()
-                                        .and_then(|d| d.cached_tokens))
+                                    .or_else(|| {
+                                        usage
+                                            .prompt_tokens_details
+                                            .as_ref()
+                                            .and_then(|d| d.cached_tokens)
+                                    })
                                     .unwrap_or(0);
                                 last_usage = Some(crate::stream::TokenUsage {
                                     prompt_tokens: usage.prompt_tokens.unwrap_or(0),
@@ -322,7 +355,11 @@ impl LlmProvider for OpenAiProvider {
                                         let idx = tc.index.unwrap_or(0);
                                         // Grow the vec if this is a new tool call index
                                         while tool_calls.len() <= idx {
-                                            tool_calls.push((String::new(), String::new(), String::new()));
+                                            tool_calls.push((
+                                                String::new(),
+                                                String::new(),
+                                                String::new(),
+                                            ));
                                         }
                                         let entry = &mut tool_calls[idx];
                                         if let Some(id) = &tc.id {
@@ -338,7 +375,9 @@ impl LlmProvider for OpenAiProvider {
                                         if let Some(func) = &tc.function {
                                             if let Some(args) = &func.arguments {
                                                 entry.2.push_str(args);
-                                                let _ = tx.send(Ok(StreamEvent::ToolCallDelta(args.clone())));
+                                                let _ = tx.send(Ok(StreamEvent::ToolCallDelta(
+                                                    args.clone(),
+                                                )));
                                             }
                                         }
                                     }
@@ -357,11 +396,12 @@ impl LlmProvider for OpenAiProvider {
                                                         id: id.clone(),
                                                         name: name.clone(),
                                                         arguments: args.clone(),
-                                                    }
+                                                    },
                                                 )));
                                             }
                                             tool_calls.clear();
-                                            let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
+                                            let _ =
+                                                tx.send(Ok(StreamEvent::Done { truncated: false }));
                                             return;
                                         }
                                         "length" | "max_tokens" => {
@@ -378,15 +418,17 @@ impl LlmProvider for OpenAiProvider {
                                                         id: id.clone(),
                                                         name: name.clone(),
                                                         arguments: args.clone(),
-                                                    }
+                                                    },
                                                 )));
                                             }
                                             tool_calls.clear();
-                                            let _ = tx.send(Ok(StreamEvent::Done { truncated: true }));
+                                            let _ =
+                                                tx.send(Ok(StreamEvent::Done { truncated: true }));
                                             return;
                                         }
                                         "stop" | _ => {
-                                            let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
+                                            let _ =
+                                                tx.send(Ok(StreamEvent::Done { truncated: false }));
                                             return;
                                         }
                                     }
@@ -400,7 +442,9 @@ impl LlmProvider for OpenAiProvider {
             let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
         });
 
-        Ok(Box::pin(tokio_stream::wrappers::UnboundedReceiverStream::new(rx)))
+        Ok(Box::pin(
+            tokio_stream::wrappers::UnboundedReceiverStream::new(rx),
+        ))
     }
 
     fn model_name(&self) -> &str {
@@ -414,17 +458,16 @@ fn repair_tool_args(s: &str) -> String {
 
     // Remove markdown code fences
     if r.starts_with("```") {
-        r = r.lines().skip(1).collect::<Vec<_>>().join("\n");
-    }
-    if r.ends_with("```") {
-        r = r.strip_suffix("```").unwrap_or(&r).trim().to_string();
+        r = strip_code_fence(&r);
     }
 
     // Remove trailing commas before } or ]
     loop {
         let before = r.clone();
         r = r.replace(",}", "}").replace(",]", "]");
-        if r == before { break; }
+        if r == before {
+            break;
+        }
     }
 
     // Ensure wrapped in braces
@@ -432,14 +475,83 @@ fn repair_tool_args(s: &str) -> String {
         r = format!("{{{}}}", r);
     }
 
-    // Balance braces
-    let open = r.chars().filter(|c| *c == '{').count();
-    let close = r.chars().filter(|c| *c == '}').count();
-    for _ in 0..open.saturating_sub(close) {
-        r.push('}');
+    rebalance_curly_braces(&r)
+}
+
+fn strip_code_fence(s: &str) -> String {
+    let s = s.trim();
+    if !s.starts_with("```") {
+        return s.to_string();
     }
 
-    r
+    let body = s.strip_prefix("```").unwrap_or(s).trim();
+    let body = body.strip_suffix("```").unwrap_or(body).trim();
+
+    if let Some(newline_idx) = body.find('\n') {
+        return body[newline_idx + 1..].trim().to_string();
+    }
+
+    if let Some(space_idx) = body.find(char::is_whitespace) {
+        let first = body[..space_idx].trim();
+        let rest = body[space_idx..].trim();
+        if !rest.is_empty()
+            && !first.is_empty()
+            && first
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'))
+        {
+            return rest.to_string();
+        }
+    }
+
+    body.to_string()
+}
+
+fn rebalance_curly_braces(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for ch in s.chars() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match ch {
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push(ch);
+            }
+            '{' => {
+                depth += 1;
+                out.push(ch);
+            }
+            '}' => {
+                if depth > 0 {
+                    depth -= 1;
+                    out.push(ch);
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+
+    for _ in 0..depth {
+        out.push('}');
+    }
+
+    out
 }
 
 /// Normalize a user-provided base_url to always end with `/chat/completions`.
@@ -453,5 +565,267 @@ fn normalize_base_url(base: &str) -> String {
         base.to_string()
     } else {
         format!("{}/chat/completions", base)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::result_store::ToolResultRef;
+    use crate::tool::{ToolCall, ToolResult};
+    use serde_json::json;
+
+    #[test]
+    fn normalize_base_url_bare_host() {
+        assert_eq!(
+            normalize_base_url("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn normalize_base_url_trailing_slash() {
+        assert_eq!(
+            normalize_base_url("http://127.0.0.1:8000/v1/"),
+            "http://127.0.0.1:8000/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn normalize_base_url_full_path_preserved() {
+        assert_eq!(
+            normalize_base_url("https://api.openai.com/v1/chat/completions"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn repair_tool_args_handles_common_broken_json() {
+        assert_eq!(
+            repair_tool_args("```json\n{\"path\":\"a\",}\n```"),
+            "{\"path\":\"a\"}"
+        );
+        assert_eq!(repair_tool_args("\"path\":\"a\""), "{\"path\":\"a\"}");
+    }
+
+    #[test]
+    fn repair_tool_args_bare_kv_wrapped() {
+        assert_eq!(repair_tool_args("path:a"), "{path:a}");
+    }
+
+    #[test]
+    fn repair_tool_args_balances_unclosed_braces() {
+        assert_eq!(repair_tool_args("{\"a\": 1"), "{\"a\": 1}");
+    }
+
+    #[test]
+    fn repair_tool_args_strips_code_fence_edges_cleanly() {
+        assert_eq!(repair_tool_args("```json\n{\"a\":1}\n```"), "{\"a\":1}");
+    }
+
+    #[test]
+    fn repair_tool_args_empty_input() {
+        assert_eq!(repair_tool_args(""), "{}");
+    }
+
+    #[test]
+    fn repair_tool_args_already_valid_json() {
+        assert_eq!(repair_tool_args("{\"a\":1}"), "{\"a\":1}");
+    }
+
+    #[test]
+    fn repair_tool_args_no_newline_in_fence() {
+        assert_eq!(repair_tool_args("```json {\"a\":1} ```"), "{\"a\":1}");
+    }
+
+    #[test]
+    fn repair_tool_args_string_braces_not_counted() {
+        assert_eq!(repair_tool_args("{\"key\":\"a{b\"}"), "{\"key\":\"a{b\"}");
+    }
+
+    #[test]
+    fn repair_tool_args_excess_closing_braces() {
+        assert_eq!(repair_tool_args("{\"a\": 1}}"), "{\"a\": 1}");
+    }
+
+    #[test]
+    fn format_messages_skips_empty_text() {
+        let formatted = OpenAiProvider::format_messages(&[Message::new(Role::User, "   \n\t  ")]);
+
+        assert!(formatted.is_empty());
+    }
+
+    #[test]
+    fn format_messages_skips_tool_with_plain_text() {
+        let formatted = OpenAiProvider::format_messages(&[Message {
+            role: Role::Tool,
+            content: MessageContent::Text("ignored".into()),
+        }]);
+
+        assert!(formatted.is_empty());
+    }
+
+    #[test]
+    fn format_messages_skips_tool_result_with_empty_call_id() {
+        let tool_result = Message {
+            role: Role::Tool,
+            content: MessageContent::ToolResult(ToolResult {
+                call_id: String::new(),
+                output: "ignored".into(),
+                success: true,
+            }),
+        };
+        let tool_result_ref = Message {
+            role: Role::Tool,
+            content: MessageContent::ToolResultRef(ToolResultRef {
+                call_id: String::new(),
+                hash: "abc123".into(),
+                summary: "ignored".into(),
+                byte_size: 128,
+                success: true,
+            }),
+        };
+
+        let formatted = OpenAiProvider::format_messages(&[tool_result, tool_result_ref]);
+
+        assert!(formatted.is_empty());
+    }
+
+    #[test]
+    fn format_messages_assistant_with_tool_calls_text_none() {
+        let formatted = OpenAiProvider::format_messages(&[Message {
+            role: Role::Assistant,
+            content: MessageContent::AssistantWithToolCalls {
+                text: None,
+                tool_calls: vec![ToolCall {
+                    id: "call_1".into(),
+                    name: "read_file".into(),
+                    arguments: "{\"path\":\"src/main.rs\"}".into(),
+                }],
+            },
+        }]);
+
+        assert_eq!(formatted.len(), 1);
+        assert_eq!(formatted[0]["role"], "assistant");
+        assert_eq!(formatted[0]["content"], "");
+    }
+
+    #[test]
+    fn format_messages_skips_invalid_and_repairs_tool_calls() {
+        let messages = vec![
+            Message::new(Role::System, "system"),
+            Message::new(Role::User, "hello"),
+            Message {
+                role: Role::Tool,
+                content: MessageContent::Text("ignored".into()),
+            },
+            Message {
+                role: Role::Assistant,
+                content: MessageContent::AssistantWithToolCalls {
+                    text: Some("working".into()),
+                    tool_calls: vec![ToolCall {
+                        id: "call_1".into(),
+                        name: "read_file".into(),
+                        arguments: "```json\n{\"path\":\"src/main.rs\",}\n```".into(),
+                    }],
+                },
+            },
+            Message {
+                role: Role::Tool,
+                content: MessageContent::ToolResult(ToolResult {
+                    call_id: "call_1".into(),
+                    output: "file contents".into(),
+                    success: true,
+                }),
+            },
+        ];
+
+        let formatted = OpenAiProvider::format_messages(&messages);
+
+        assert_eq!(formatted.len(), 4);
+        assert_eq!(formatted[0], json!({"role": "system", "content": "system"}));
+        assert_eq!(formatted[1], json!({"role": "user", "content": "hello"}));
+        assert_eq!(formatted[2]["role"], "assistant");
+        assert_eq!(formatted[2]["content"], "working");
+        assert_eq!(
+            formatted[2]["tool_calls"][0]["function"]["arguments"],
+            "{\"path\":\"src/main.rs\"}"
+        );
+        assert_eq!(
+            formatted[3],
+            json!({
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "content": "file contents",
+            })
+        );
+    }
+
+    #[test]
+    fn format_messages_tool_result_ref_maps_to_summary() {
+        let messages = vec![Message {
+            role: Role::Tool,
+            content: MessageContent::ToolResultRef(ToolResultRef {
+                call_id: "call_1".into(),
+                hash: "abc123".into(),
+                summary: "short summary".into(),
+                byte_size: 2048,
+                success: true,
+            }),
+        }];
+
+        let formatted = OpenAiProvider::format_messages(&messages);
+
+        assert_eq!(
+            formatted,
+            vec![json!({
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "content": "short summary",
+            })]
+        );
+    }
+
+    #[test]
+    fn build_request_body_includes_tools_only_when_present() {
+        let messages = vec![Message::new(Role::User, "hello")];
+        let tools = vec![ToolDef {
+            name: "grep",
+            description: "Search project".into(),
+            parameters: json!({"type": "object"}),
+        }];
+
+        let with_tools =
+            OpenAiProvider::build_request_body("gpt-4.1", 8192, &messages, Some(&tools));
+        let without_tools = OpenAiProvider::build_request_body("gpt-4.1", 8192, &messages, None);
+
+        assert_eq!(with_tools["model"], "gpt-4.1");
+        assert_eq!(with_tools["max_tokens"], 8192);
+        assert_eq!(
+            with_tools["messages"][0],
+            json!({"role": "user", "content": "hello"})
+        );
+        assert_eq!(with_tools["tools"][0]["type"], "function");
+        assert_eq!(with_tools["tools"][0]["function"]["name"], "grep");
+        assert!(without_tools.get("tools").is_none());
+    }
+
+    #[test]
+    fn build_request_body_includes_stream_options() {
+        let messages = vec![Message::new(Role::User, "hello")];
+        let body = OpenAiProvider::build_request_body("gpt-4.1", 8192, &messages, None);
+
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+    }
+
+    #[test]
+    fn build_request_body_ignores_empty_tools_list() {
+        let messages = vec![Message::new(Role::User, "hello")];
+        let tools: [ToolDef; 0] = [];
+
+        let body = OpenAiProvider::build_request_body("gpt-4.1", 8192, &messages, Some(&tools));
+
+        assert!(body.get("tools").is_none());
     }
 }
