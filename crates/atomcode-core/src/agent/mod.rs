@@ -40,6 +40,11 @@ use crate::turn::runner::TurnRunner;
 pub enum AgentCommand {
     /// User sent a message (may include attached file content).
     SendMessage(String),
+    /// User sent a message with attached images (vision/multimodal).
+    SendMessageWithImages {
+        text: String,
+        images: Vec<crate::conversation::message::ImageContent>,
+    },
     /// Cancel current operation.
     Cancel,
     /// Approve a pending tool call.
@@ -527,6 +532,9 @@ impl AgentLoop {
                 AgentCommand::SendMessage(content) => {
                     self.handle_send_message(content).await;
                 }
+                AgentCommand::SendMessageWithImages { text, images } => {
+                    self.handle_send_message_with_images(text, images).await;
+                }
                 AgentCommand::Cancel => {
                     self.cancel_token.cancel();
                     self.cancel_token = CancellationToken::new();
@@ -766,6 +774,72 @@ impl AgentLoop {
         let _ = self
             .event_tx
             .send(AgentEvent::PhaseChange(AgentPhase::Thinking));
+
+        self.run_turn_loop().await;
+    }
+
+    /// Handle a user message with attached images.
+    /// Reuses handle_send_message for all the bookkeeping, then replaces the
+    /// last Text message with a UserWithImages message before running the loop.
+    async fn handle_send_message_with_images(
+        &mut self,
+        text: String,
+        images: Vec<crate::conversation::message::ImageContent>,
+    ) {
+        // Run normal send_message to do all bookkeeping (compression, diagnostics, etc.)
+        // This adds the text as a Text message and calls run_turn_loop.
+        // But we need to intercept BEFORE run_turn_loop to swap the message type.
+        //
+        // Simplest approach: call handle_send_message which adds Text + runs loop.
+        // Instead, we replicate the setup then add UserWithImages.
+
+        use crate::conversation::message::{Message, MessageContent, Role};
+
+        // Do the same setup as handle_send_message
+        self.current_task = text.clone();
+        self.discipline_state.is_negative_feedback = false;
+
+        let wd = self.turn_runner.context.working_dir.try_read()
+            .map(|g| g.clone()).unwrap_or_default();
+        self.last_checkpoint = git_checkpoint::create_checkpoint(&wd);
+
+        let ctx_window = self.config.providers
+            .get(&self.config.default_provider)
+            .map(|p| p.context_window).unwrap_or(128000);
+        self.turn_runner.context.ctx_budget_hint.store(
+            ctx_window, std::sync::atomic::Ordering::Relaxed,
+        );
+
+        // Task boundary compression
+        if self.conversation.messages.len() > 12 {
+            let (content, n_msgs) = self.conversation.build_compression_content();
+            if !content.is_empty() && n_msgs > 0 {
+                self.conversation.apply_compression(n_msgs, content);
+            }
+        }
+
+        // Add UserWithImages message instead of plain Text
+        self.conversation.messages.push(Message {
+            role: Role::User,
+            content: MessageContent::UserWithImages { text, images },
+        });
+
+        // Reset turn state
+        self.turn_tokens = 0;
+        self.tool_call_count = 0;
+        self.turn_count = 0;
+        self.retry_count = 0;
+        self.discipline_state.recent_calls.clear();
+        self.prev_turn_edited_files = self.files_edited_this_turn.clone();
+        self.files_read_this_turn.clear();
+        self.files_edited_this_turn.clear();
+        self.turn_runner.recently_edited_files.clear();
+        self.session_files.clear();
+        self.turn_start = Some(Instant::now());
+        self.cancel_token = CancellationToken::new();
+
+        self.phase = AgentPhase::Thinking;
+        let _ = self.event_tx.send(AgentEvent::PhaseChange(AgentPhase::Thinking));
 
         self.run_turn_loop().await;
     }

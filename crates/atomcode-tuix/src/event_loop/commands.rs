@@ -324,6 +324,36 @@ pub(super) fn execute_slash_command(
                 });
             }
         }
+        "settings" => {
+            let statuses = atomcode_core::settings::Settings::load_merged(&ctx.working_dir);
+            let mut output = String::new();
+            output.push_str("  Permissions:\n");
+            if statuses.permissions.allow.is_empty() && statuses.permissions.deny.is_empty() {
+                output.push_str("    (none configured)\n");
+            } else {
+                if !statuses.permissions.allow.is_empty() {
+                    output.push_str(&format!("    allow: {}\n", statuses.permissions.allow.join(", ")));
+                }
+                if !statuses.permissions.deny.is_empty() {
+                    output.push_str(&format!("    deny:  {}\n", statuses.permissions.deny.join(", ")));
+                }
+            }
+            output.push_str("\n  Hooks:\n");
+            if statuses.hooks.pre_tool_use.is_empty() && statuses.hooks.post_tool_use.is_empty() {
+                output.push_str("    (none configured)\n");
+            } else {
+                for h in &statuses.hooks.pre_tool_use {
+                    output.push_str(&format!("    PreToolUse [{}]: {}\n", h.matcher, h.command));
+                }
+                for h in &statuses.hooks.post_tool_use {
+                    output.push_str(&format!("    PostToolUse [{}]: {}\n", h.matcher, h.command));
+                }
+            }
+            output.push_str(&format!("\n  Global: {}\n", atomcode_core::settings::Settings::global_path().display()));
+            output.push_str(&format!("  Project: {}\n", atomcode_core::settings::Settings::project_path(&ctx.working_dir).display()));
+            renderer.render(UiLine::CommandOutput(output));
+            renderer.flush();
+        }
         "init" => {
             let path = ctx.working_dir.join(".atomcode.md");
             if path.exists() && arg != "--force" {

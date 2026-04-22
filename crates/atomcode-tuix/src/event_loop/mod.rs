@@ -1147,11 +1147,28 @@ fn handle_idle_key(
                 }
             } else {
                 ctx.history.push(line.clone());
-                ctx.agent.cmd_tx.send(AgentCommand::SendMessage(expanded)).ok();
+                // Check if the message contains image file paths — if so, encode and send as vision
+                let images = extract_image_paths(&expanded, &ctx.working_dir);
+                if images.is_empty() {
+                    ctx.agent.cmd_tx.send(AgentCommand::SendMessage(expanded)).ok();
+                } else {
+                    ctx.agent.cmd_tx.send(AgentCommand::SendMessageWithImages {
+                        text: expanded,
+                        images,
+                    }).ok();
+                }
                 app.state.on_submit();
             }
         }
         BufferResult::Exit => {
+            // Auto-cleanup worktree on exit
+            if let Some(ref origin) = ctx.worktree_origin {
+                let wt_path = ctx.working_dir.clone();
+                let _ = std::process::Command::new("git")
+                    .args(["worktree", "remove", &wt_path.to_string_lossy()])
+                    .current_dir(origin)
+                    .output();
+            }
             ctx.agent.cmd_tx.send(AgentCommand::Shutdown).ok();
         }
     }
@@ -1747,6 +1764,39 @@ pub(crate) fn format_tool_detail(name: &str, args_json: &str) -> String {
             String::new()
         }
     }
+}
+
+/// Extract image file paths from user input and encode them as ImageContent.
+/// Detects paths ending in image extensions (png/jpg/jpeg/gif/webp) that exist on disk.
+fn extract_image_paths(
+    text: &str,
+    working_dir: &std::path::Path,
+) -> Vec<atomcode_core::conversation::message::ImageContent> {
+    let mut images = Vec::new();
+    for word in text.split_whitespace() {
+        // Strip quotes
+        let path_str = word.trim_matches(|c: char| c == '"' || c == '\'' || c == '`');
+        let path = if std::path::Path::new(path_str).is_absolute() {
+            std::path::PathBuf::from(path_str)
+        } else if path_str.starts_with('~') {
+            if let Some(home) = crate::platform::home_dir() {
+                home.join(path_str.strip_prefix("~/").unwrap_or(&path_str[1..]))
+            } else {
+                continue;
+            }
+        } else {
+            working_dir.join(path_str)
+        };
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if atomcode_core::vision::is_image_extension(ext) && path.exists() {
+                match atomcode_core::vision::encode_image_file(&path) {
+                    Ok(img) => images.push(img),
+                    Err(e) => eprintln!("[vision] failed to encode {}: {}", path.display(), e),
+                }
+            }
+        }
+    }
+    images
 }
 
 pub(crate) fn summarise(output: &str) -> String {
