@@ -290,7 +290,7 @@ impl RalphLoop {
         result: &ExecutionResult,
     ) -> std::io::Result<()> {
         self.prd.mark_complete(story_id, &result.learnings);
-        let _ = self.prd.save(&Prd::prd_path(&self.working_dir));
+        self.progress.save(&Prd::progress_path(&self.working_dir))?;
 
         let story = self
             .prd
