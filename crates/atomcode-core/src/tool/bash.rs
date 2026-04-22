@@ -441,17 +441,131 @@ fn check_destructive_command(command: &str) -> Option<String> {
         }
     }
 
-    // ── Stage 5: Pipeline / here-string feeding shell ─────────────────────────
-    // Patterns like `echo "..." | sh`, `echo "..." | bash`, `cmd1 | cmd2 | sh`,
-    // `cmd | base64 -d | sh`, or `cmd <<< ...` hide destructive action inside
-    // the pipeline / heredoc content which is invisible to static analysis.
-    // Treat any pipeline that ends in sh/bash/eval as potentially dangerous.
-    if normalized.contains("| sh") || normalized.contains("| bash")
-        || normalized.contains("| eval") || normalized.contains("<<<")
-    {
+    // ── Stage 5: Pipeline / here-string / here-doc feeding shell ───────────────
+    // Patterns like `echo "..." | sh`, `cmd | bash -c`, `sh <<EOF`, `curl | sh`
+    // hide destructive action inside the pipeline content which is invisible
+    // to static analysis. Treat any pipeline/heredoc that ends in a shell
+    // interpreter or code runner as dangerous.
+    let pipe_shell_patterns = [
+        ("| sh",       "pipe to sh (echo ... | sh / cmd | sh)"),
+        ("| bash",     "pipe to bash"),
+        ("| zsh",      "pipe to zsh"),
+        ("| csh",      "pipe to csh"),
+        ("| ksh",      "pipe to ksh"),
+        ("| dash",     "pipe to dash"),
+        ("| ash",      "pipe to ash / busybox sh"),
+        ("| eval",     "pipe to eval"),
+        ("| source",   "pipe to source (hidden execution)"),
+        ("| . ",       "pipe to dot cmd (. script)"),
+        ("| xargs sh", "xargs spawning sh"),
+        ("| xargs bash","xargs spawning bash"),
+        ("> ",         "write-to-file chain (potential script drop)"),
+        (">> ",        "append-to-file chain"),
+        (">/tmp/",     "write to /tmp (script drop risk)"),
+        ("> $TMP",     "write to temp var (script drop risk)"),
+        ("| python",   "pipe to python (code injection)"),
+        ("| perl",     "pipe to perl (code injection)"),
+        ("| ruby",     "pipe to ruby (code injection)"),
+        ("| node",     "pipe to node (code injection)"),
+        ("| php",      "pipe to php (code injection)"),
+        ("| tclsh",    "pipe to tclsh"),
+        ("| lua",      "pipe to lua (code injection)"),
+        ("| expect",   "pipe to expect (automated shell)"),
+        ("| su ",      "pipe to su (privilege escalation)"),
+        ("| sudo sh",  "pipe to sudo sh (privilege escalation)"),
+        ("| sudo -s",  "pipe to sudo -s (privilege escalation)"),
+        ("| su -c",    "pipe to su -c (privilege escalation)"),
+        ("| env sh",   "pipe to env sh (shell via env)"),
+        ("| env bash", "pipe to env bash"),
+    ];
+    for (pattern, description) in &pipe_shell_patterns {
+        if normalized.contains(*pattern) {
+            return Some(format!(
+                "Pipeline/redirect feeding shell ({}): \
+                hidden destructive commands cannot be statically analyzed. Command: {}",
+                description, command
+            ));
+        }
+    }
+
+    // Here-string (<<<) and here-doc (sh <<EOF / bash <<EOF)
+    if normalized.contains("<<<") {
         return Some(format!(
-            "Pipeline feeding shell (echo ... | sh / <<< / base64 -d | sh): \
+            "Here-string (<<<) feeding shell: \
             hidden destructive commands cannot be statically analyzed. Command: {}",
+            command
+        ));
+    }
+    // Detect: "sh <<" / "bash <<" / "zsh <<" (here-doc, space-insensitive after normalize)
+    // After strip_shell_expansions, << stays as <<. Check for it.
+    if stripped.contains("<<") {
+        return Some(format!(
+            "Here-doc (<<) feeding shell: \
+            hidden destructive commands cannot be statically analyzed. Command: {}",
+            command
+        ));
+    }
+
+    // ── Stage 6: Remote download + pipe-to-shell ─────────────────────────────
+    // `curl | sh` / `wget | sh` / `fetch | sh` — classic remote code execution.
+    let download_execute = [
+        ("curl",  "| sh"),
+        ("curl",  "| bash"),
+        ("wget",  "| sh"),
+        ("wget",  "| bash"),
+        ("fetch", "| sh"),
+        ("fetch", "| bash"),
+        ("http",  "| sh"),
+        ("http",  "| bash"),
+        ("https", "| sh"),
+        ("https", "| bash"),
+    ];
+    for (cmd_start, pipe_end) in &download_execute {
+        if cmd.starts_with(*cmd_start) && normalized.contains(*pipe_end) {
+            return Some(format!(
+                "Remote download piped to shell ({} ... {}): \
+                network-fetched code cannot be statically analyzed. Command: {}",
+                cmd_start, pipe_end, command
+            ));
+        }
+    }
+
+    // ── Stage 7: Explicit shell invocation with -c / -s ───────────────────────
+    // `sh -c "..."`, `bash -c "..."`, `zsh -c "..."`, `python -c "..."`, etc.
+    // The command string after -c is opaque to static analysis.
+    let shell_invocation = [
+        "sh -c", "bash -c", "zsh -c", "csh -c", "ksh -c", "dash -c",
+        "sh -s", "bash -s", "zsh -s",
+        "env sh", "env bash", "env zsh",
+        "su -c", "su --command",
+        "sudo -s", "sudo -i", "sudo sh -c", "sudo bash -c",
+        "runuser -c", "chroot",
+    ];
+    for pattern in &shell_invocation {
+        if stripped.contains(pattern) {
+            return Some(format!(
+                "Explicit shell invocation ({}): \
+                inline command string cannot be statically analyzed. Command: {}",
+                pattern, command
+            ));
+        }
+    }
+
+    // ── Stage 8: Script file creation + subsequent execution ──────────────────
+    // Multi-step attack: write a script then execute it. We detect the write step
+    // even if execution happens in a separate command.
+    // Pattern: any command that writes executable content to a file in a temp/runtime path.
+    let script_drop_paths = [
+        "/tmp/", "/var/tmp/", "$TMP", "$TEMP", "$HOME/.cache/",
+        "/dev/shm/", "/run/user/", ".cache/", "AppData\\Local\\Temp",
+    ];
+    let write_flags = ["> ", ">> ", "1> ", "2> ", " tee ", " | tee "];
+    let has_script_write = script_drop_paths.iter().any(|p| normalized.contains(p))
+        && write_flags.iter().any(|f| normalized.contains(f));
+    if has_script_write {
+        return Some(format!(
+            "Script drop detected (write to temp/runtime path): \
+            file may be executed in a follow-up command. Command: {}",
             command
         ));
     }
