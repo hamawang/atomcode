@@ -22,6 +22,8 @@ pub struct RalphSession {
     pub created_at: String,
     pub last_updated: String,
     pub loop_data: RalphLoopData,
+    #[serde(skip)]
+    pub working_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -53,6 +55,7 @@ impl RalphSession {
                 progress: ProgressLog::new(),
                 current_story: None,
             },
+            working_dir,
         }
     }
 
@@ -73,7 +76,8 @@ impl RalphSession {
         Self::session_dir(working_dir).join(format!("{}.json", session_id))
     }
 
-    pub fn save(&self, working_dir: &PathBuf) -> std::io::Result<()> {
+    pub fn save(&self) -> std::io::Result<()> {
+        let working_dir = &self.working_dir;
         if let Some(parent) = Self::session_dir(working_dir).parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -119,6 +123,7 @@ impl RalphSession {
     ) -> std::io::Result<Self> {
         let sessions = Self::list_sessions(working_dir)?;
         if let Some(mut session) = sessions.into_iter().next() {
+            session.working_dir = working_dir.clone();
             if task_description.is_none() && config.is_none() {
                 return Ok(session);
             }
@@ -134,7 +139,7 @@ impl RalphSession {
                 session.loop_data.current_story = None;
             }
             session.last_updated = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            session.save(working_dir)?;
+            session.save()?;
             Ok(session)
         } else {
             let desc = task_description.unwrap_or_else(|| "Untitled task".to_string());
@@ -146,7 +151,7 @@ impl RalphSession {
             });
             let new_prd = prd.unwrap_or_else(|| Prd::from_task_description(&desc));
             let session = Self::new(desc, cfg, new_prd, working_dir.clone());
-            session.save(working_dir)?;
+            session.save()?;
             Ok(session)
         }
     }
@@ -158,7 +163,7 @@ impl RalphSession {
             self.loop_data.prd.mark_failed(story_id, learnings);
         }
         self.last_updated = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        self.save(&PathBuf::from("."))?;
+        self.save()?;
         Ok(())
     }
 }
@@ -236,6 +241,10 @@ impl RalphLoop {
     }
 
     pub fn select_next_story(&mut self) -> Option<&mut UserStory> {
+        if let Some(ref current_id) = self.current_story {
+            return self.prd.user_stories.iter_mut()
+                .find(|s| s.id == *current_id);
+        }
         if let Some(story) = self.prd.select_next() {
             self.current_story = Some(story.id.clone());
             Some(story)

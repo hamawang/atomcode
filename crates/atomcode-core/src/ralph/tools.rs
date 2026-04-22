@@ -12,6 +12,29 @@ use super::prd::Prd;
 use super::progress::ProgressLog;
 use crate::tool::{Tool, ToolContext, ToolDef, ToolResult};
 
+fn parse_command(input: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut in_quotes = false;
+    let mut current = String::new();
+
+    for ch in input.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ' ' if !in_quotes => {
+                if !current.is_empty() {
+                    result.push(current.clone());
+                    current.clear();
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        result.push(current);
+    }
+    result
+}
+
 fn run_verification(working_dir: &PathBuf, commands: &[String]) -> (bool, String) {
     let mut all_passed = true;
     let mut output = String::new();
@@ -19,12 +42,12 @@ fn run_verification(working_dir: &PathBuf, commands: &[String]) -> (bool, String
     for cmd in commands {
         output.push_str(&format!("$ {}\n", cmd));
 
-        let parts: Vec<&str> = cmd.split_whitespace().collect();
+        let parts = parse_command(cmd);
         if parts.is_empty() {
             continue;
         }
 
-        let (program, args) = (parts[0], &parts[1..]);
+        let (program, args) = (parts[0].as_str(), &parts[1..]);
 
         let result = Command::new(program)
             .current_dir(working_dir)

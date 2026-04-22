@@ -640,9 +640,15 @@ impl AgentLoop {
         use crate::ralph::{RalphLoop, RalphSession, SessionConfig, Prd};
         use std::path::PathBuf;
 
-        let working_dir = self.turn_runner.context.working_dir.try_read()
-            .map(|g| g.clone())
-            .unwrap_or_else(|_| PathBuf::from("."));
+        let working_dir = match self.turn_runner.context.working_dir.try_read() {
+            Ok(g) => g.clone(),
+            Err(e) => {
+                let _ = self.event_tx.send(AgentEvent::Error(format!(
+                    "Failed to acquire working_dir lock: {}", e
+                )));
+                PathBuf::from(".")
+            }
+        };
 
         let session = if resume_session {
             match RalphSession::get_or_create_session(&working_dir, None, None, None) {
@@ -758,9 +764,15 @@ impl AgentLoop {
         use crate::ralph::RalphSession;
         use std::path::PathBuf;
 
-        let working_dir = self.turn_runner.context.working_dir.try_read()
-            .map(|g| g.clone())
-            .unwrap_or_else(|_| PathBuf::from("."));
+        let working_dir = match self.turn_runner.context.working_dir.try_read() {
+            Ok(g) => g.clone(),
+            Err(e) => {
+                let _ = self.event_tx.send(AgentEvent::Error(format!(
+                    "Failed to acquire working_dir lock: {}", e
+                )));
+                PathBuf::from(".")
+            }
+        };
 
         match RalphSession::list_sessions(&working_dir) {
             Ok(sessions) if !sessions.is_empty() => {
