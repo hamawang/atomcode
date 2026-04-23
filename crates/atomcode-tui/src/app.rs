@@ -23,10 +23,11 @@ use crate::provider_manager::{ManagerAction, ProviderManager};
 pub struct TextSelection {
     /// Whether a drag is currently in progress.
     pub dragging: bool,
-    /// Start position (column, row) in terminal coordinates.
-    pub start: (u16, u16),
-    /// End position (column, row) in terminal coordinates.
-    pub end: (u16, u16),
+    /// Start position (column, content_line).
+    /// content_line is an index into render_cache, not a screen row.
+    pub start: (u16, usize),
+    /// End position (column, content_line).
+    pub end: (u16, usize),
     /// Whether there is a completed (non-empty) selection to highlight.
     pub has_selection: bool,
 }
@@ -42,7 +43,7 @@ impl TextSelection {
     }
 
     /// Normalize start/end so start <= end in reading order.
-    pub fn normalized(&self) -> ((u16, u16), (u16, u16)) {
+    pub fn normalized(&self) -> ((u16, usize), (u16, usize)) {
         if self.start.1 < self.end.1 || (self.start.1 == self.end.1 && self.start.0 <= self.end.0) {
             (self.start, self.end)
         } else {
@@ -2197,7 +2198,6 @@ impl App {
         match mouse.kind {
             // ── Scroll wheel ──
             MouseEventKind::ScrollUp => {
-                let old_scroll = self.scroll_offset;
                 let vh = self.last_viewport_height as usize;
                 if self.at_bottom {
                     let max_scroll = self.last_total_lines.saturating_sub(vh);
@@ -2206,32 +2206,30 @@ impl App {
                 } else {
                     self.scroll_offset = self.scroll_offset.saturating_sub(3);
                 }
-                // Selection follows content: content moves up → selection moves down
-                let delta = self.scroll_offset as i32 - old_scroll as i32;
-                self.shift_selection_rows(delta);
             }
             MouseEventKind::ScrollDown => {
-                let old_scroll = self.scroll_offset;
                 let vh = self.last_viewport_height as usize;
                 let max_scroll = self.last_total_lines.saturating_sub(vh);
                 self.scroll_offset = (self.scroll_offset + 3).min(max_scroll);
                 if self.scroll_offset >= max_scroll {
                     self.at_bottom = true;
                 }
-                // Selection follows content: content moves down → selection moves up
-                let delta = self.scroll_offset as i32 - old_scroll as i32;
-                self.shift_selection_rows(delta);
             }
             // ── Left-click drag selection ──
+            // Store content-line indices so the selection sticks to text
+            // regardless of scroll position.
             MouseEventKind::Down(MouseButton::Left) => {
                 self.selection.dragging = true;
                 self.selection.has_selection = false;
-                self.selection.start = (mouse.column, mouse.row);
-                self.selection.end = (mouse.column, mouse.row);
+                let content_line = (mouse.row.saturating_sub(1)) as usize + self.effective_scroll();
+                self.selection.start = (mouse.column, content_line);
+                self.selection.end = (mouse.column, content_line);
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 if self.selection.dragging {
-                    self.selection.end = (mouse.column, mouse.row);
+                    let content_line =
+                        (mouse.row.saturating_sub(1)) as usize + self.effective_scroll();
+                    self.selection.end = (mouse.column, content_line);
                     self.selection.has_selection = self.selection.start != self.selection.end;
                 }
             }
@@ -2264,32 +2262,6 @@ impl App {
         }
     }
 
-    /// Shift selection rows by delta (positive = down, negative = up).
-    /// If the selection moves completely out of the chat area, clear it.
-    fn shift_selection_rows(&mut self, delta: i32) {
-        if !self.selection.has_selection && !self.selection.dragging {
-            return;
-        }
-        let chat_top: i32 = 1; // row 0 = status bar
-        let chat_bottom: i32 = (self.last_input_y as i32).saturating_sub(1);
-
-        let new_start_row = (self.selection.start.1 as i32) + delta;
-        let new_end_row = (self.selection.end.1 as i32) + delta;
-
-        // If both endpoints are outside the chat area, clear the selection
-        if (new_start_row < chat_top && new_end_row < chat_top)
-            || (new_start_row > chat_bottom && new_end_row > chat_bottom)
-        {
-            self.selection.has_selection = false;
-            self.selection.dragging = false;
-            return;
-        }
-
-        // Clamp to chat area and apply
-        self.selection.start.1 = new_start_row.clamp(chat_top, chat_bottom) as u16;
-        self.selection.end.1 = new_end_row.clamp(chat_top, chat_bottom) as u16;
-    }
-
     /// Extract text from the rendered content between the selection coordinates,
     /// then copy it to the system clipboard.
     fn copy_selection_to_clipboard(&self) {
@@ -2301,18 +2273,9 @@ impl App {
     }
 
     /// Extract the selected text from render cache + dynamic content.
-    /// Maps terminal coordinates to the rendered lines using the current scroll offset.
+    /// start/end coordinates are content-line indices (not screen rows).
     fn extract_selection_text(&self) -> String {
-        let ((start_col, start_row), (end_col, end_row)) = self.selection.normalized();
-
-        // The layout is: row 0 = status bar (1 line), then chat panel, then input box.
-        // Chat panel starts at row 1. We need to map terminal rows to render_cache indices.
-        let chat_start_row: u16 = 1;
-
-        // Convert terminal rows to line indices in the full content
-        let start_line =
-            (start_row.saturating_sub(chat_start_row)) as usize + self.effective_scroll();
-        let end_line = (end_row.saturating_sub(chat_start_row)) as usize + self.effective_scroll();
+        let ((start_col, start_line), (end_col, end_line)) = self.selection.normalized();
 
         let mut result = String::new();
         for i in start_line..=end_line {

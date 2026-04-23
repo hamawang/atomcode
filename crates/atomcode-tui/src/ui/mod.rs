@@ -236,7 +236,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
     // Render text selection highlight — clipped to chat area only
     if app.selection.has_selection || app.selection.dragging {
-        render_selection_highlight(frame, &app.selection, chunks[1]);
+        render_selection_highlight(frame, &app.selection, chunks[1], app.last_rendered_scroll);
     }
 
     // Render copy toast notification
@@ -246,8 +246,15 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 }
 
 /// Render selection highlight strictly clipped to the chat area.
-fn render_selection_highlight(frame: &mut Frame, sel: &TextSelection, chat_area: Rect) {
-    let ((start_col, start_row), (end_col, end_row)) = sel.normalized();
+/// `sel` stores content-line indices; we map them to screen rows using
+/// the current scroll offset so the highlight sticks to the text.
+fn render_selection_highlight(
+    frame: &mut Frame,
+    sel: &TextSelection,
+    chat_area: Rect,
+    scroll_offset: usize,
+) {
+    let ((start_col, start_content_line), (end_col, end_content_line)) = sel.normalized();
     let buf = frame.buffer_mut();
 
     // Strict boundaries — nothing outside the chat rect
@@ -259,17 +266,27 @@ fn render_selection_highlight(frame: &mut Frame, sel: &TextSelection, chat_area:
     let sel_bg = theme::rgb(40, 80, 160); // Selection blue - works on both themes
     let sel_fg = theme::text_primary();
 
-    // Clamp row range to chat area — leave 1-row gap before input box
-    let row_start = start_row.max(area_top);
-    let row_end = end_row.min(area_bottom.saturating_sub(2));
+    // Convert content-line indices to screen rows.
+    // content_line 0 maps to screen row = chat_area.y when scroll_offset = 0.
+    let start_screen_row = start_content_line.saturating_sub(scroll_offset) as u16 + chat_area.y;
+    let end_screen_row = end_content_line.saturating_sub(scroll_offset) as u16 + chat_area.y;
+
+    // Clamp to visible chat area — leave 1-row gap before input box
+    let row_start = start_screen_row.max(area_top);
+    let row_end = end_screen_row.min(area_bottom.saturating_sub(2));
+
+    // If the entire selection is outside the visible area, skip.
+    if row_start > row_end {
+        return;
+    }
 
     for row in row_start..=row_end {
-        let col_start = if row == start_row {
+        let col_start = if row == start_screen_row {
             start_col.max(area_left)
         } else {
             area_left
         };
-        let col_end = if row == end_row {
+        let col_end = if row == end_screen_row {
             end_col.min(area_right.saturating_sub(1))
         } else {
             area_right.saturating_sub(1)
