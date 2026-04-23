@@ -35,6 +35,7 @@ use atomcode_core::tool::list_dir::ListDirTool;
 use atomcode_core::tool::web_search::WebSearchTool;
 use atomcode_core::tool::web_fetch::WebFetchTool;
 use atomcode_core::tool::search_replace::SearchReplaceTool;
+use atomcode_core::tool::todo::TodoTool;
 
 use atomcode_core::auth;
 
@@ -641,6 +642,7 @@ async fn run() -> Result<i32> {
     if enabled("web_search")     { tool_registry.register(Box::new(WebSearchTool)); }
     if enabled("web_fetch")      { tool_registry.register(Box::new(WebFetchTool)); }
     if enabled("search_replace") { tool_registry.register(Box::new(SearchReplaceTool)); }
+    if enabled("todo")           { tool_registry.register(Box::new(TodoTool::new())); }
 
     // MCP: connect to configured MCP servers and register their tools.
     // McpManager is stored in _mcp so child processes stay alive until main() exits.

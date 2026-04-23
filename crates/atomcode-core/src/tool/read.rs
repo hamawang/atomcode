@@ -158,6 +158,15 @@ impl Tool for ReadFileTool {
 
         let bytes = tokio::fs::read(&parsed.file_path).await?;
 
+        // Jupyter Notebook: parse .ipynb as JSON, render cells
+        if path.extension().and_then(|e| e.to_str()) == Some("ipynb") {
+            let output = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                Ok(nb) => render_notebook(&nb),
+                Err(e) => format!("Failed to parse notebook: {}", e),
+            };
+            return Ok(ToolResult { call_id: String::new(), output, success: true });
+        }
+
         // Decode: UTF-8 first (the vast majority of text files), then GBK
         // fallback for plain-text extensions (Chinese Windows legacy files
         // that fail UTF-8 validation), then declare binary.
@@ -445,6 +454,78 @@ fn shell_quote(s: &str) -> String {
     }
     out.push('\'');
     out
+}
+
+/// Render a Jupyter Notebook JSON structure as readable text.
+fn render_notebook(nb: &serde_json::Value) -> String {
+    let mut out = String::new();
+    let cells = match nb.get("cells").and_then(|c| c.as_array()) {
+        Some(c) => c,
+        None => return "Invalid notebook: no 'cells' array.".to_string(),
+    };
+
+    for (i, cell) in cells.iter().enumerate() {
+        let cell_type = cell.get("cell_type").and_then(|t| t.as_str()).unwrap_or("unknown");
+        out.push_str(&format!("[Cell {} — {}]\n", i + 1, cell_type));
+
+        // Source
+        if let Some(source) = cell.get("source") {
+            let text = match source {
+                serde_json::Value::Array(lines) => {
+                    lines.iter()
+                        .filter_map(|l| l.as_str())
+                        .collect::<String>()
+                }
+                serde_json::Value::String(s) => s.clone(),
+                _ => String::new(),
+            };
+            out.push_str(&text);
+            if !text.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+
+        // Outputs (code cells only)
+        if cell_type == "code" {
+            if let Some(outputs) = cell.get("outputs").and_then(|o| o.as_array()) {
+                for output in outputs {
+                    // text output
+                    if let Some(text) = output.get("text").and_then(|t| t.as_array()) {
+                        out.push_str("[Output]\n");
+                        for line in text {
+                            if let Some(s) = line.as_str() {
+                                out.push_str(s);
+                            }
+                        }
+                    }
+                    // stream output
+                    if let Some(text) = output.get("text").and_then(|t| t.as_str()) {
+                        out.push_str("[Output]\n");
+                        out.push_str(text);
+                    }
+                    // data output (text/plain)
+                    if let Some(data) = output.get("data") {
+                        if let Some(text) = data.get("text/plain").and_then(|t| t.as_array()) {
+                            out.push_str("[Output]\n");
+                            for line in text {
+                                if let Some(s) = line.as_str() {
+                                    out.push_str(s);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        out.push('\n');
+    }
+
+    if out.is_empty() {
+        "Empty notebook.".to_string()
+    } else {
+        out
+    }
 }
 
 #[cfg(test)]
