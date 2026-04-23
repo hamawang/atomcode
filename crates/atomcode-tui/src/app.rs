@@ -2259,26 +2259,35 @@ impl App {
             };
 
             let chars: Vec<char> = line_text.chars().collect();
+            if chars.is_empty() {
+                if i != end_line {
+                    result.push('\n');
+                }
+                continue;
+            }
 
             if i == start_line && i == end_line {
                 // Single line selection
                 let s = start_col as usize;
                 let e = end_col as usize;
-                let slice: String = chars
-                    [s.min(chars.len())..=e.min(chars.len().saturating_sub(1))]
-                    .iter()
-                    .collect();
-                result.push_str(&slice);
+                if s < chars.len() {
+                    let end_idx = e.min(chars.len().saturating_sub(1));
+                    if s <= end_idx {
+                        let slice: String = chars[s..=end_idx].iter().collect();
+                        result.push_str(&slice);
+                    }
+                }
             } else if i == start_line {
                 let s = start_col as usize;
-                let slice: String = chars[s.min(chars.len())..].iter().collect();
-                result.push_str(&slice);
+                if s < chars.len() {
+                    let slice: String = chars[s..].iter().collect();
+                    result.push_str(&slice);
+                }
                 result.push('\n');
             } else if i == end_line {
                 let e = end_col as usize;
-                let slice: String = chars[..=e.min(chars.len().saturating_sub(1))]
-                    .iter()
-                    .collect();
+                let end_idx = e.min(chars.len().saturating_sub(1));
+                let slice: String = chars[..=end_idx].iter().collect();
                 result.push_str(&slice);
             } else {
                 result.push_str(&line_text);
