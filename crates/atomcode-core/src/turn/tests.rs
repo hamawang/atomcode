@@ -171,6 +171,7 @@ fn test_config() -> Config {
     );
     Config {
         default_provider: "test".to_string(),
+        default_model: None,
         default_workdir: None,
         providers,
         datalog: Default::default(),

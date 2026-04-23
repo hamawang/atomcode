@@ -46,7 +46,11 @@ pub fn platform_rules() -> &'static str {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
+    /// Deprecated: use `default_model` instead.
     pub default_provider: String,
+    /// Model to use by default (takes precedence over `default_provider`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
     /// Default working directory. Saved on /cd, restored on startup.
     pub default_workdir: Option<String>,
     pub providers: HashMap<String, ProviderConfig>,
@@ -150,7 +154,19 @@ impl Config {
     }
 
     pub fn active_provider(&self, override_name: Option<&str>) -> Result<&ProviderConfig> {
-        let name = override_name.unwrap_or(&self.default_provider);
+        let name = if let Some(model) = override_name {
+            model
+        } else if let Some(ref default_model) = self.default_model {
+            if !self.default_provider.is_empty() {
+                eprintln!(
+                    "WARN: config key `default_provider` is deprecated; use `default_model` instead"
+                );
+            }
+            // "provider/model" → use provider part; "model" → fall back to default_provider
+            default_model.split_once('/').map(|(p, _)| p).unwrap_or(&self.default_provider)
+        } else {
+            &self.default_provider
+        };
         self.providers
             .get(name)
             .with_context(|| format!("Provider '{}' not found in config", name))
@@ -293,6 +309,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("atomcode_cfg_rt_{}.toml", std::process::id()));
         let mut cfg = Config {
             default_provider: "p".to_string(),
+            default_model: None,
             default_workdir: None,
             providers: HashMap::new(),
             datalog: DatalogConfig { enabled: false, dir: Some("/var/log/ac".to_string()) },
