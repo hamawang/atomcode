@@ -1509,13 +1509,17 @@ fn handle_idle_key(
     }
 
     // Ctrl+T: toggle show/hide reasoning blocks
-    if modifiers.contains(crossterm::event::KeyModifiers::CONTROL) && code == KeyCode::Char('t') {
+    if modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+        && matches!(code, KeyCode::Char('t' | 'T'))
+    {
         app.show_reasoning = !app.show_reasoning;
         return Ok(());
     }
 
     // Ctrl+O: toggle thinking mode (enabled/disabled) for current provider
-    if modifiers.contains(crossterm::event::KeyModifiers::CONTROL) && code == KeyCode::Char('o') {
+    if modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+        && matches!(code, KeyCode::Char('o' | 'O'))
+    {
         let provider_name = ctx.config.default_provider.clone();
         if let Some(provider) = ctx.config.providers.get_mut(&provider_name) {
             let new_type = match provider.thinking_type.as_deref() {

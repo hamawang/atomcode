@@ -1238,16 +1238,26 @@ impl App {
         }
 
         // Ctrl+T: toggle show/hide reasoning blocks
-        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('t') {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('t' | 'T'))
+        {
             self.show_reasoning = !self.show_reasoning;
             // Force re-render by invalidating cache
             self.render_cache.clear();
             self.render_cache_msg_count = 0;
+            let msg = if self.show_reasoning {
+                "显示 Reasoning"
+            } else {
+                "隐藏 Reasoning"
+            };
+            self.copy_toast = Some((msg.to_string(), Instant::now()));
             return;
         }
 
         // Ctrl+O: toggle thinking mode (enabled/disabled) for current provider
-        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('o') {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('o' | 'O'))
+        {
             let provider_name = self.config.default_provider.clone();
             if let Some(provider) = self.config.providers.get_mut(&provider_name) {
                 let new_type = match provider.thinking_type.as_deref() {
@@ -1262,6 +1272,12 @@ impl App {
                     .agent_handle
                     .cmd_tx
                     .send(AgentCommand::ReloadConfig(self.config.clone()));
+                let msg = if new_type.as_deref() == Some("enabled") {
+                    "Thinking 已开启"
+                } else {
+                    "Thinking 已关闭"
+                };
+                self.copy_toast = Some((msg.to_string(), Instant::now()));
             }
             return;
         }
