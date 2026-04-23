@@ -313,6 +313,11 @@ mod tests {
         assert!(rendered.contains("dir = \"~/.atomcode/logs\""));
     }
 
+    // This test validates datalog roundtrip (the feature under test).
+    // mcp_servers roundtrip is not tested here because mcp_servers uses
+    // #[serde(default)] and is serialized by toml automatically — no custom
+    // logic like render_datalog_section() that could break. The empty HashMap
+    // confirms it doesn't interfere with save/load.
     #[test]
     fn saved_config_roundtrips_datalog() {
         let tmp = std::env::temp_dir().join(format!("atomcode_cfg_rt_{}.toml", std::process::id()));
@@ -324,6 +329,8 @@ mod tests {
             datalog: DatalogConfig { enabled: false, dir: Some("/var/log/ac".to_string()) },
             auto_update: true,
         };
+        // All ProviderConfig fields are present — Rust requires exhaustive
+        // struct init, so this won't compile if any field is missing.
         cfg.providers.insert("p".to_string(), ProviderConfig {
             provider_type: "openai".to_string(),
             api_key: Some("k".to_string()),

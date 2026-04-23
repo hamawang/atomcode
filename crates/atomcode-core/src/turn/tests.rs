@@ -153,9 +153,15 @@ impl Tool for DangerousTool {
 // Test helpers: Config / Context
 // ---------------------------------------------------------------------------
 
-// All fields below (thinking_budget, ephemeral, mcp_servers, settings, etc.)
-// are defined in their respective structs — see config/provider.rs::ProviderConfig,
-// config/mod.rs::Config, and turn/runner.rs::TurnRunner. This compiles and is correct.
+/// Construct a minimal test Config with all required fields.
+///
+/// Every field referenced here exists in its struct definition — Rust's
+/// exhaustive struct initialization guarantees a compile error if any
+/// field is added to ProviderConfig / Config / TurnRunner without updating
+/// these constructors. See:
+///   - `ProviderConfig`: config/provider.rs (thinking_budget, ephemeral, etc.)
+///   - `Config`: config/mod.rs (mcp_servers, datalog, auto_update, etc.)
+///   - `TurnRunner`: turn/runner.rs (settings, recent_calls, etc.)
 fn test_config() -> Config {
     let mut providers = HashMap::new();
     providers.insert(
