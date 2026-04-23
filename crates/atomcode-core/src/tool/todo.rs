@@ -18,6 +18,9 @@ struct TodoItem {
 }
 
 /// Shared todo list, wrapped in Arc<Mutex> so multiple tool calls can access it.
+/// State IS shared across calls: TodoTool is constructed once via TodoTool::new()
+/// and registered as a single instance in the ToolRegistry. All execute() calls
+/// reference the same Arc<Mutex> fields, so items persist across the session.
 pub struct TodoTool {
     items: Arc<Mutex<Vec<TodoItem>>>,
     next_id: Arc<Mutex<usize>>,

@@ -61,6 +61,10 @@ impl McpManager {
                 continue;
             }
 
+            // Warn on sensitive env vars but don't block — MCP servers are user-configured
+            // and some legitimately need PATH overrides (e.g. nvm/pyenv shims). Blocking
+            // would break valid setups. The warning alerts users to review their config.
+            // StdioTransport::spawn uses Command::new() (not shell), limiting injection risk.
             for key in config.env.keys() {
                 if matches!(key.as_str(), "LD_PRELOAD" | "DYLD_INSERT_LIBRARIES" | "PATH") {
                     eprintln!("[mcp] warning: server '{}' sets sensitive env var '{}'", name, key);

@@ -30,9 +30,9 @@ pub struct ProviderConfig {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub thinking_budget: usize,
 
-    // NOTE: thinking_budget defaults to 0 via #[serde(default)].
-    // When constructing ProviderConfig manually, use ..Default::default()
-    // or set thinking_budget: 0 explicitly.
+    // thinking_budget defaults to 0 via #[serde(default)], so omitting it
+    // from config.toml disables thinking. Manual constructors (e.g. tests)
+    // must set it explicitly since there is no Default impl.
     /// If true, this provider was added at runtime (e.g. OAuth /login)
     /// and should NOT be persisted to config.toml on save.
     #[serde(skip)]
