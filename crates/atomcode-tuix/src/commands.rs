@@ -70,6 +70,8 @@ const BUILTIN_COMMANDS: &[Command] = &[
     Command { name: "cost",    desc: "Show token cost" },
     Command { name: "undo",    desc: "Undo last change (not yet supported)" },
     Command { name: "upgrade", desc: "Upgrade atomcode to latest (subcommand: rollback)" },
+    Command { name: "doctor", desc: "Diagnose environment (provider, MCP, git, settings)" },
+    Command { name: "review", desc: "Review current git diff with AI" },
     Command { name: "settings",desc: "Show current permissions and hooks" },
     Command { name: "init",    desc: "Generate .atomcode.md project instructions" },
     Command { name: "compact", desc: "Compress conversation history" },
