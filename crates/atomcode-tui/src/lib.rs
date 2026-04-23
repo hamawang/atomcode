@@ -16,8 +16,8 @@ use anyhow::Result;
 use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use crossterm::{
     event::{
-        DisableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags,
+        DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{
@@ -584,6 +584,9 @@ pub async fn run(
     // Ctrl+V on Windows reads the clipboard directly (see app.rs::read_clipboard).
     #[cfg(not(target_os = "windows"))]
     execute!(stdout, EnableBracketedPaste)?;
+
+    // Enable mouse capture so click, drag and scroll events are sent.
+    let _ = execute!(stdout, EnableMouseCapture);
 
     // Enable Kitty keyboard protocol so the terminal can distinguish
     // Shift+Enter from plain Enter (needed for multi-line input).
