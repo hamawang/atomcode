@@ -31,8 +31,9 @@ pub struct ProviderConfig {
     pub thinking_budget: usize,
 
     // thinking_budget defaults to 0 via #[serde(default)], so omitting it
-    // from config.toml disables thinking. Manual constructors (e.g. tests)
-    // must set it explicitly since there is no Default impl.
+    // from config.toml disables thinking. Manual constructors must set it
+    // explicitly — Rust's exhaustive struct init IS the compile-time guard:
+    // adding a field without updating all construction sites is a build error.
     /// If true, this provider was added at runtime (e.g. OAuth /login)
     /// and should NOT be persisted to config.toml on save.
     #[serde(skip)]
