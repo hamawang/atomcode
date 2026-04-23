@@ -112,6 +112,13 @@ async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(mut pipe: R) -> String {
 }
 
 /// Execute a shell command with hook environment variables.
+///
+/// Runs via `sh -c` (or `cmd /C` on Windows) intentionally: hooks are
+/// user-authored commands from settings.json that may contain pipes,
+/// redirects, or shell builtins. This is the same model as Claude Code's
+/// hooks system. Trust boundary: hooks come from the user's own config
+/// files (never from LLM output), and PreToolUse hooks now fail-closed
+/// on timeout/error (see `run_pre_hooks`).
 async fn run_hook_command(
     command: &str,
     ctx: &HookContext,

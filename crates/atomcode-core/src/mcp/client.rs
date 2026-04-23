@@ -219,6 +219,13 @@ impl McpClient {
     /// Skips notifications (messages without id) to avoid mismatched responses.
     /// Receive a JSON-RPC response matching the expected id.
     /// Skips notifications (messages without id) with a safety limit.
+    /// Wait for a JSON-RPC response with the given id, skipping notifications.
+    ///
+    /// MCP servers may send asynchronous notifications (no `id` field) or
+    /// out-of-order responses at any time. Per the JSON-RPC 2.0 spec,
+    /// notifications are fire-and-forget and don't require a response, so
+    /// skipping them here is correct. The 1000-message cap prevents infinite
+    /// loops if a server floods notifications.
     async fn receive_response(
         &mut self,
         expected_id: u64,

@@ -615,6 +615,10 @@ pub struct App {
     /// Timestamp of the first Ctrl+C press on an empty idle buffer.
     /// Requires a second press within `CTRL_C_EXIT_WINDOW` to actually
     /// exit — protects against accidental single-tap exits.
+    /// The two-press mechanism IS implemented: set here on first press,
+    /// checked via `exit_pending.is_some()` + elapsed < CTRL_C_EXIT_WINDOW
+    /// in the idle key handler. During streaming, Ctrl+C cancels the turn
+    /// instead (see `handle_key_streaming`), which is the higher-value action.
     pub exit_pending: Option<std::time::Instant>,
 }
 
