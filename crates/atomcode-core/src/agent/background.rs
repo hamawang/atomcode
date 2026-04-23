@@ -30,11 +30,11 @@ pub async fn run_background_task(
     tools: Arc<ToolRegistry>,
     context: ToolContext,
     config: Config,
-    progress_tx: mpsc::UnboundedSender<AgentEvent>,
+    _progress_tx: mpsc::UnboundedSender<AgentEvent>,
 ) -> AgentEvent {
     match tokio::time::timeout(
         BACKGROUND_TIMEOUT,
-        run_background_inner(task, provider, tools, context, config, &progress_tx),
+        run_background_inner(task, provider, tools, context, config),
     )
     .await
     {
@@ -54,7 +54,6 @@ async fn run_background_inner(
     tools: Arc<ToolRegistry>,
     context: ToolContext,
     config: Config,
-    progress_tx: &mpsc::UnboundedSender<AgentEvent>,
 ) -> AgentEvent {
     let ctx = context.isolate().await;
     let permission = Box::new(AutoPermissionDecider::new(AutoPermissionMode::AcceptEdits));
@@ -89,19 +88,20 @@ async fn run_background_inner(
          Be concise. Report what you changed when done.";
 
     let cancel = CancellationToken::new();
+    // Internal event channel — drain only, tool events not forwarded to TUI.
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
     let mut turns = 0usize;
     let mut last_text = String::new();
 
-    for i in 0..MAX_BACKGROUND_TURNS {
+    for _ in 0..MAX_BACKGROUND_TURNS {
         let result = runner
             .run(&mut conversation, system_prompt, &event_tx, cancel.clone())
             .await;
 
         turns += 1;
 
-        // Drain tool events for tracking
-        while let Ok(_event) = event_rx.try_recv() {}
+        // Drain internal events to prevent channel backpressure
+        while event_rx.try_recv().is_ok() {}
 
         match result {
             TurnResult::Responded { text, .. } => {
@@ -116,7 +116,7 @@ async fn run_background_inner(
             TurnResult::Failed(e) => {
                 return AgentEvent::BackgroundComplete {
                     summary: format!("Error: {}", e),
-                    files_edited: runner.recently_edited_files.clone(),
+                    files_edited: std::mem::take(&mut runner.recently_edited_files),
                     turns,
                     success: false,
                 };
@@ -124,7 +124,7 @@ async fn run_background_inner(
             TurnResult::Cancelled => {
                 return AgentEvent::BackgroundComplete {
                     summary: "Cancelled.".to_string(),
-                    files_edited: runner.recently_edited_files.clone(),
+                    files_edited: std::mem::take(&mut runner.recently_edited_files),
                     turns,
                     success: false,
                 };

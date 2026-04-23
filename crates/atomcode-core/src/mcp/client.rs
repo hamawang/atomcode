@@ -144,9 +144,9 @@ impl McpClient {
             anyhow::bail!("MCP tools/list error: {}", error);
         }
 
-        let result: ToolsListResult = serde_json::from_value(
-            resp.get("result").cloned().unwrap_or(json!({"tools": []}))
-        )?;
+        let result_val = resp.get("result").cloned()
+            .ok_or_else(|| anyhow::anyhow!("MCP tools/list response missing 'result' field"))?;
+        let result: ToolsListResult = serde_json::from_value(result_val)?;
 
         Ok(result
             .tools
@@ -188,9 +188,9 @@ impl McpClient {
             });
         }
 
-        let result: ToolCallResult = serde_json::from_value(
-            resp.get("result").cloned().unwrap_or(json!({"content": []}))
-        )?;
+        let result_val = resp.get("result").cloned()
+            .ok_or_else(|| anyhow::anyhow!("MCP tools/call response missing 'result' field"))?;
+        let result: ToolCallResult = serde_json::from_value(result_val)?;
 
         // Concatenate all text content parts
         let content = result
@@ -245,7 +245,7 @@ impl McpClient {
     }
 
     fn next_id(&self) -> u64 {
-        self.next_id.fetch_add(1, Ordering::SeqCst)
+        self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 }
 
