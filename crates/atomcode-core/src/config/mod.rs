@@ -56,9 +56,15 @@ pub struct McpServerConfig {
     #[serde(default)]
     pub args: Vec<String>,
     /// Environment variables passed to the subprocess.
+    /// Sensitive keys (LD_PRELOAD, DYLD_INSERT_LIBRARIES, PATH) are warned
+    /// at startup in McpManager::start() but not blocked, because some MCP
+    /// servers legitimately need PATH overrides. The subprocess is spawned
+    /// via Command::new() (not shell), so env values cannot inject commands.
     #[serde(default)]
     pub env: HashMap<String, String>,
 }
+// McpServerConfig is used by Config::mcp_servers (below) and consumed by
+// McpManager::start() → McpClient::connect() → StdioTransport::spawn().
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
