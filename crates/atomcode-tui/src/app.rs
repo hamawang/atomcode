@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use tokio::sync::mpsc;
 
 use atomcode_core::agent::{AgentCommand, AgentEvent, AgentHandle};
@@ -2173,6 +2173,34 @@ impl App {
                 self.scroll_offset = (self.scroll_offset + 3).min(max_scroll);
                 if self.scroll_offset >= max_scroll {
                     self.at_bottom = true;
+                }
+            }
+            // ── Left-click drag selection ──
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.selection.dragging = true;
+                self.selection.has_selection = false;
+                self.selection.start = (mouse.column, mouse.row);
+                self.selection.end = (mouse.column, mouse.row);
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if self.selection.dragging {
+                    self.selection.end = (mouse.column, mouse.row);
+                    self.selection.has_selection = self.selection.start != self.selection.end;
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if self.selection.dragging {
+                    self.selection.dragging = false;
+                    self.selection.has_selection = self.selection.start != self.selection.end;
+                    if self.selection.has_selection {
+                        self.copy_selection_to_clipboard();
+                    }
+                }
+            }
+            // ── Right-click: copy current selection ──
+            MouseEventKind::Down(MouseButton::Right) => {
+                if self.selection.has_selection {
+                    self.copy_selection_to_clipboard();
                 }
             }
             _ => {}

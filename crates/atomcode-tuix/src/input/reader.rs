@@ -386,7 +386,7 @@ fn run(
                     }
                     Event::Paste(p) => InputEvent::Paste(p),
                     Event::Resize(w, h) => InputEvent::Resize(w, h),
-                    Event::Mouse(_) => continue,
+                    Event::Mouse(m) => InputEvent::Mouse(m),
                     Event::FocusGained => {
                         atomcode_core::notify::set_terminal_focus_state(Some(true));
                         continue;
@@ -416,8 +416,9 @@ fn run(
                 crate::tuix_trace!("RD", "resize {}x{}", w, h);
                 InputEvent::Resize(w, h)
             }
-            Event::Mouse(_) => {
-                continue;
+            Event::Mouse(m) => {
+                crate::tuix_trace!("RD", "mouse {:?} at ({},{})", m.kind, m.column, m.row);
+                InputEvent::Mouse(m)
             }
             Event::FocusGained => {
                 atomcode_core::notify::set_terminal_focus_state(Some(true));

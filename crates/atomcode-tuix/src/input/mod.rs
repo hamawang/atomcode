@@ -3,13 +3,15 @@ pub mod history;
 pub mod key_action;
 pub mod reader;
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyEvent, MouseEvent};
 
 /// Events the input thread sends to the main async loop.
 #[derive(Debug, Clone)]
 pub enum InputEvent {
     /// A key was pressed (raw mode).
     Key(KeyEvent),
+    /// A mouse event arrived (enabled via EnableMouseCapture).
+    Mouse(MouseEvent),
     /// A bracketed-paste payload arrived.
     Paste(String),
     /// Stdin closed (reader thread exiting).

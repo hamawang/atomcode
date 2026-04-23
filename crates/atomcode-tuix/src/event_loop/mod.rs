@@ -701,6 +701,11 @@ pub struct App {
     pub fixissue_buffer: String,
     /// Whether to show <think> reasoning blocks in the chat (Ctrl+T toggles).
     pub show_reasoning: bool,
+    /// Mouse drag-selection state.
+    pub selection_dragging: bool,
+    pub selection_start: (u16, u16),
+    pub selection_end: (u16, u16),
+    pub has_selection: bool,
 }
 
 /// How long the "press Ctrl+C again to exit" confirmation stays armed.
@@ -720,6 +725,10 @@ impl App {
             fixissue_pending: None,
             fixissue_buffer: String::new(),
             show_reasoning: false,
+            selection_dragging: false,
+            selection_start: (0, 0),
+            selection_end: (0, 0),
+            has_selection: false,
         }
     }
 }
@@ -1172,6 +1181,7 @@ fn handle_input(
             InputEvent::Eof => "eof".into(),
             InputEvent::Key(k) => format!("key({:?},{:?})", k.kind, k.code),
             InputEvent::Resize(w, h) => format!("resize({}x{})", w, h),
+            InputEvent::Mouse(m) => format!("mouse({:?})", m.kind),
         }
     );
 
@@ -1219,6 +1229,35 @@ fn handle_input(
             }
         }
         InputEvent::Eof => {}
+        InputEvent::Mouse(mouse) => {
+            use crossterm::event::{MouseButton, MouseEventKind};
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    app.selection_dragging = true;
+                    app.has_selection = false;
+                    app.selection_start = (mouse.column, mouse.row);
+                    app.selection_end = (mouse.column, mouse.row);
+                }
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    if app.selection_dragging {
+                        app.selection_end = (mouse.column, mouse.row);
+                        app.has_selection = app.selection_start != app.selection_end;
+                    }
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    if app.selection_dragging {
+                        app.selection_dragging = false;
+                        app.has_selection = app.selection_start != app.selection_end;
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    if app.has_selection {
+                        copy_last_assistant_to_clipboard(ctx);
+                    }
+                }
+                _ => {}
+            }
+        }
         // Only act on Press events. On Unix tty crossterm only emits Press
         // so this guard is a no-op there; on Windows crossterm emits all
         // three kinds (Press / Repeat / Release). Without filtering to
@@ -2571,6 +2610,70 @@ pub(crate) fn summarise(output: &str) -> String {
     } else {
         trimmed
     }
+}
+
+/// Copy the last assistant message text to the system clipboard.
+fn copy_last_assistant_to_clipboard(ctx: &LoopCtx) {
+    use atomcode_core::conversation::message::{MessageContent, Role};
+    let text = ctx
+        .current_session
+        .messages
+        .iter()
+        .rev()
+        .find_map(|m| {
+            if matches!(m.role, Role::Assistant) {
+                match &m.content {
+                    MessageContent::Text(t) => Some(t.clone()),
+                    MessageContent::AssistantWithToolCalls { text, .. } => text.clone(),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
+    if text.is_empty() {
+        return;
+    }
+    let _ = copy_to_clipboard(&text);
+}
+
+#[cfg(target_os = "windows")]
+fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("powershell")
+        .args(["-Command", "$input | Set-Clipboard"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(stdin) = child.stdin.as_mut() {
+        stdin.write_all(text.as_bytes())?;
+    }
+    let _ = child.wait();
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .or_else(|_| {
+            std::process::Command::new("xclip")
+                .args(["-selection", "clipboard"])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+        })
+        .or_else(|_| {
+            std::process::Command::new("wl-copy")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+        })?;
+    if let Some(stdin) = child.stdin.as_mut() {
+        stdin.write_all(text.as_bytes())?;
+    }
+    let _ = child.wait();
+    Ok(())
 }
 
 // SessionPicker tests moved alongside the struct in
