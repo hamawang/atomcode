@@ -45,6 +45,9 @@ pub fn platform_rules() -> &'static str {
 }
 
 /// Configuration for an MCP (Model Context Protocol) server.
+/// Serialization: included in config.toml via the parent Config's `mcp_servers` map.
+/// Validation happens at runtime in McpManager::start() which rejects empty commands
+/// and warns on sensitive env vars. Command is spawned via Command::new() (no shell).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerConfig {
     /// Command to spawn the MCP server process.

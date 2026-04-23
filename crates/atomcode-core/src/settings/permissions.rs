@@ -65,7 +65,10 @@ fn extract_command_from_args(args_json: &str) -> String {
         return sub.to_string();
     }
 
-    // Fallback: first string field
+    // Fallback: first string field value. This covers tools beyond bash/git
+    // (e.g. read_file's "file_path", grep's "pattern"). Iteration order of
+    // serde_json::Map is insertion order, so the first field is deterministic
+    // and typically the most semantically relevant argument.
     if let Some(obj) = args.as_object() {
         for (_key, val) in obj {
             if let Some(s) = val.as_str() {

@@ -35,7 +35,11 @@ impl McpTool {
         input_schema: serde_json::Value,
         client: Arc<Mutex<McpClient>>,
     ) -> Self {
-        // Leak the name once at construction time, not on every definition() call.
+        // SAFETY: Box::leak is intentional here. McpTool instances are created once
+        // during MCP server initialization and live for the entire process lifetime
+        // (they are stored in the ToolRegistry which is never dropped). The leaked
+        // string avoids per-call allocation in definition() which returns &'static str.
+        // Total leak is bounded: one short string per MCP tool (typically < 50 tools).
         let name_string = format!("mcp__{}__{}", server_name, remote_name);
         let static_name: &'static str = Box::leak(name_string.into_boxed_str());
         Self {

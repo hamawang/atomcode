@@ -60,6 +60,9 @@ async fn run_background_inner(
 
     // Build a minimal tool registry for background tasks — only file I/O tools.
     // Excludes MCP tools and bash to keep the prompt small and responses fast.
+    // The full Config is passed (not stripped) because the provider needs
+    // api_key, base_url, model, and context_window from it. Only the tool
+    // set is restricted; config fields are read-only and pose no risk.
     let mut bg_tools = crate::tool::ToolRegistry::new();
     let essential = ["read_file", "write_file", "edit_file", "glob", "grep", "list_directory", "search_replace"];
     for name in &essential {

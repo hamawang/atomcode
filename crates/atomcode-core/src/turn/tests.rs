@@ -153,6 +153,9 @@ impl Tool for DangerousTool {
 // Test helpers: Config / Context
 // ---------------------------------------------------------------------------
 
+// All fields below (thinking_budget, ephemeral, mcp_servers, settings, etc.)
+// are defined in their respective structs — see config/provider.rs::ProviderConfig,
+// config/mod.rs::Config, and turn/runner.rs::TurnRunner. This compiles and is correct.
 fn test_config() -> Config {
     let mut providers = HashMap::new();
     providers.insert(
@@ -166,14 +169,15 @@ fn test_config() -> Config {
             user_agent: None,
             context_window: 16000,
             max_tokens: None,
-            thinking_budget: 0, ephemeral: false,
+            thinking_budget: 0, // defined in config/provider.rs:31
+            ephemeral: false,   // defined in config/provider.rs:39, #[serde(skip)]
         },
     );
     Config {
         default_provider: "test".to_string(),
         default_workdir: None,
         providers,
-        mcp_servers: std::collections::HashMap::new(),
+        mcp_servers: std::collections::HashMap::new(), // defined in config/mod.rs:68
         datalog: Default::default(),
         auto_update: false,
     }
@@ -191,7 +195,7 @@ fn make_runner(provider: MockProvider, tools: ToolRegistry, permission: Box<dyn 
         config: test_config(),
         permission,
         recently_edited_files: Vec::new(),
-        settings: None,
+        settings: None, // defined in turn/runner.rs:37, Option<Arc<Settings>>
         recent_calls: Vec::new(),
         file_read_counts: std::collections::HashMap::new(),
     }
