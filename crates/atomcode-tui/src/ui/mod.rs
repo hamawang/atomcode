@@ -234,6 +234,11 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     if app.selection.has_selection || app.selection.dragging {
         render_selection_highlight(frame, &app.selection, chunks[1]);
     }
+
+    // Render copy toast notification
+    if let Some((ref msg, _)) = app.copy_toast {
+        render_copy_toast(frame, msg);
+    }
 }
 
 /// Render selection highlight strictly clipped to the chat area.
@@ -273,6 +278,28 @@ fn render_selection_highlight(frame: &mut Frame, sel: &TextSelection, chat_area:
             }
         }
     }
+}
+
+/// Render a small centered toast at the bottom of the screen.
+fn render_copy_toast(frame: &mut Frame, msg: &str) {
+    let area = frame.area();
+    let text = Line::from(Span::styled(
+        msg,
+        Style::default()
+            .fg(theme::text_primary())
+            .bg(theme::accent())
+            .add_modifier(ratatui::style::Modifier::BOLD),
+    ));
+    let width = (msg.len() as u16 + 4).min(area.width.saturating_sub(4));
+    let height = 1;
+    let x = (area.width.saturating_sub(width)) / 2;
+    let y = area.height.saturating_sub(3);
+    let toast_area = Rect::new(x, y, width, height);
+    frame.render_widget(Clear, toast_area);
+    frame.render_widget(
+        Paragraph::new(text).alignment(ratatui::layout::Alignment::Center),
+        toast_area,
+    );
 }
 
 /// Render a floating directory picker popup.

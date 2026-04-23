@@ -280,6 +280,9 @@ pub struct App {
     pub plan_mode: bool,
     /// Whether to show <think> reasoning blocks in the chat (Ctrl+T toggles).
     pub show_reasoning: bool,
+    /// Toast notification shown after copy operations: (message, created_at).
+    /// Cleared automatically 1 second after creation.
+    pub copy_toast: Option<(String, Instant)>,
 }
 
 impl App {
@@ -417,6 +420,7 @@ impl App {
             last_sent_input: None,
             plan_mode: false,
             show_reasoning: false,
+            copy_toast: None,
         }
     }
 
@@ -1122,6 +1126,12 @@ impl App {
                 {
                     self.flush_rapid_buf();
                 }
+                // Clear expired copy toast after 1 second
+                if let Some((_, created)) = self.copy_toast {
+                    if Instant::now().duration_since(created).as_secs() >= 1 {
+                        self.copy_toast = None;
+                    }
+                }
             }
             AppEvent::IssueCreated { success, message } => {
                 if success {
@@ -1151,13 +1161,14 @@ impl App {
             key.modifiers = KeyModifiers::NONE;
         }
 
-        // Ctrl+Shift+C: copy selection to clipboard (like Ctrl+C in Claude Code with selection)
+        // Ctrl+Shift+C: copy selection to clipboard, keep selection, show toast
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && key.modifiers.contains(KeyModifiers::SHIFT)
             && key.code == KeyCode::Char('C')
         {
             if self.selection.has_selection {
                 self.copy_selection_to_clipboard();
+                self.copy_toast = Some(("已复制".to_string(), Instant::now()));
             }
             return;
         }
@@ -2197,10 +2208,13 @@ impl App {
                     }
                 }
             }
-            // ── Right-click: copy current selection ──
+            // ── Right-click: copy current selection, clear selection, show toast ──
             MouseEventKind::Down(MouseButton::Right) => {
                 if self.selection.has_selection {
                     self.copy_selection_to_clipboard();
+                    self.selection.has_selection = false;
+                    self.selection.dragging = false;
+                    self.copy_toast = Some(("已复制".to_string(), Instant::now()));
                 }
             }
             _ => {}

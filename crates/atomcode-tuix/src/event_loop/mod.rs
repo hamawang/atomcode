@@ -1251,9 +1251,7 @@ fn handle_input(
                     }
                 }
                 MouseEventKind::Down(MouseButton::Right) => {
-                    if app.has_selection {
-                        copy_last_assistant_to_clipboard(ctx);
-                    }
+                    copy_last_assistant_to_clipboard(ctx);
                 }
                 _ => {}
             }
