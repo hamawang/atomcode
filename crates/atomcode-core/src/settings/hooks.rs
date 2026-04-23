@@ -74,8 +74,10 @@ pub async fn run_pre_hooks(hooks: &[HookDef], ctx: &HookContext) -> PreHookResul
                 }
             }
             Err(e) => {
-                // Timeout or spawn failure — treat as pass (don't block)
-                eprintln!("[hook] PreToolUse warning: {}", e);
+                // Timeout or spawn failure — fail closed for security.
+                let reason = format!("PreToolUse hook error (blocked): {}", e);
+                eprintln!("[hook] {}", reason);
+                return PreHookResult::Block(reason);
             }
         }
     }
@@ -107,7 +109,9 @@ pub async fn run_post_hooks(hooks: &[HookDef], ctx: &HookContext) {
 /// Read all bytes from a child pipe, return as String.
 async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(mut pipe: R) -> String {
     let mut buf = Vec::new();
-    let _ = tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut buf).await;
+    if let Err(e) = tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut buf).await {
+        eprintln!("[hook] warning: failed to read pipe: {}", e);
+    }
     String::from_utf8_lossy(&buf).to_string()
 }
 

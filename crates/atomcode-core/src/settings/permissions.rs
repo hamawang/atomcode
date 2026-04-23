@@ -31,8 +31,10 @@ fn matches_pattern(pattern: &str, call: &ToolCall) -> bool {
             }
 
             // Extract the command/input from arguments
-            let cmd = extract_command_from_args(&call.arguments);
-            return cmd.starts_with(prefix);
+            return match extract_command_from_args(&call.arguments) {
+                Some(cmd) => cmd.starts_with(prefix),
+                None => false,
+            };
         }
     }
 
@@ -47,34 +49,31 @@ fn matches_pattern(pattern: &str, call: &ToolCall) -> bool {
 }
 
 /// Extract the primary command string from tool arguments JSON.
-/// For bash: extracts "command" field.
-/// For other tools: extracts the first string field value.
-fn extract_command_from_args(args_json: &str) -> String {
-    let args: serde_json::Value = match serde_json::from_str(args_json) {
-        Ok(v) => v,
-        Err(_) => return String::new(),
-    };
+/// Returns None when JSON is invalid or no extractable field exists,
+/// preventing false matches on empty strings.
+fn extract_command_from_args(args_json: &str) -> Option<String> {
+    let args: serde_json::Value = serde_json::from_str(args_json).ok()?;
 
     // Try "command" field first (bash tool)
     if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
-        return cmd.to_string();
+        return Some(cmd.to_string());
     }
 
     // Try "subcommand" field (git tool)
     if let Some(sub) = args.get("subcommand").and_then(|v| v.as_str()) {
-        return sub.to_string();
+        return Some(sub.to_string());
     }
 
     // Fallback: first string field
     if let Some(obj) = args.as_object() {
         for (_key, val) in obj {
             if let Some(s) = val.as_str() {
-                return s.to_string();
+                return Some(s.to_string());
             }
         }
     }
 
-    String::new()
+    None
 }
 
 /// Evaluate a tool call against settings permission lists.
@@ -133,7 +132,7 @@ pub fn persist_deny(pattern: &str) {
 /// For others: returns the tool name.
 pub fn pattern_from_call(call: &ToolCall) -> String {
     if call.name == "bash" {
-        let cmd = extract_command_from_args(&call.arguments);
+        let cmd = extract_command_from_args(&call.arguments).unwrap_or_default();
         let first_word = cmd.split_whitespace().next().unwrap_or("");
         if first_word.is_empty() {
             "bash".to_string()
