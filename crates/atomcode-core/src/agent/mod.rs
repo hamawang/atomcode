@@ -618,7 +618,7 @@ impl AgentLoop {
                     let _ = self.event_tx.send(AgentEvent::CompactionComplete { before, after });
                 }
                 AgentCommand::BackgroundTask(task) => {
-                    if self.background_task_running.load(std::sync::atomic::Ordering::Relaxed) {
+                    if self.background_task_running.load(std::sync::atomic::Ordering::Acquire) {
                         let _ = self.event_tx.send(AgentEvent::BackgroundComplete {
                             summary: "A background task is already running. Please wait for it to finish.".to_string(),
                             files_edited: Vec::new(),
@@ -626,7 +626,7 @@ impl AgentLoop {
                             success: false,
                         });
                     } else {
-                        self.background_task_running.store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.background_task_running.store(true, std::sync::atomic::Ordering::Release);
                         let provider = self.turn_runner.provider.clone();
                         let tools = self.turn_runner.tools.clone();
                         let context = self.turn_runner.context.clone();
@@ -638,7 +638,7 @@ impl AgentLoop {
                             let result = crate::agent::background::run_background_task(
                                 &task, provider, tools, context, config, event_tx.clone(),
                             ).await;
-                            flag.store(false, std::sync::atomic::Ordering::Relaxed);
+                            flag.store(false, std::sync::atomic::Ordering::Release);
                             let _ = event_tx.send(result);
                         });
                     }
