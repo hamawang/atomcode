@@ -254,6 +254,10 @@ pub struct App {
     pub last_viewport_height: u16,
     /// Total rendered lines from last render (for scroll handling).
     pub last_total_lines: usize,
+    /// Input box top Y from the last render (for right-click paste detection).
+    pub last_input_y: u16,
+    /// Input box height from the last render.
+    pub last_input_height: u16,
     pub provider: Box<dyn LlmProvider>,
     pub config: Config,
     /// CancellationToken for the current streaming/tool task.
@@ -381,6 +385,8 @@ impl App {
             last_rendered_scroll: 0,
             last_viewport_height: 0,
             last_total_lines: 0,
+            last_input_y: 0,
+            last_input_height: 0,
             // Keep a dummy provider for rebuild_provider path (legacy). The real LLM
             // work is now handled by AgentLoop. This avoids removing all provider refs at once.
             provider: {
@@ -2191,6 +2197,7 @@ impl App {
         match mouse.kind {
             // ── Scroll wheel ──
             MouseEventKind::ScrollUp => {
+                let old_scroll = self.scroll_offset;
                 let vh = self.last_viewport_height as usize;
                 if self.at_bottom {
                     let max_scroll = self.last_total_lines.saturating_sub(vh);
@@ -2199,14 +2206,21 @@ impl App {
                 } else {
                     self.scroll_offset = self.scroll_offset.saturating_sub(3);
                 }
+                // Selection follows content: content moves up → selection moves down
+                let delta = self.scroll_offset as i32 - old_scroll as i32;
+                self.shift_selection_rows(delta);
             }
             MouseEventKind::ScrollDown => {
+                let old_scroll = self.scroll_offset;
                 let vh = self.last_viewport_height as usize;
                 let max_scroll = self.last_total_lines.saturating_sub(vh);
                 self.scroll_offset = (self.scroll_offset + 3).min(max_scroll);
                 if self.scroll_offset >= max_scroll {
                     self.at_bottom = true;
                 }
+                // Selection follows content: content moves down → selection moves up
+                let delta = self.scroll_offset as i32 - old_scroll as i32;
+                self.shift_selection_rows(delta);
             }
             // ── Left-click drag selection ──
             MouseEventKind::Down(MouseButton::Left) => {
@@ -2230,9 +2244,16 @@ impl App {
                     }
                 }
             }
-            // ── Right-click: copy current selection, clear selection, show toast ──
+            // ── Right-click: input box → paste; chat area → copy selection ──
             MouseEventKind::Down(MouseButton::Right) => {
-                if self.selection.has_selection {
+                let in_input_box = mouse.row >= self.last_input_y
+                    && mouse.row < self.last_input_y + self.last_input_height;
+                if in_input_box {
+                    if let Some(text) = read_clipboard() {
+                        self.stage_paste(&text);
+                        self.copy_toast = Some(("已粘贴".to_string(), Instant::now()));
+                    }
+                } else if self.selection.has_selection {
                     self.copy_selection_to_clipboard();
                     self.selection.has_selection = false;
                     self.selection.dragging = false;
@@ -2241,6 +2262,32 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Shift selection rows by delta (positive = down, negative = up).
+    /// If the selection moves completely out of the chat area, clear it.
+    fn shift_selection_rows(&mut self, delta: i32) {
+        if !self.selection.has_selection && !self.selection.dragging {
+            return;
+        }
+        let chat_top: i32 = 1; // row 0 = status bar
+        let chat_bottom: i32 = (self.last_input_y as i32).saturating_sub(1);
+
+        let new_start_row = (self.selection.start.1 as i32) + delta;
+        let new_end_row = (self.selection.end.1 as i32) + delta;
+
+        // If both endpoints are outside the chat area, clear the selection
+        if (new_start_row < chat_top && new_end_row < chat_top)
+            || (new_start_row > chat_bottom && new_end_row > chat_bottom)
+        {
+            self.selection.has_selection = false;
+            self.selection.dragging = false;
+            return;
+        }
+
+        // Clamp to chat area and apply
+        self.selection.start.1 = new_start_row.clamp(chat_top, chat_bottom) as u16;
+        self.selection.end.1 = new_end_row.clamp(chat_top, chat_bottom) as u16;
     }
 
     /// Extract text from the rendered content between the selection coordinates,

@@ -186,6 +186,10 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         }
     }
 
+    // Record input box geometry for right-click paste detection.
+    app.last_input_y = chunks[2].y;
+    app.last_input_height = chunks[2].height;
+
     input_box::render(
         frame,
         chunks[2],
