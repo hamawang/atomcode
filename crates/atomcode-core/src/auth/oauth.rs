@@ -547,11 +547,25 @@ pub fn save_auth(auth: &AuthInfo) -> Result<()> {
     // Ensure parent directory exists
     if let Some(parent) = auth_path.parent() {
         std::fs::create_dir_all(parent).context("Failed to create auth directory")?;
+        // Set directory permissions to 0o700 (owner only) on Unix
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
     }
 
     let content = toml::to_string_pretty(auth).context("Failed to serialize auth info")?;
 
     std::fs::write(&auth_path, content).context("Failed to write auth file")?;
+
+    // Set file permissions to 0o600 (owner read/write only) on Unix
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600))
+            .context("Failed to set auth file permissions")?;
+    }
 
     println!("  Auth saved to: {}\n", auth_path.display());
 
