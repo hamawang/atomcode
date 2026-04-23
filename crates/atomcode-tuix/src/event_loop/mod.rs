@@ -1851,6 +1851,36 @@ fn handle_streaming_key(
         }
     }
 
+    // Ctrl+T: toggle show/hide reasoning blocks (works in both Idle and Streaming)
+    if modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+        && matches!(code, KeyCode::Char('t' | 'T'))
+    {
+        app.show_reasoning = !app.show_reasoning;
+        return Ok(());
+    }
+
+    // Ctrl+O: toggle thinking mode (enabled/disabled) for current provider
+    if modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+        && matches!(code, KeyCode::Char('o' | 'O'))
+    {
+        let provider_name = ctx.config.default_provider.clone();
+        if let Some(provider) = ctx.config.providers.get_mut(&provider_name) {
+            let new_type = match provider.thinking_type.as_deref() {
+                Some("enabled") => Some("disabled".to_string()),
+                _ => Some("enabled".to_string()),
+            };
+            provider.thinking_type = new_type.clone();
+            let _ = ctx
+                .config
+                .save(&atomcode_core::config::Config::default_path());
+            ctx.agent
+                .cmd_tx
+                .send(AgentCommand::ReloadConfig(ctx.config.clone()))
+                .ok();
+        }
+        return Ok(());
+    }
+
     let action = classify(code, modifiers);
     match app.buf.apply(action, ctx.history.entries(), &ctx.commands) {
         BufferResult::NoOp => {}
