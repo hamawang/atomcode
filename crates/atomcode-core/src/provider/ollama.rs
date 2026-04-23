@@ -25,7 +25,7 @@ impl OllamaProvider {
     pub fn new(config: &ProviderConfig) -> Result<Self> {
         Ok(Self {
             client: super::build_http_client(config.user_agent.as_deref()),
-            model: config.model.clone(),
+            model: config.model().to_string(),
             base_url: config
                 .base_url
                 .clone()

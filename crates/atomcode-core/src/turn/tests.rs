@@ -160,6 +160,8 @@ fn test_config() -> Config {
         ProviderConfig {
             provider_type: "mock".to_string(),
             api_key: None,
+            models: vec![],
+            selected_model: None,
             model: "mock-model".to_string(),
             base_url: None,
             system_prompt: None,

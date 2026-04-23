@@ -6,7 +6,14 @@ pub struct ProviderConfig {
     pub provider_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    /// Deprecated: use `models` instead (takes first entry).
+    /// Kept for backward compat — single `model = "..."` in toml reads here.
     pub model: String,
+    /// Multiple models supported by this provider.
+    /// First model is the default. TOML example: `models = ["gpt-4o", "gpt-4o-mini"]`.
+    /// When set, overrides `model` field for the provider selection logic.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
     pub base_url: Option<String>,
     pub system_prompt: Option<String>,
     /// Override User-Agent for this provider (useful when the upstream blocks generic UAs).
@@ -28,6 +35,10 @@ pub struct ProviderConfig {
     /// and should NOT be persisted to config.toml on save.
     #[serde(skip)]
     pub ephemeral: bool,
+    /// Runtime override for the active model. Set by `create_provider` when
+    /// `default_model` specifies "provider/model". Not persisted.
+    #[serde(skip)]
+    pub selected_model: Option<String>,
 }
 
 fn default_context_window() -> usize {
@@ -38,5 +49,15 @@ pub fn default_context_window_for(provider_type: &str) -> usize {
     match provider_type {
         "ollama" => 8000,
         _ => 128000,
+    }
+}
+
+impl ProviderConfig {
+    /// Returns the active model for this provider.
+    /// Priority: `selected_model` (runtime override) > `models[0]` > `model` (legacy).
+    pub fn model(&self) -> &str {
+        self.selected_model.as_deref()
+            .or_else(|| self.models.first().map(|s| s.as_str()))
+            .unwrap_or(&self.model)
     }
 }

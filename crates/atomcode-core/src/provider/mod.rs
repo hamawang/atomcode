@@ -38,16 +38,18 @@ pub(super) fn build_http_client(ua_override: Option<&str>) -> reqwest::Client {
 }
 
 /// Factory: create the right provider from config.
-/// If `api_key` is `None`, automatically loads from `~/.atomcode/auth.toml`
-/// (with token refresh if expired).
-pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> {
-    let config = if config.api_key.is_none() && config.provider_type != "ollama" {
-        let mut c = config.clone();
-        c.api_key = Some(load_auth_token()?);
-        c
-    } else {
-        config.clone()
-    };
+ /// If `api_key` is `None`, automatically loads from `~/.atomcode/auth.toml`
+ /// (with token refresh if expired).
+ /// If `selected_model` is provided, it overrides the provider's default model
+ /// (useful when `default_model = "provider/model"` is set in config).
+ pub fn create_provider(config: &ProviderConfig, selected_model: Option<&str>) -> Result<Box<dyn LlmProvider>> {
+     let mut config = config.clone();
+     if config.api_key.is_none() && config.provider_type != "ollama" {
+         config.api_key = Some(load_auth_token()?);
+     }
+     if let Some(m) = selected_model {
+         config.selected_model = Some(m.to_string());
+     }
     match config.provider_type.as_str() {
         "claude" => Ok(Box::new(claude::ClaudeProvider::new(&config)?)),
         "openai" => Ok(Box::new(openai::OpenAiProvider::new(&config)?)),

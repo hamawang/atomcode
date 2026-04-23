@@ -153,22 +153,41 @@ impl Config {
         Ok(())
     }
 
-    pub fn active_provider(&self, override_name: Option<&str>) -> Result<&ProviderConfig> {
-        let name = if let Some(model) = override_name {
-            model
-        } else if let Some(ref default_model) = self.default_model {
+pub fn active_model(&self) -> Result<(&str, Option<&str>)> {
+        /// Returns (provider_name, model_name) for the active configuration.
+        /// - "provider/model"  → (provider, model)  
+        /// - "model"           → (default_provider, model)  
+        /// - default_model=None, default_provider=... → (default_provider, None)
+        let provider_name: &str;
+        let model_name: Option<&str>;
+        if let Some(ref default_model) = self.default_model {
             if !self.default_provider.is_empty() {
                 eprintln!(
                     "WARN: config key `default_provider` is deprecated; use `default_model` instead"
                 );
             }
-            // "provider/model" → use provider part; "model" → fall back to default_provider
-            default_model.split_once('/').map(|(p, _)| p).unwrap_or(&self.default_provider)
+            if let Some((p, m)) = default_model.split_once('/') {
+                provider_name = p;
+                model_name = Some(m);
+            } else {
+                provider_name = &self.default_provider;
+                model_name = Some(default_model.as_str());
+            }
         } else {
-            &self.default_provider
+            provider_name = &self.default_provider;
+            model_name = None;
         };
+        Ok((provider_name, model_name))
+    }
+
+    pub fn active_provider(&self, override_name: Option<&str>) -> Result<&ProviderConfig> {
+        let name = override_name
+            .map(|n| n.to_string())
+            .or_else(|| self.default_model.as_ref().and_then(|dm| dm.split_once('/').map(|(p, _)| p.to_string())))
+            .unwrap_or_else(|| self.default_provider.clone());
+
         self.providers
-            .get(name)
+            .get(&name)
             .with_context(|| format!("Provider '{}' not found in config", name))
     }
 
@@ -241,7 +260,7 @@ mod tests {
         let p = &config.providers["claude"];
         assert_eq!(p.provider_type, "claude");
         assert_eq!(p.api_key.as_deref(), Some("sk-ant-test"));
-        assert_eq!(p.model, "claude-opus-4-6");
+        assert_eq!(p.model(), "claude-opus-4-6");
     }
 
     #[test]
@@ -283,8 +302,8 @@ mod tests {
             model = "claude-opus-4-6"
         "#;
         let config: Config = toml::from_str(toml_str).unwrap();
-        let provider = config.active_provider(None).unwrap();
-        assert_eq!(provider.model, "claude-opus-4-6");
+let provider = config.active_provider(None).unwrap();
+        assert_eq!(provider.model(), "claude-opus-4-6");
     }
 
     #[test]
@@ -318,6 +337,8 @@ mod tests {
         cfg.providers.insert("p".to_string(), ProviderConfig {
             provider_type: "openai".to_string(),
             api_key: Some("k".to_string()),
+            models: vec![],
+            selected_model: None,
             model: "m".to_string(),
             base_url: None,
             system_prompt: None,
@@ -353,7 +374,7 @@ mod tests {
             model = "gpt-4o"
         "#;
         let config: Config = toml::from_str(toml_str).unwrap();
-        let provider = config.active_provider(Some("openai")).unwrap();
-        assert_eq!(provider.model, "gpt-4o");
+let provider = config.active_provider(Some("openai")).unwrap();
+        assert_eq!(provider.model(), "gpt-4o");
     }
 }

@@ -32,7 +32,7 @@ impl OpenAiProvider {
         Ok(Self {
             client: super::build_http_client(config.user_agent.as_deref()),
             api_key,
-            model: config.model.clone(),
+            model: config.model().to_string(),
             base_url: config
                 .base_url
                 .clone()

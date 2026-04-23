@@ -544,7 +544,7 @@ impl AgentLoop {
                     }
 
                     if let Some(provider_config) = self.config.providers.get(&new_provider_name) {
-                        match crate::provider::create_provider(provider_config) {
+                        match crate::provider::create_provider(provider_config, self.config.default_model.as_ref().and_then(|dm| dm.split_once('/').map(|(_, m)| m))) {
                             Ok(new_provider) => {
                                 self.turn_runner.provider = std::sync::Arc::from(new_provider);
                                 self.turn_runner.config = self.config.clone();
