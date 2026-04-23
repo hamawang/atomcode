@@ -1174,9 +1174,14 @@ impl App {
         }
 
         // Global Ctrl+C handling — like Claude Code:
-        // 1st press: cancel current operation
-        // 2nd press (within 1s): exit program
+        // If text is selected, Ctrl+C copies (Windows convention).
+        // Otherwise: 1st press cancels, 2nd press (within 1s) exits.
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c') {
+            if self.selection.has_selection {
+                self.copy_selection_to_clipboard();
+                self.copy_toast = Some(("已复制".to_string(), Instant::now()));
+                return;
+            }
             let now = Instant::now();
             let double_press = self
                 .last_ctrl_c
