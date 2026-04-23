@@ -27,6 +27,8 @@ pub struct OpenAiProvider {
     thinking_type: Option<String>,
     /// Kimi K2.6 Preserved Thinking: `thinking.keep` in the request body.
     thinking_keep: Option<String>,
+    /// Custom HTTP headers sent with every request.
+    custom_headers: Option<std::collections::HashMap<String, String>>,
 }
 
 impl OpenAiProvider {
@@ -35,14 +37,41 @@ impl OpenAiProvider {
             .api_key
             .clone()
             .context("OpenAI provider requires an api_key")?;
+
+        let base_url = config
+            .base_url
+            .clone()
+            .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+
+        // Auto-fill Kimi For Coding headers when the endpoint is kimi.com
+        // and the user hasn't already configured custom headers.
+        let custom_headers = config.custom_headers.clone().or_else(|| {
+            if base_url.contains("kimi.com") {
+                let mut h = std::collections::HashMap::new();
+                h.insert("User-Agent".to_string(), "KimiCLI/1.0.5".to_string());
+                h.insert("X-Msh-Platform".to_string(), "kimi_cli".to_string());
+                h.insert("X-Msh-Version".to_string(), "1.0.5".to_string());
+                h.insert("X-Msh-Device-Name".to_string(), "LeesinPc".to_string());
+                h.insert(
+                    "X-Msh-Device-Model".to_string(),
+                    "Windows 10 Pro x64".to_string(),
+                );
+                h.insert("X-Msh-Os-Version".to_string(), "10.0.19045".to_string());
+                h.insert(
+                    "X-Msh-Device-Id".to_string(),
+                    "147b1d09dbd54405905d0aa960118633".to_string(),
+                );
+                Some(h)
+            } else {
+                None
+            }
+        });
+
         Ok(Self {
             client: super::build_http_client(config.user_agent.as_deref()),
             api_key,
             model: config.model.clone(),
-            base_url: config
-                .base_url
-                .clone()
-                .unwrap_or_else(|| "https://api.openai.com/v1".to_string()),
+            base_url,
             // Cap at 16K: prevents models from spending 250s on thinking
             // with zero visible output. CC uses fixed 16-32K, not proportional.
             max_tokens: config
@@ -50,6 +79,7 @@ impl OpenAiProvider {
                 .unwrap_or((config.context_window / 4).clamp(8_000, 16_384)),
             thinking_type: config.thinking_type.clone(),
             thinking_keep: config.thinking_keep.clone(),
+            custom_headers,
         })
     }
 
@@ -327,12 +357,20 @@ impl LlmProvider for OpenAiProvider {
             body["thinking"] = th;
         }
 
-        let request = self
+        let mut request = self
             .client
             .post(&url)
             .header("Authorization", format!("Bearer {}", self.api_key))
-            .header("Content-Type", "application/json")
-            .json(&body);
+            .header("Content-Type", "application/json");
+
+        // Append any custom headers configured for this provider.
+        if let Some(ref headers) = self.custom_headers {
+            for (k, v) in headers {
+                request = request.header(k, v);
+            }
+        }
+
+        let request = request.json(&body);
 
         let policy = crate::provider::retry::RetryPolicy::default_policy();
 

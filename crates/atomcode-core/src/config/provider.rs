@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +36,11 @@ pub struct ProviderConfig {
     /// reasoning_content (more expensive). Unset = default behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_keep: Option<String>,
+    /// Custom HTTP headers sent with every request to this provider.
+    /// Useful for providers that gate access on specific headers
+    /// (e.g. Kimi For Coding requires `X-Msh-Platform: kimi_cli`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_headers: Option<HashMap<String, String>>,
     /// If true, this provider was added at runtime (e.g. OAuth /login)
     /// and should NOT be persisted to config.toml on save.
     #[serde(skip)]

@@ -440,6 +440,7 @@ impl ProviderManager {
                             max_tokens: None,
                             thinking_type: None,
                             thinking_keep: None,
+                            custom_headers: None,
                             ephemeral: false,
                         };
                         return Some(ManagerAction::Add(self.new_name.clone(), provider));

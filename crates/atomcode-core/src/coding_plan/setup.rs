@@ -441,6 +441,7 @@ fn build_codingplan_provider(model: &str) -> ProviderConfig {
         max_tokens: None,
         thinking_type: None,
         thinking_keep: None,
+        custom_headers: None,
         ephemeral: false,
     }
 }

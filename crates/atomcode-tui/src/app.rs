@@ -400,6 +400,7 @@ impl App {
                     max_tokens: None,
                     thinking_type: None,
                     thinking_keep: None,
+                    custom_headers: None,
                     ephemeral: false,
                 })
                 .unwrap_or_else(|_| {

@@ -201,6 +201,7 @@ fn test_config() -> Config {
             max_tokens: None,
             thinking_type: None,
             thinking_keep: None,
+            custom_headers: None,
             ephemeral: false,
         },
     );
@@ -237,6 +238,7 @@ fn make_runner(
         max_tokens: None,
         thinking_type: None,
         thinking_keep: None,
+        custom_headers: None,
         ephemeral: true,
     };
     let test_ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =

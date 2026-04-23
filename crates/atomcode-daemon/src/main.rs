@@ -1763,6 +1763,7 @@ async fn process_chat_request(
                 max_tokens: None,
                 thinking_type: None,
                 thinking_keep: None,
+                custom_headers: None,
                 ephemeral: true,
             })
         }
