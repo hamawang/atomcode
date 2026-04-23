@@ -334,6 +334,9 @@ pub(super) fn execute_slash_command(
             }
         }
         "doctor" => {
+            // Note: uses sync std::process::Command — acceptable here because
+            // execute_slash_command runs synchronously in the event loop's
+            // input-handling arm, not in an async context that would block tokio.
             let mut out = String::from("  AtomCode Doctor:\n\n");
 
             // Provider
