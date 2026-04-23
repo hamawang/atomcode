@@ -333,9 +333,7 @@ fn await_callback(port: u16) -> Result<(String, String)> {
 /// the same terminal device; whichever syscall lands on a byte first
 /// gets it, and a blocked `read_line` stays in line for the next input.
 #[cfg(not(target_os = "windows"))]
-fn read_callback_from_stdin_until_stopped(
-    stop: &AtomicBool,
-) -> Result<(String, String)> {
+fn read_callback_from_stdin_until_stopped(stop: &AtomicBool) -> Result<(String, String)> {
     use std::os::unix::io::AsRawFd;
 
     let stdin = io::stdin();
@@ -391,8 +389,7 @@ fn read_callback_from_stdin_until_stopped(
         }
         // Data available; drain what's there. read(2) in non-blocking
         // mode returns up to one pipe buffer in a single call.
-        let n =
-            unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
         if n < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::WouldBlock || err.kind() == io::ErrorKind::Interrupted {

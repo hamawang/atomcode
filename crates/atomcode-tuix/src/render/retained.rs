@@ -2783,7 +2783,9 @@ mod tests {
         drain_into_vterm(&buf, &mut vterm);
 
         let row_idx = (0..vterm.height() as usize)
-            .find(|&i| vterm.row_text(i).contains('\u{276f}') && vterm.row_text(i).contains("hello"))
+            .find(|&i| {
+                vterm.row_text(i).contains('\u{276f}') && vterm.row_text(i).contains("hello")
+            })
             .unwrap_or_else(|| panic!("user echo row missing\ndump:\n{}", vterm.dump()));
         assert_eq!(
             vterm.cell_at(row_idx, 0).ch,
@@ -3190,8 +3192,7 @@ mod tests {
 
         // Spinner must be GONE from the visible grid — assistant
         // text has overwritten its row.
-        let has_spinner =
-            vterm.any_row(|row| row.contains("⠋") && row.contains("Pondering"));
+        let has_spinner = vterm.any_row(|row| row.contains("⠋") && row.contains("Pondering"));
         let has_text = vterm.any_row(|row| row.contains("Hello world"));
         assert!(
             !has_spinner,
@@ -3404,8 +3405,7 @@ mod tests {
         r.flush_deferred();
         drain_into_vterm(&buf, &mut vterm);
 
-        let has_spinner =
-            vterm.any_row(|row| row.contains("⠋") && row.contains("Pondering"));
+        let has_spinner = vterm.any_row(|row| row.contains("⠋") && row.contains("Pondering"));
         assert!(
             !has_spinner,
             "spinner still visible after returning to input prompt:\n{}",

@@ -18,7 +18,9 @@ pub struct CommandRegistry {
 
 impl CommandRegistry {
     pub fn builtin() -> Self {
-        Self { commands: BUILTIN_COMMANDS }
+        Self {
+            commands: BUILTIN_COMMANDS,
+        }
     }
 
     pub fn all(&self) -> &'static [Command] {
@@ -46,7 +48,12 @@ impl CommandRegistry {
     }
 
     pub fn help_text(&self) -> String {
-        let max_name = self.commands.iter().map(|c| c.name.len()).max().unwrap_or(6);
+        let max_name = self
+            .commands
+            .iter()
+            .map(|c| c.name.len())
+            .max()
+            .unwrap_or(6);
         let mut out = String::from("  Available commands:\n");
         for c in self.commands {
             out.push_str(&format!(
@@ -61,29 +68,121 @@ impl CommandRegistry {
 }
 
 const BUILTIN_COMMANDS: &[Command] = &[
-    Command { name: "codingplan", desc: "Claim CodingPlan + set up models from the plan's model list", needs_args: false },
-    Command { name: "resume",  desc: "Resume a previous session", needs_args: false },
-    Command { name: "login",   desc: "Sign in with AtomGit OAuth", needs_args: false },
-    Command { name: "logout",  desc: "Sign out of AtomGit", needs_args: false },
-    Command { name: "whoami",  desc: "Show current logged-in user", needs_args: false },
-    Command { name: "model",   desc: "Switch provider / model", needs_args: false },
-    Command { name: "provider", desc: "Manage providers (add / edit / delete)", needs_args: false },
-    Command { name: "status",  desc: "Show session status", needs_args: false },
-    Command { name: "config",  desc: "Show config path", needs_args: false },
-    Command { name: "reload",  desc: "Reload ~/.atomcode/config.toml from disk", needs_args: false },
-    Command { name: "cd",      desc: "Change working directory", needs_args: false },
-    Command { name: "diff",    desc: "Show git diff", needs_args: false },
-    Command { name: "clear",   desc: "Clear screen", needs_args: false },
-    Command { name: "session", desc: "Start a new session (clears conversation)", needs_args: false },
-    Command { name: "cost",    desc: "Show token cost", needs_args: false },
-    Command { name: "context", desc: "Show context budget breakdown", needs_args: false },
-    Command { name: "compact", desc: "Compact conversation history", needs_args: false },
-    Command { name: "undo",    desc: "Undo last change (not yet supported)", needs_args: false },
-    Command { name: "upgrade", desc: "Upgrade atomcode to latest (subcommand: rollback)", needs_args: false },
-    Command { name: "fixissue", desc: "Fetch an AtomGit issue (must be assigned to you) and let the agent fix it", needs_args: true },
-    Command { name: "issue",   desc: "Interactive wizard — prompts for issue URL, then runs fixissue", needs_args: false },
-    Command { name: "help",    desc: "Show this help", needs_args: false },
-    Command { name: "quit",    desc: "Exit AtomCode", needs_args: false },
+    Command {
+        name: "codingplan",
+        desc: "Claim CodingPlan + set up models from the plan's model list",
+        needs_args: false,
+    },
+    Command {
+        name: "resume",
+        desc: "Resume a previous session",
+        needs_args: false,
+    },
+    Command {
+        name: "login",
+        desc: "Sign in with AtomGit OAuth",
+        needs_args: false,
+    },
+    Command {
+        name: "logout",
+        desc: "Sign out of AtomGit",
+        needs_args: false,
+    },
+    Command {
+        name: "whoami",
+        desc: "Show current logged-in user",
+        needs_args: false,
+    },
+    Command {
+        name: "model",
+        desc: "Switch provider / model",
+        needs_args: false,
+    },
+    Command {
+        name: "provider",
+        desc: "Manage providers (add / edit / delete)",
+        needs_args: false,
+    },
+    Command {
+        name: "status",
+        desc: "Show session status",
+        needs_args: false,
+    },
+    Command {
+        name: "config",
+        desc: "Show config path",
+        needs_args: false,
+    },
+    Command {
+        name: "reload",
+        desc: "Reload ~/.atomcode/config.toml from disk",
+        needs_args: false,
+    },
+    Command {
+        name: "cd",
+        desc: "Change working directory",
+        needs_args: false,
+    },
+    Command {
+        name: "diff",
+        desc: "Show git diff",
+        needs_args: false,
+    },
+    Command {
+        name: "clear",
+        desc: "Clear screen",
+        needs_args: false,
+    },
+    Command {
+        name: "session",
+        desc: "Start a new session (clears conversation)",
+        needs_args: false,
+    },
+    Command {
+        name: "cost",
+        desc: "Show token cost",
+        needs_args: false,
+    },
+    Command {
+        name: "context",
+        desc: "Show context budget breakdown",
+        needs_args: false,
+    },
+    Command {
+        name: "compact",
+        desc: "Compact conversation history",
+        needs_args: false,
+    },
+    Command {
+        name: "undo",
+        desc: "Undo last change (not yet supported)",
+        needs_args: false,
+    },
+    Command {
+        name: "upgrade",
+        desc: "Upgrade atomcode to latest (subcommand: rollback)",
+        needs_args: false,
+    },
+    Command {
+        name: "fixissue",
+        desc: "Fetch an AtomGit issue (must be assigned to you) and let the agent fix it",
+        needs_args: true,
+    },
+    Command {
+        name: "issue",
+        desc: "Interactive wizard — prompts for issue URL, then runs fixissue",
+        needs_args: false,
+    },
+    Command {
+        name: "help",
+        desc: "Show this help",
+        needs_args: false,
+    },
+    Command {
+        name: "quit",
+        desc: "Exit AtomCode",
+        needs_args: false,
+    },
 ];
 
 /// Parse `"/cmd args..."` into `(cmd, args)` when the leading `/` is a
