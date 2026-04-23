@@ -3,7 +3,46 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::{poll, Event, KeyEvent, MouseEvent};
+use crossterm::event::{DisableFocusChange, EnableFocusChange};
+use crossterm::execute;
+use std::io::{self, Write};
 use tokio::sync::mpsc;
+
+/// Enable only mouse button reporting (click + wheel) WITHOUT drag-motion tracking.
+///
+/// This is NOT what `crossterm::EnableMouseCapture` does — that enables 1000+1002+1015+1006
+/// which also captures drag, breaking the terminal's native click-drag text selection.
+///
+/// We enable:
+///  - `?1000h` — X11 mouse reporting (button press/release, scroll wheel as button 64/65)
+///  - `?1006h` — SGR extended coordinate encoding (supports >223 columns)
+///
+/// We deliberately OMIT `?1002h` (button-event tracking / drag motion). Most modern
+/// terminals then leave click-drag alone for native text selection while still reporting
+/// wheel + click events to us. See TUI docs.
+const ENABLE_MOUSE_SCROLL_ONLY: &str = "\x1B[?1000h\x1B[?1006h";
+const DISABLE_MOUSE_SCROLL_ONLY: &str = "\x1B[?1006l\x1B[?1000l";
+
+fn enable_mouse_scroll_only() {
+    let mut stdout = io::stdout();
+    let _ = stdout.write_all(ENABLE_MOUSE_SCROLL_ONLY.as_bytes());
+    let _ = stdout.flush();
+}
+
+#[allow(dead_code)]
+pub fn disable_mouse_scroll_only() {
+    let mut stdout = io::stdout();
+    let _ = stdout.write_all(DISABLE_MOUSE_SCROLL_ONLY.as_bytes());
+    let _ = stdout.flush();
+}
+
+fn terminal_supports_focus_tracking() -> bool {
+    let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
+    let lc_terminal = std::env::var("LC_TERMINAL").unwrap_or_default();
+    term_program == "iTerm.app"
+        || term_program.eq_ignore_ascii_case("iTerm2")
+        || lc_terminal.eq_ignore_ascii_case("iTerm2")
+}
 
 #[derive(Debug)]
 pub enum AppEvent {
@@ -46,10 +85,13 @@ impl EventLoop {
         // Reset stop flag
         self.stop_flag.store(false, Ordering::SeqCst);
 
-        // NOTE: Mouse capture is already enabled by atomcode_tui::run()
-        // via crossterm::event::EnableMouseCapture (modes 1000+1002+1015+1006).
-        // We do NOT call enable_mouse_scroll_only() here because that would
-        // disable mode 1002 (drag tracking), breaking scrollbar drag.
+        // Mouse capture is already enabled by EnableMouseCapture in lib.rs (enters
+        // mode 1000+1002+1015+1006).  We must NOT call enable_mouse_scroll_only()
+        // here because that would disable mode 1002, breaking scrollbar drag tracking.
+        if terminal_supports_focus_tracking() {
+            let _ = execute!(io::stdout(), EnableFocusChange);
+            atomcode_core::notify::set_terminal_focus_state(Some(true));
+        }
 
         // Start keyboard/mouse reader in a dedicated thread (not tokio task)
         // This gives us more control over the input stream
@@ -83,7 +125,16 @@ impl EventLoop {
                                     }
                                     Event::Paste(text) => AppEvent::Paste(text),
                                     Event::Resize(w, h) => AppEvent::Resize(w, h),
-                                    _ => continue,
+                                    Event::FocusGained => {
+                                        atomcode_core::notify::set_terminal_focus_state(Some(true));
+                                        continue;
+                                    }
+                                    Event::FocusLost => {
+                                        atomcode_core::notify::set_terminal_focus_state(Some(
+                                            false,
+                                        ));
+                                        continue;
+                                    }
                                 };
                                 if tx.send(app_event).is_err() {
                                     break;
@@ -123,6 +174,10 @@ impl EventLoop {
     pub fn stop(&mut self) {
         // Signal threads to stop
         self.stop_flag.store(true, Ordering::SeqCst);
+        if terminal_supports_focus_tracking() {
+            let _ = execute!(io::stdout(), DisableFocusChange);
+            atomcode_core::notify::set_terminal_focus_state(None);
+        }
 
         // Wait for input thread to finish (it should exit quickly due to timeout)
         if let Some(handle) = self.input_thread.take() {
