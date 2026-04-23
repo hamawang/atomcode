@@ -7,9 +7,6 @@ use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
-/// Maximum stderr lines to forward from an MCP server during startup.
-/// After this many lines, stderr is silently discarded to avoid polluting raw-mode TUI.
-const MAX_STDERR_LINES: usize = 20;
 
 pub struct StdioTransport {
     child: Child,
@@ -25,7 +22,6 @@ impl StdioTransport {
         args: &[String],
         env: &HashMap<String, String>,
     ) -> Result<Self> {
-        let server_label = command.rsplit('/').next().unwrap_or(command).to_string();
         let mut cmd = tokio::process::Command::new(command);
         cmd.args(args)
             .stdin(Stdio::piped())

@@ -199,7 +199,8 @@ impl LlmProvider for OllamaProvider {
 
                 while let Some(pos) = buffer.find('\n') {
                     let line = buffer[..pos].trim().to_string();
-                    buffer = buffer[pos + 1..].to_string();
+                    // Use drain to avoid O(n) reallocation on every line
+                    buffer.drain(..=pos);
 
                     if line.is_empty() {
                         continue;

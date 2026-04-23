@@ -150,11 +150,5 @@ impl McpManager {
     }
 }
 
-/// Best-effort cleanup: kill all MCP server child processes on drop.
-/// StdioTransport's own Drop also kills children, so this is defense-in-depth.
-impl Drop for McpManager {
-    fn drop(&mut self) {
-        // Can't await in Drop, but StdioTransport::Drop calls start_kill()
-        // which is synchronous. This ensures cleanup even without explicit shutdown().
-    }
-}
+// Note: McpManager does NOT impl Drop — cleanup is handled by
+// StdioTransport::Drop which calls start_kill() on each child process.
