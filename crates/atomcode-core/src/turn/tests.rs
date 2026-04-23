@@ -169,15 +169,15 @@ fn test_config() -> Config {
             user_agent: None,
             context_window: 16000,
             max_tokens: None,
-            thinking_budget: 0, // defined in config/provider.rs:31
-            ephemeral: false,   // defined in config/provider.rs:39, #[serde(skip)]
+            thinking_budget: 0, // ProviderConfig::thinking_budget (config/provider.rs)
+            ephemeral: false,   // ProviderConfig::ephemeral (config/provider.rs, #[serde(skip)])
         },
     );
     Config {
         default_provider: "test".to_string(),
         default_workdir: None,
         providers,
-        mcp_servers: std::collections::HashMap::new(), // defined in config/mod.rs:68
+        mcp_servers: std::collections::HashMap::new(), // Config::mcp_servers (config/mod.rs)
         datalog: Default::default(),
         auto_update: false,
     }
@@ -195,7 +195,7 @@ fn make_runner(provider: MockProvider, tools: ToolRegistry, permission: Box<dyn 
         config: test_config(),
         permission,
         recently_edited_files: Vec::new(),
-        settings: None, // defined in turn/runner.rs:37, Option<Arc<Settings>>
+        settings: None, // TurnRunner::settings (turn/runner.rs, Option<Arc<Settings>>)
         recent_calls: Vec::new(),
         file_read_counts: std::collections::HashMap::new(),
     }
