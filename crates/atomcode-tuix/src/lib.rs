@@ -21,11 +21,11 @@ use atomcode_core::agent::AgentHandle;
 use atomcode_core::config::Config;
 use atomcode_core::tool::ToolContext;
 use crossterm::{
-    execute,
     event::{
-        DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
-        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
+    execute,
 };
 use std::io;
 use tokio::sync::mpsc;
@@ -34,7 +34,9 @@ use crate::commands::CommandRegistry;
 use crate::event_loop::{run_loop, LoopCtx};
 use crate::input::history::History;
 use crate::input::reader;
-use crate::render::{plain::PlainRenderer, retained::RetainedRenderer, worker::TaskRenderer, Renderer};
+use crate::render::{
+    plain::PlainRenderer, retained::RetainedRenderer, worker::TaskRenderer, Renderer,
+};
 use crate::terminal::TerminalCaps;
 
 /// RAII guard: enables raw mode + bracketed paste on construction,
@@ -42,6 +44,7 @@ use crate::terminal::TerminalCaps;
 struct TerminalGuard {
     raw_enabled: bool,
     paste_enabled: bool,
+    mouse_enabled: bool,
     /// Set when the Kitty keyboard protocol (CSI u) was successfully
     /// pushed. Guards the matching pop in Drop so we don't send a stray
     /// pop sequence on terminals that rejected the push.
@@ -54,6 +57,7 @@ impl TerminalGuard {
         let mut g = Self {
             raw_enabled: false,
             paste_enabled: false,
+            mouse_enabled: false,
             kbd_flags_pushed: false,
         };
         if caps.raw_mode {
@@ -63,6 +67,12 @@ impl TerminalGuard {
         if caps.bracketed_paste {
             execute!(io::stdout(), EnableBracketedPaste)?;
             g.paste_enabled = true;
+        }
+        // Enable mouse capture so scroll wheel events are delivered as
+        // MouseEvent rather than being translated to Up/Down keys.
+        if caps.tty {
+            let _ = execute!(io::stdout(), EnableMouseCapture);
+            g.mouse_enabled = true;
         }
         // Enable Kitty keyboard protocol (CSI u / progressive enhancement)
         // so terminals that support it report modifier+Enter as a distinct
@@ -120,6 +130,9 @@ impl Drop for TerminalGuard {
         }
         if self.paste_enabled {
             let _ = execute!(io::stdout(), DisableBracketedPaste);
+        }
+        if self.mouse_enabled {
+            let _ = execute!(io::stdout(), DisableMouseCapture);
         }
         if self.raw_enabled {
             let _ = crossterm::terminal::disable_raw_mode();

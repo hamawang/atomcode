@@ -1,17 +1,20 @@
-use ratatui::layout::Rect;
+use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{
+    Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+};
 use ratatui::Frame;
 
 use super::theme;
 use crate::command::{CommandKind, SlashMenu};
 
 /// Render the slash command autocomplete menu as a floating popup above the input box.
-pub fn render(frame: &mut Frame, input_area: Rect, menu: &SlashMenu) {
+/// Returns the screen area occupied by the menu, or `None` if it wasn't drawn.
+pub fn render(frame: &mut Frame, input_area: Rect, menu: &SlashMenu) -> Option<Rect> {
     if !menu.visible || menu.filtered.is_empty() {
-        return;
+        return None;
     }
     let frame_area = frame.area();
     let item_count = menu.filtered.len();
@@ -27,7 +30,7 @@ pub fn render(frame: &mut Frame, input_area: Rect, menu: &SlashMenu) {
     // Clamp height so the menu never exceeds the frame
     let clamped_height = menu_height.min(frame_area.height.saturating_sub(menu_y));
     if clamped_height < 3 || menu_width < 10 {
-        return; // Too small to render anything useful
+        return None; // Too small to render anything useful
     }
 
     let area = Rect::new(menu_x, menu_y, menu_width, clamped_height);
@@ -65,9 +68,7 @@ pub fn render(frame: &mut Frame, input_area: Rect, menu: &SlashMenu) {
                     ),
                     Span::styled(
                         hint_str.clone(),
-                        Style::default()
-                            .fg(theme::text_on_accent())
-                            .bg(name_color),
+                        Style::default().fg(theme::text_on_accent()).bg(name_color),
                     ),
                     Span::styled(
                         format!("  {} ", entry.description),
@@ -76,14 +77,8 @@ pub fn render(frame: &mut Frame, input_area: Rect, menu: &SlashMenu) {
                 ])
             } else {
                 Line::from(vec![
-                    Span::styled(
-                        format!(" {}", entry.name),
-                        Style::default().fg(name_color),
-                    ),
-                    Span::styled(
-                        hint_str,
-                        Style::default().fg(theme::warning()),
-                    ),
+                    Span::styled(format!(" {}", entry.name), Style::default().fg(name_color)),
+                    Span::styled(hint_str, Style::default().fg(theme::warning())),
                     Span::styled(
                         format!("  {}", entry.description),
                         Style::default().fg(theme::text_muted()),
@@ -110,4 +105,28 @@ pub fn render(frame: &mut Frame, input_area: Rect, menu: &SlashMenu) {
         .style(Style::default().bg(theme::bg_elevated()));
 
     frame.render_widget(paragraph, area);
+
+    // Draw scrollbar when filtered items exceed the visible area.
+    if item_count > max_visible {
+        let scrollbar = Scrollbar::default()
+            .orientation(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .thumb_symbol("█")
+            .style(Style::default().fg(ratatui::style::Color::Magenta));
+        let mut scrollbar_state = ScrollbarState::new(item_count)
+            .position(menu.selected)
+            .viewport_content_length(max_visible);
+        frame.render_stateful_widget(
+            scrollbar,
+            area.inner(Margin {
+                horizontal: 0,
+                vertical: 1,
+            }),
+            &mut scrollbar_state,
+        );
+    }
+
+    Some(area)
 }

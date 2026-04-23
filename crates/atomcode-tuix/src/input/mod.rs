@@ -3,7 +3,7 @@ pub mod history;
 pub mod key_action;
 pub mod reader;
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyEvent, MouseEvent};
 
 /// Events the input thread sends to the main async loop.
 #[derive(Debug, Clone)]
@@ -19,4 +19,6 @@ pub enum InputEvent {
     /// scroll region can re-flow to the new height (footer stays
     /// pinned at `[H - footer_rows + 1, H]`).
     Resize(u16, u16),
+    /// A mouse event arrived (scroll wheel, click, etc.).
+    Mouse(MouseEvent),
 }

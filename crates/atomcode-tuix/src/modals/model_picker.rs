@@ -86,13 +86,7 @@ impl Modal for ModelPicker {
         }
     }
 
-    fn draw(
-        &self,
-        buf: &Buffer,
-        state: &UiState,
-        ctx: &LoopCtx,
-        renderer: &mut dyn Renderer,
-    ) {
+    fn draw(&self, buf: &Buffer, state: &UiState, ctx: &LoopCtx, renderer: &mut dyn Renderer) {
         let items: Vec<(String, String)> = self
             .providers
             .iter()
@@ -106,9 +100,11 @@ impl Modal for ModelPicker {
                 (name.clone(), desc)
             })
             .collect();
+        let total = items.len();
         let payload = MenuPayload {
             items,
             selected: self.selected,
+            total,
         };
         renderer.render(UiLine::InputPrompt {
             buf: buf.text.clone(),
