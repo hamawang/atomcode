@@ -158,8 +158,16 @@ impl Tool for ReadFileTool {
 
         let bytes = tokio::fs::read(&parsed.file_path).await?;
 
-        // Jupyter Notebook: parse .ipynb as JSON, render cells
+        // Jupyter Notebook: parse .ipynb as JSON, render cells.
+        // Cap at 10MB to prevent OOM from maliciously large notebooks.
         if path.extension().and_then(|e| e.to_str()) == Some("ipynb") {
+            if bytes.len() > 10 * 1024 * 1024 {
+                return Ok(ToolResult {
+                    call_id: String::new(),
+                    output: format!("Notebook too large ({:.1} MB). Max 10 MB.", bytes.len() as f64 / 1_048_576.0),
+                    success: false,
+                });
+            }
             let output = match serde_json::from_slice::<serde_json::Value>(&bytes) {
                 Ok(nb) => render_notebook(&nb),
                 Err(e) => format!("Failed to parse notebook: {}", e),
