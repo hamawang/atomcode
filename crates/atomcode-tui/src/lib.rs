@@ -16,8 +16,8 @@ use anyhow::Result;
 use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use crossterm::{
     event::{
-        DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags,
-        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        DisableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+        PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{
@@ -577,6 +577,13 @@ pub async fn run(
         SetTitle("AtomCode"),
         Clear(ClearType::All),
     )?;
+    // Force crossterm to use the ANSI/VT event backend on Windows.
+    // Git Bash (MinTTY) and Windows Terminal send mouse events as VT
+    // sequences; the default WinAPI backend (ReadConsoleInput) never
+    // sees them, making click/drag completely silent.
+    #[cfg(windows)]
+    std::env::set_var("FORCE_VT", "1");
+
     // Bracketed paste: reliable on macOS/Linux only. On Windows conhost it can
     // mis-interpret Enter/typing as paste events, which caused "second Enter
     // doesn't submit" (the key arrived as AppEvent::Paste containing "\n" and
@@ -584,9 +591,6 @@ pub async fn run(
     // Ctrl+V on Windows reads the clipboard directly (see app.rs::read_clipboard).
     #[cfg(not(target_os = "windows"))]
     execute!(stdout, EnableBracketedPaste)?;
-
-    // Enable mouse capture so click, drag and scroll events are sent.
-    let _ = execute!(stdout, EnableMouseCapture);
 
     // Enable Kitty keyboard protocol so the terminal can distinguish
     // Shift+Enter from plain Enter (needed for multi-line input).

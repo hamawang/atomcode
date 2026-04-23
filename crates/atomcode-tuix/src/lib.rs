@@ -22,9 +22,8 @@ use atomcode_core::config::Config;
 use atomcode_core::tool::ToolContext;
 use crossterm::{
     event::{
-        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
-        EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
 };
@@ -55,6 +54,13 @@ struct TerminalGuard {
 impl TerminalGuard {
     fn activate(caps: TerminalCaps) -> Result<Self> {
         use std::io::Write as _;
+        // Force crossterm to use the ANSI/VT event backend on Windows.
+        // Git Bash (MinTTY) and Windows Terminal send mouse events as VT
+        // sequences; the default WinAPI backend (ReadConsoleInput) never
+        // sees them, making click/drag completely silent.
+        #[cfg(windows)]
+        std::env::set_var("FORCE_VT", "1");
+
         let mut g = Self {
             raw_enabled: false,
             paste_enabled: false,
