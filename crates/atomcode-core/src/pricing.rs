@@ -4,32 +4,32 @@
 /// Uses substring matching to handle version suffixes (e.g. "claude-sonnet-4-20250514").
 pub fn cost_per_million(model: &str) -> (f64, f64) {
     let m = model.to_lowercase();
-    match () {
-        // Claude
-        _ if m.contains("opus") => (15.0, 75.0),
-        _ if m.contains("sonnet") => (3.0, 15.0),
-        _ if m.contains("haiku") => (0.25, 1.25),
-        // OpenAI
-        _ if m.contains("gpt-4o-mini") => (0.15, 0.6),
-        _ if m.contains("gpt-4o") => (2.5, 10.0),
-        _ if m.contains("gpt-4.1") => (2.0, 8.0),
-        _ if m.contains("o1") => (15.0, 60.0),
-        _ if m.contains("o3") => (10.0, 40.0),
-        // DeepSeek
-        _ if m.contains("deepseek") => (0.27, 1.1),
-        // Qwen
-        _ if m.contains("qwen") => (0.5, 2.0),
-        // GLM / Zhipu
-        _ if m.contains("glm") => (0.5, 2.0),
-        // SiliconFlow / open models
-        _ if m.contains("llama") || m.contains("mistral") => (0.3, 0.6),
-        // MiniMax
-        _ if m.contains("minimax") || m.contains("m2.7") => (0.5, 2.0),
-        // Local / Ollama — free
-        _ if m.contains("ollama") => (0.0, 0.0),
-        // Unknown — conservative estimate
-        _ => (1.0, 3.0),
-    }
+    // Claude
+    if m.contains("opus") { (15.0, 75.0) }
+    else if m.contains("sonnet") { (3.0, 15.0) }
+    else if m.contains("haiku") { (0.25, 1.25) }
+    // OpenAI (gpt-4o-mini must come before gpt-4o to avoid premature match)
+    else if m.contains("gpt-4o-mini") { (0.15, 0.6) }
+    else if m.contains("gpt-4o") { (2.5, 10.0) }
+    else if m.contains("gpt-4.1") { (2.0, 8.0) }
+    // o1/o3 mini must come before o1/o3 to avoid premature match
+    else if m.contains("o1-mini") || m.contains("o3-mini") { (3.0, 12.0) }
+    else if m.contains("o1") { (15.0, 60.0) }
+    else if m.contains("o3") { (10.0, 40.0) }
+    // DeepSeek
+    else if m.contains("deepseek") { (0.27, 1.1) }
+    // Qwen
+    else if m.contains("qwen") { (0.5, 2.0) }
+    // GLM / Zhipu
+    else if m.contains("glm") { (0.5, 2.0) }
+    // SiliconFlow / open models
+    else if m.contains("llama") || m.contains("mistral") { (0.3, 0.6) }
+    // MiniMax
+    else if m.contains("minimax") || m.contains("m2.7") { (0.5, 2.0) }
+    // Local / Ollama — free
+    else if m.contains("ollama") { (0.0, 0.0) }
+    // Unknown — conservative estimate
+    else { (1.0, 3.0) }
 }
 
 /// Calculate cost in USD from token counts and model name.

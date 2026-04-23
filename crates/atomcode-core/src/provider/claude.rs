@@ -330,7 +330,7 @@ impl LlmProvider for ClaudeProvider {
 
                 while let Some(pos) = buffer.find('\n') {
                     let line = buffer[..pos].trim().to_string();
-                    buffer = buffer[pos + 1..].to_string();
+                    buffer.drain(..=pos);
 
                     if !line.starts_with("data: ") {
                         continue;
