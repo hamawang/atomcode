@@ -333,6 +333,9 @@ pub struct AgentLoop {
     // Datalog writer — writes per-turn markdown logs to datalog/ directory.
     datalog: crate::turn::datalog::DatalogWriter,
 
+    /// True while a background task is running. Prevents spawning duplicates.
+    background_task_running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+
     // Channels
     cmd_rx: mpsc::UnboundedReceiver<AgentCommand>,
     event_tx: mpsc::UnboundedSender<AgentEvent>,
@@ -479,6 +482,7 @@ impl AgentLoop {
             active_services: std::collections::HashMap::new(),
             skill_registry,
             reindex_tx: None,
+            background_task_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             datalog,
             cmd_rx,
             event_tx,
@@ -614,18 +618,30 @@ impl AgentLoop {
                     let _ = self.event_tx.send(AgentEvent::CompactionComplete { before, after });
                 }
                 AgentCommand::BackgroundTask(task) => {
-                    let provider = self.turn_runner.provider.clone();
-                    let tools = self.turn_runner.tools.clone();
-                    let context = self.turn_runner.context.clone();
-                    let config = self.config.clone();
-                    let event_tx = self.event_tx.clone();
+                    if self.background_task_running.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = self.event_tx.send(AgentEvent::BackgroundComplete {
+                            summary: "A background task is already running. Please wait for it to finish.".to_string(),
+                            files_edited: Vec::new(),
+                            turns: 0,
+                            success: false,
+                        });
+                    } else {
+                        self.background_task_running.store(true, std::sync::atomic::Ordering::Relaxed);
+                        let provider = self.turn_runner.provider.clone();
+                        let tools = self.turn_runner.tools.clone();
+                        let context = self.turn_runner.context.clone();
+                        let config = self.config.clone();
+                        let event_tx = self.event_tx.clone();
+                        let flag = self.background_task_running.clone();
 
-                    tokio::spawn(async move {
-                        let result = crate::agent::background::run_background_task(
-                            &task, provider, tools, context, config, event_tx.clone(),
-                        ).await;
-                        let _ = event_tx.send(result);
-                    });
+                        tokio::spawn(async move {
+                            let result = crate::agent::background::run_background_task(
+                                &task, provider, tools, context, config, event_tx.clone(),
+                            ).await;
+                            flag.store(false, std::sync::atomic::Ordering::Relaxed);
+                            let _ = event_tx.send(result);
+                        });
+                    }
                 }
                 AgentCommand::Shutdown => break,
             }
