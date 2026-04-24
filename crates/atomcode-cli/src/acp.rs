@@ -56,6 +56,35 @@ pub struct AtomCodeAcpAgent {
 }
 
 impl AtomCodeAcpAgent {
+    fn resolve_session_working_dir(cwd: &Path) -> acp::Result<PathBuf> {
+        match std::fs::canonicalize(cwd) {
+            Ok(path) => Ok(path),
+            Err(canon_err) => {
+                if cwd.is_absolute() {
+                    eprintln!(
+                        "[atomcode acp] warning: canonicalize failed for '{}', using absolute path as-is: {canon_err}",
+                        cwd.display()
+                    );
+                    return Ok(cwd.to_path_buf());
+                }
+
+                let base = std::env::current_dir().map_err(|current_dir_err| {
+                    acp::Error::invalid_params().data(format!(
+                        "failed to resolve relative cwd '{}': canonicalize error: {canon_err}; current_dir error: {current_dir_err}",
+                        cwd.display()
+                    ))
+                })?;
+                let fallback = base.join(cwd);
+                eprintln!(
+                    "[atomcode acp] warning: canonicalize failed for '{}', using absolute fallback '{}': {canon_err}",
+                    cwd.display(),
+                    fallback.display()
+                );
+                Ok(fallback)
+            }
+        }
+    }
+
     async fn persist_session_best_effort(&self, session_arc: &Arc<Mutex<AcpSession>>) {
         let mut session = session_arc.lock().await;
         let msgs = {
@@ -381,7 +410,7 @@ impl AtomCodeAcpAgent {
         &self,
         args: acp::schema::NewSessionRequest,
     ) -> acp::Result<acp::schema::NewSessionResponse> {
-        let working_dir = std::fs::canonicalize(&args.cwd).unwrap_or(args.cwd);
+        let working_dir = Self::resolve_session_working_dir(&args.cwd)?;
 
         let (provider_key, mode_id, opts, models) = {
             let cfg = self.config.read().await;
@@ -721,7 +750,7 @@ impl AtomCodeAcpAgent {
         &self,
         args: acp::schema::LoadSessionRequest,
     ) -> acp::Result<acp::schema::LoadSessionResponse> {
-        let working_dir = std::fs::canonicalize(&args.cwd).unwrap_or(args.cwd);
+        let working_dir = Self::resolve_session_working_dir(&args.cwd)?;
 
         let atom_sid = SessionId::from_string(args.session_id.to_string());
         let sm = SessionManager::new(&working_dir);
