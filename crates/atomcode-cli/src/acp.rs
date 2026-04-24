@@ -27,7 +27,10 @@ use tokio_util::compat::{TokioAsyncReadCompatExt as _, TokioAsyncWriteCompatExt 
 use tokio_util::sync::CancellationToken;
 
 type NotifyTx =
-    tokio::sync::mpsc::UnboundedSender<(acp::schema::SessionNotification, oneshot::Sender<()>)>;
+    tokio::sync::mpsc::UnboundedSender<(
+        acp::schema::SessionNotification,
+        oneshot::Sender<acp::Result<()>>,
+    )>;
 
 struct AcpSession {
     working_dir: PathBuf,
@@ -113,7 +116,7 @@ impl AtomCodeAcpAgent {
                 ))
             })?;
         rx.await
-            .map_err(|_| acp::Error::internal_error().data("ACP notify waiter dropped"))?;
+            .map_err(|_| acp::Error::internal_error().data("ACP notify waiter dropped"))??;
         Ok(())
     }
 
@@ -1144,7 +1147,7 @@ pub async fn run_acp_stdio() -> anyhow::Result<()> {
         .run_until(async move {
             let (notify_tx, mut notify_rx) = tokio::sync::mpsc::unbounded_channel::<(
                 acp::schema::SessionNotification,
-                oneshot::Sender<()>,
+                oneshot::Sender<acp::Result<()>>,
             )>();
 
             let agent = Arc::new(AtomCodeAcpAgent::new(
@@ -1260,8 +1263,15 @@ pub async fn run_acp_stdio() -> anyhow::Result<()> {
                         while let Some((notification, done)) = notify_rx.recv().await {
                             if let Err(e) = cx_fwd.send_notification(notification) {
                                 eprintln!("[atomcode acp] session_notification error: {e}");
+                                let _ = done.send(Err(acp::Error::into_internal_error(
+                                    std::io::Error::new(
+                                        std::io::ErrorKind::BrokenPipe,
+                                        format!("ACP session_notification send failed: {e}"),
+                                    ),
+                                )));
+                                break;
                             }
-                            let _ = done.send(());
+                            let _ = done.send(Ok(()));
                         }
                     });
 
