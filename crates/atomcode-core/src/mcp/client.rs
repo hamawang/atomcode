@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::config::McpServerConfig;
 
-use super::transport::StdioTransport;
+use super::transport::{HttpTransport, StdioTransport, Transport};
 
 /// Timeout for the initialize handshake.
 const INIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -66,15 +66,22 @@ struct ContentPart {
 }
 
 pub struct McpClient {
-    transport: StdioTransport,
+    transport: Transport,
     next_id: AtomicU64,
     pub server_name: String,
 }
 
 impl McpClient {
-    /// Connect to an MCP server: spawn process, perform initialize handshake.
+    /// Connect to an MCP server: spawn process or open HTTP connection,
+    /// then perform the initialize handshake.
     pub async fn connect(config: &McpServerConfig, server_name: &str) -> Result<Self> {
-        let transport = StdioTransport::spawn(&config.command, &config.args, &config.env)?;
+        let transport = if config.is_http() {
+            let url = config.url.as_deref()
+                .ok_or_else(|| anyhow::anyhow!("HTTP MCP server '{}' missing url", server_name))?;
+            Transport::Http(HttpTransport::new(url))
+        } else {
+            Transport::Stdio(StdioTransport::spawn(&config.command, &config.args, &config.env)?)
+        };
 
         let mut client = Self {
             transport,

@@ -1,7 +1,8 @@
-//! StdioTransport — manages a child process for MCP JSON-RPC communication.
+//! MCP transports — stdio (child process) and HTTP (Streamable HTTP).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
@@ -117,6 +118,129 @@ impl Drop for StdioTransport {
         // in Drop, but the OS reaps the child when our process exits.
         // Ignoring the error is safe — the only failure case is "already exited".
         let _ = self.child.start_kill();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HttpTransport — Streamable HTTP (POST JSON-RPC, receive JSON or SSE)
+// ---------------------------------------------------------------------------
+
+pub struct HttpTransport {
+    client: reqwest::Client,
+    url: String,
+    session_id: Option<String>,
+    pending: VecDeque<serde_json::Value>,
+}
+
+impl HttpTransport {
+    pub fn new(url: &str) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .expect("failed to build HTTP client");
+        Self {
+            client,
+            url: url.to_string(),
+            session_id: None,
+            pending: VecDeque::new(),
+        }
+    }
+
+    pub async fn send(&mut self, value: &serde_json::Value) -> Result<()> {
+        let is_notification = value.get("id").is_none();
+
+        let mut builder = self.client.post(&self.url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream");
+
+        if let Some(ref sid) = self.session_id {
+            builder = builder.header("Mcp-Session-Id", sid);
+        }
+
+        let resp = builder.json(value).send().await
+            .context("HTTP MCP transport: request failed")?;
+
+        if let Some(sid) = resp.headers().get("mcp-session-id") {
+            if let Ok(s) = sid.to_str() {
+                self.session_id = Some(s.to_string());
+            }
+        }
+
+        if is_notification {
+            return Ok(());
+        }
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            anyhow::bail!("HTTP MCP transport: {} {}", status, body);
+        }
+
+        let content_type = resp.headers().get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+
+        if content_type.contains("text/event-stream") {
+            let text = resp.text().await?;
+            for line in text.lines() {
+                if let Some(data) = line.strip_prefix("data: ") {
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
+                        self.pending.push_back(json);
+                    }
+                }
+            }
+        } else {
+            let json: serde_json::Value = resp.json().await?;
+            self.pending.push_back(json);
+        }
+
+        Ok(())
+    }
+
+    pub async fn receive(&mut self) -> Result<serde_json::Value> {
+        self.pending.pop_front()
+            .ok_or_else(|| anyhow::anyhow!("no pending HTTP response"))
+    }
+
+    pub async fn receive_timeout(&mut self, _duration: Duration) -> Result<serde_json::Value> {
+        self.receive().await
+    }
+
+    pub async fn shutdown(&mut self) {
+        // HTTP transport has no child process to kill.
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transport enum — unified interface for McpClient
+// ---------------------------------------------------------------------------
+
+pub enum Transport {
+    Stdio(StdioTransport),
+    Http(HttpTransport),
+}
+
+impl Transport {
+    pub async fn send(&mut self, value: &serde_json::Value) -> Result<()> {
+        match self {
+            Transport::Stdio(t) => t.send(value).await,
+            Transport::Http(t) => t.send(value).await,
+        }
+    }
+
+    pub async fn receive_timeout(&mut self, duration: Duration) -> Result<serde_json::Value> {
+        match self {
+            Transport::Stdio(t) => t.receive_timeout(duration).await,
+            Transport::Http(t) => t.receive_timeout(duration).await,
+        }
+    }
+
+    pub async fn shutdown(&mut self) {
+        match self {
+            Transport::Stdio(t) => t.shutdown().await,
+            Transport::Http(t) => t.shutdown().await,
+        }
     }
 }
 

@@ -49,25 +49,47 @@ pub fn platform_rules() -> &'static str {
 /// path matters — shell metacharacters are not interpreted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerConfig {
-    /// Command to spawn the MCP server process.
+    /// "stdio" (default) or "http".
+    #[serde(rename = "type", default = "default_mcp_type")]
+    pub server_type: String,
+    /// Command to spawn the MCP server process (stdio only).
+    #[serde(default)]
     pub command: String,
-    /// Arguments passed to the command.
+    /// Arguments passed to the command (stdio only).
     #[serde(default)]
     pub args: Vec<String>,
-    /// Environment variables passed to the subprocess.
+    /// Environment variables passed to the subprocess (stdio only).
     #[serde(default)]
     pub env: HashMap<String, String>,
+    /// HTTP endpoint URL (http only, Streamable HTTP transport).
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
+fn default_mcp_type() -> String { "stdio".to_string() }
+
 impl McpServerConfig {
-    /// Basic validation: reject empty or whitespace-only commands early
-    /// so callers get a clear error at config load time instead of a
-    /// confusing "spawn failed" at runtime.
     pub fn validate(&self, name: &str) -> Result<()> {
-        if self.command.trim().is_empty() {
-            anyhow::bail!("MCP server '{}': command must not be empty", name);
+        match self.server_type.as_str() {
+            "stdio" => {
+                if self.command.trim().is_empty() {
+                    anyhow::bail!("MCP server '{}': command must not be empty", name);
+                }
+            }
+            "http" => {
+                if self.url.as_deref().unwrap_or("").trim().is_empty() {
+                    anyhow::bail!("MCP server '{}': url must not be empty for http type", name);
+                }
+            }
+            other => {
+                anyhow::bail!("MCP server '{}': unknown type '{}'", name, other);
+            }
         }
         Ok(())
+    }
+
+    pub fn is_http(&self) -> bool {
+        self.server_type == "http"
     }
 }
 
