@@ -31,6 +31,9 @@ pub fn media_type_from_ext(ext: &str) -> Option<&'static str> {
 
 /// Read an image file and encode it as base64 ImageContent.
 /// Returns error if file is too large or not a supported format.
+/// Validation is extension-based (not magic-byte), which is sufficient:
+/// the data goes to an LLM API that does its own content-type validation,
+/// and a non-image file with a .png extension is harmless (API rejects it).
 pub fn encode_image_file(path: &Path) -> Result<ImageContent> {
     let ext = path
         .extension()

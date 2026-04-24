@@ -766,6 +766,11 @@ impl Conversation {
     /// Replace stale read_file results with current disk content.
     /// When a file was read then later edited, the old read result is outdated.
     /// This replaces it so the model always sees the latest version.
+    // Uses std::fs::read_to_string (sync) intentionally — this runs inside
+    // to_provider_messages_budgeted which is a sync function called from an
+    // async context. The files are local and small (already read by the agent),
+    // so blocking is negligible. Making this async would require refactoring
+    // the entire message-building pipeline.
     fn replace_stale_reads(msgs: &mut Vec<Message>) {
         // Step 1: Scan tool calls to build call_id → (tool_name, file_path, offset, limit)
         struct ReadInfo {
