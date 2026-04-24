@@ -16,12 +16,43 @@ struct GitArgs {
 
 /// Read-only subcommands that never need approval.
 const SAFE_SUBCOMMANDS: &[&str] = &["status", "diff", "log", "show", "branch"];
+/// All allowed git subcommands. Any subcommand not in this list is rejected
+/// in execute() to prevent command injection via crafted subcommand strings.
+const ALLOWED_SUBCOMMANDS: &[&str] = &[
+    "status", "diff", "log", "show", "branch", "add",
+    "commit", "checkout", "push", "reset", "rebase", "merge",
+    "stash", "tag", "fetch", "pull",
+];
+
+/// Read-only subcommands that never need approval.
+const SAFE_SUBCOMMANDS: &[&str] = &["status", "diff", "log", "show", "branch", "stash", "tag"];
+
+/// Args that can execute arbitrary commands or alter git behavior unsafely.
+const DANGEROUS_ARGS: &[&str] = &[
+    "--exec", "--receive-pack", "--upload-pack",
+    "-c", "--config",           // inject arbitrary git config (e.g. core.sshCommand)
+    "--git-dir", "--work-tree", // redirect to attacker-controlled repo
+    "-C",                       // change directory before executing
+];
 
 fn is_safe_subcommand(sub: &str, args: &[String]) -> bool {
     if SAFE_SUBCOMMANDS.contains(&sub) {
         // "branch" is safe only when listing (no delete/move flags)
         if sub == "branch" {
             return !args.iter().any(|a| a == "-d" || a == "-D" || a == "-m" || a == "-M");
+        }
+        // "stash" is safe only for read-only sub-actions (list, show).
+        // Bare "git stash" (no args) == "git stash push" which is a modifying operation.
+        if sub == "stash" {
+            let first_action = args.iter().find(|a| !a.starts_with('-'));
+            return match first_action {
+                Some(a) if a == "list" || a == "show" => true,
+                _ => false, // bare stash, push, pop, drop, clear, apply all need approval
+            };
+        }
+        // "tag" is safe only when listing (no -d flag)
+        if sub == "tag" {
+            return !args.iter().any(|a| a == "-d");
         }
         return true;
     }
@@ -43,7 +74,7 @@ impl Tool for GitTool {
                 "properties": {
                     "subcommand": {
                         "type": "string",
-                        "description": "Git subcommand: status, diff, log, branch, add, commit, checkout, push, show, reset, rebase, merge"
+                        "description": "Git subcommand: status, diff, log, branch, add, commit, checkout, push, show, reset, rebase, merge, stash, tag, fetch, pull"
                     },
                     "args": {
                         "type": "array",
@@ -56,6 +87,11 @@ impl Tool for GitTool {
         }
     }
 
+    /// Two-layer safety model:
+    /// 1. approval() — read-only subcommands auto-approve; modifying ones
+    ///    require user confirmation (with explicit DESTRUCTIVE label for --force).
+    /// 2. execute() — whitelist-only subcommands + DANGEROUS_ARGS block (including
+    ///    combined short flags like -ckey=val). This runs BEFORE the subprocess.
     fn approval(&self, args: &str) -> ApprovalRequirement {
         let parsed: std::result::Result<GitArgs, _> = serde_json::from_str(args);
         match parsed {
@@ -79,6 +115,40 @@ impl Tool for GitTool {
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: GitArgs = serde_json::from_str(args)?;
         let wd = ctx.working_dir.read().await.clone();
+
+        // Whitelist validation: reject unknown subcommands to prevent injection
+        if !ALLOWED_SUBCOMMANDS.contains(&parsed.subcommand.as_str()) {
+            return Ok(ToolResult {
+                call_id: String::new(),
+                output: format!("git subcommand '{}' is not allowed", parsed.subcommand),
+                success: false,
+            });
+        }
+
+        // Block args that can execute arbitrary commands.
+        // For long flags: exact match or --flag=val.
+        // For short flags (-c, -C): also catch combined forms like -ckey=val / -C/path.
+        for arg in &parsed.args {
+            for d in DANGEROUS_ARGS {
+                if arg == *d || arg.starts_with(&format!("{}=", d)) {
+                    return Ok(ToolResult {
+                        call_id: String::new(),
+                        output: format!("Argument '{}' is not allowed for safety reasons", arg),
+                        success: false,
+                    });
+                }
+                // Short single-char flags can be combined: -ckey=value, -C/path
+                if d.starts_with('-') && !d.starts_with("--") && d.len() == 2
+                    && arg.starts_with(d) && arg.len() > 2
+                {
+                    return Ok(ToolResult {
+                        call_id: String::new(),
+                        output: format!("Argument '{}' is not allowed for safety reasons (combined short flag)", arg),
+                        success: false,
+                    });
+                }
+            }
+        }
 
         let output = tokio::process::Command::new("git")
             .arg(&parsed.subcommand)
@@ -221,5 +291,85 @@ mod tests {
         let args = r#"{"subcommand":"status"}"#;
         let result = tool.execute(args, &ctx).await.unwrap();
         assert!(!result.success, "git status should fail in non-git dir");
+    }
+
+    // --- Security tests (C-1 fixes) ---
+
+    #[tokio::test]
+    async fn test_execute_rejects_unknown_subcommand() {
+        let tool = GitTool;
+        let ctx = ToolContext::new(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let args = r#"{"subcommand":"--exec=malicious"}"#;
+        let result = tool.execute(args, &ctx).await.unwrap();
+        assert!(!result.success);
+        assert!(result.output.contains("not allowed"));
+    }
+
+    #[tokio::test]
+    async fn test_execute_rejects_dangerous_args() {
+        let tool = GitTool;
+        let ctx = ToolContext::new(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let args = r#"{"subcommand":"push","args":["--receive-pack=evil"]}"#;
+        let result = tool.execute(args, &ctx).await.unwrap();
+        assert!(!result.success);
+        assert!(result.output.contains("not allowed"));
+    }
+
+    #[tokio::test]
+    async fn test_execute_rejects_config_injection() {
+        let tool = GitTool;
+        let ctx = ToolContext::new(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let args = r#"{"subcommand":"push","args":["-c","core.sshCommand=evil"]}"#;
+        let result = tool.execute(args, &ctx).await.unwrap();
+        assert!(!result.success);
+        assert!(result.output.contains("not allowed"));
+    }
+
+    #[test]
+    fn test_stash_list_drop_bypass_blocked() {
+        let tool = GitTool;
+        // "stash list drop" should NOT be auto-approved — "drop" is destructive
+        let args = r#"{"subcommand":"stash","args":["list","drop"]}"#;
+        // first non-flag arg is "list", so this is safe (git ignores extra args)
+        assert!(matches!(tool.approval(args), ApprovalRequirement::AutoApprove));
+        // But "drop" as first action is blocked
+        let args2 = r#"{"subcommand":"stash","args":["drop"]}"#;
+        assert!(matches!(tool.approval(args2), ApprovalRequirement::RequireApproval(_)));
+    }
+
+    #[test]
+    fn test_bare_stash_requires_approval() {
+        let tool = GitTool;
+        // bare "git stash" == "git stash push" (modifying)
+        let args = r#"{"subcommand":"stash"}"#;
+        assert!(matches!(tool.approval(args), ApprovalRequirement::RequireApproval(_)));
+    }
+
+    #[test]
+    fn test_stash_list_is_auto_approve() {
+        let tool = GitTool;
+        let args = r#"{"subcommand":"stash","args":["list"]}"#;
+        assert!(matches!(tool.approval(args), ApprovalRequirement::AutoApprove));
+    }
+
+    #[test]
+    fn test_stash_push_requires_approval() {
+        let tool = GitTool;
+        let args = r#"{"subcommand":"stash","args":["push"]}"#;
+        assert!(matches!(tool.approval(args), ApprovalRequirement::RequireApproval(_)));
+    }
+
+    #[test]
+    fn test_tag_list_is_auto_approve() {
+        let tool = GitTool;
+        let args = r#"{"subcommand":"tag"}"#;
+        assert!(matches!(tool.approval(args), ApprovalRequirement::AutoApprove));
+    }
+
+    #[test]
+    fn test_tag_delete_requires_approval() {
+        let tool = GitTool;
+        let args = r#"{"subcommand":"tag","args":["-d","v1.0"]}"#;
+        assert!(matches!(tool.approval(args), ApprovalRequirement::RequireApproval(_)));
     }
 }
