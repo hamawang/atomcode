@@ -9,6 +9,11 @@ use tokio::process::Command;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+#[cfg(not(target_os = "windows"))]
+extern "C" {
+    fn setsid() -> libc::c_int;
+}
+
 pub struct BashTool;
 
 /// Default overall timeout for bash commands. Bumped from 30→60 so common long
@@ -173,22 +178,24 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
             // like the [PASSED] box from AtomGit push hooks.
             unsafe {
                 cmd.pre_exec(|| {
-                    extern "C" {
-                        fn setsid() -> libc::c_int;
-                        fn open(path: *const libc::c_char, oflag: libc::c_int) -> libc::c_int;
-                        fn close(fd: libc::c_int) -> libc::c_int;
-                        fn ioctl(fd: libc::c_int, request: libc::c_ulong, ...) -> libc::c_int;
-                    }
                     // Create a new session — detaches from the controlling
                     // terminal so /dev/tty opens fail.
-                    setsid();
+                    // setsid() can fail with EPERM if already a session leader;
+                    // that is harmless here (already detached), so we ignore it.
+                    let _ = setsid();
+
                     // Belt-and-suspenders: also try to explicitly detach using
                     // TIOCNOTTY, which works even when setsid alone doesn't
                     // fully sever the connection on some macOS versions.
-                    let tty_fd = open(b"/dev/tty\0".as_ptr() as *const libc::c_char, libc::O_RDWR);
+                    let tty_fd = libc::open(
+                        b"/dev/tty\0".as_ptr() as *const libc::c_char,
+                        libc::O_RDWR,
+                    );
                     if tty_fd >= 0 {
-                        ioctl(tty_fd, libc::TIOCNOTTY);
-                        close(tty_fd);
+                        // TIOCNOTTY may fail if there is no controlling tty;
+                        // that's acceptable, so we ignore the return value.
+                        let _ = libc::ioctl(tty_fd, libc::TIOCNOTTY, 0);
+                        let _ = libc::close(tty_fd);
                     }
                     Ok(())
                 });
