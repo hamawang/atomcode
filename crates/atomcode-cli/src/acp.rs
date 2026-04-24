@@ -14,11 +14,7 @@ use atomcode_core::config::Config;
 use atomcode_core::conversation::Conversation;
 use atomcode_core::provider;
 use atomcode_core::session::{Session, SessionId, SessionManager};
-use atomcode_core::tool::{
-    bash::BashTool, edit::EditFileTool, glob::GlobTool, grep::GrepTool, list_dir::ListDirTool,
-    read::ReadFileTool, search_replace::SearchReplaceTool, web_fetch::WebFetchTool,
-    web_search::WebSearchTool, write::WriteFileTool, ToolContext, ToolRegistry,
-};
+use atomcode_core::tool;
 use atomcode_core::turn::event::{TurnEvent, TurnResult};
 use atomcode_core::turn::permission::{AutoPermissionDecider, AutoPermissionMode};
 use atomcode_core::turn::runner::TurnRunner;
@@ -53,9 +49,35 @@ pub struct AtomCodeAcpAgent {
     cancel_tokens: Arc<RwLock<HashMap<String, CancellationToken>>>,
     /// Per-session lock to serialize CodingPlan sync and avoid TOCTOU races.
     codingplan_sync_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
+    /// Stateless tool registry shared by all prompts.
+    shared_tools: Arc<tool::ToolRegistry>,
 }
 
 impl AtomCodeAcpAgent {
+    fn build_shared_tool_registry() -> Arc<tool::ToolRegistry> {
+        let mut tool_registry = tool::ToolRegistry::new();
+        tool_registry.register(Box::new(tool::read::ReadFileTool));
+        tool_registry.register(Box::new(tool::write::WriteFileTool));
+        tool_registry.register(Box::new(tool::edit::EditFileTool));
+        tool_registry.register(Box::new(tool::search_replace::SearchReplaceTool));
+        tool_registry.register(Box::new(tool::list_dir::ListDirTool));
+        tool_registry.register(Box::new(tool::glob::GlobTool));
+        tool_registry.register(Box::new(tool::grep::GrepTool));
+        tool_registry.register(Box::new(tool::bash::BashTool));
+        tool_registry.register(Box::new(tool::web_search::WebSearchTool));
+        tool_registry.register(Box::new(tool::web_fetch::WebFetchTool));
+        // Graph/index-powered read/search tools.
+        tool_registry.register(Box::new(tool::list_symbols::ListSymbolsTool));
+        tool_registry.register(Box::new(tool::read_symbol::ReadSymbolTool));
+        tool_registry.register(Box::new(tool::find_references::FindReferencesTool));
+        tool_registry.register(Box::new(tool::file_deps::FileDependenciesTool));
+        tool_registry.register(Box::new(tool::blast_radius::BlastRadiusTool));
+        tool_registry.register(Box::new(tool::trace_callers::TraceCallersTool));
+        tool_registry.register(Box::new(tool::trace_callees::TraceCalleesTool));
+        tool_registry.register(Box::new(tool::trace_chain::TraceChainTool));
+        Arc::new(tool_registry)
+    }
+
     fn resolve_session_working_dir(cwd: &Path) -> acp::Result<PathBuf> {
         match std::fs::canonicalize(cwd) {
             Ok(path) => Ok(path),
@@ -106,6 +128,7 @@ impl AtomCodeAcpAgent {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             cancel_tokens: Arc::new(RwLock::new(HashMap::new())),
             codingplan_sync_locks: Arc::new(RwLock::new(HashMap::new())),
+            shared_tools: Self::build_shared_tool_registry(),
         }
     }
 
@@ -193,9 +216,19 @@ impl AtomCodeAcpAgent {
 /// Map internal tool names to ACP [`ToolKind`] so clients can pick icons and layout (read vs terminal vs search).
 fn acp_tool_kind(tool_name: &str) -> acp::schema::ToolKind {
     match tool_name {
-        "read_file" | "list_directory" => acp::schema::ToolKind::Read,
+        "read_file" | "list_directory" | "list_symbols" | "read_symbol" => {
+            acp::schema::ToolKind::Read
+        }
         "write_file" | "edit_file" | "search_replace" => acp::schema::ToolKind::Edit,
-        "grep" | "glob" | "web_search" => acp::schema::ToolKind::Search,
+        "grep"
+        | "glob"
+        | "web_search"
+        | "find_references"
+        | "file_dependencies"
+        | "blast_radius"
+        | "trace_callers"
+        | "trace_callees"
+        | "trace_chain" => acp::schema::ToolKind::Search,
         "web_fetch" => acp::schema::ToolKind::Fetch,
         "bash" => acp::schema::ToolKind::Execute,
         _ => acp::schema::ToolKind::Other,
@@ -209,8 +242,11 @@ fn acp_tool_locations(tool_name: &str, arguments: &str) -> Vec<acp::schema::Tool
     };
     let path_str: Option<&str> = match tool_name {
         "read_file" | "write_file" | "edit_file" => v.get("file_path").and_then(|x| x.as_str()),
+        "list_symbols" | "read_symbol" => v.get("file_path").and_then(|x| x.as_str()),
         "search_replace" => v.get("path").and_then(|x| x.as_str()),
         "grep" | "glob" | "list_directory" => v.get("path").and_then(|x| x.as_str()),
+        "file_dependencies" | "blast_radius" => v.get("file").and_then(|x| x.as_str()),
+        "find_references" => v.get("path").and_then(|x| x.as_str()),
         _ => None,
     };
     path_str
@@ -477,16 +513,17 @@ impl AtomCodeAcpAgent {
                 .ok_or_else(acp::Error::invalid_params)?
         };
 
-        let current_mode = {
+        let (current_mode, provider_key, working_dir, conv_for_task) = {
             let session = session_arc.lock().await;
-            session.mode_id.clone()
+            (
+                session.mode_id.clone(),
+                session.provider_key.clone(),
+                session.working_dir.clone(),
+                session.conversation.clone(),
+            )
         };
         if current_mode == ACP_MODE_CODINGPLAN {
             let codingplan_ready = {
-                let provider_key = {
-                    let session = session_arc.lock().await;
-                    session.provider_key.clone()
-                };
                 let cfg = self.config.read().await;
                 !cfg.providers.is_empty()
                     && !provider_key.trim().is_empty()
@@ -511,21 +548,11 @@ impl AtomCodeAcpAgent {
         }
 
         {
-            let session = session_arc.lock().await;
-            let mut conv = session.conversation.lock().await;
+            let mut conv = conv_for_task.lock().await;
             conv.add_user_message(&user_text);
         }
 
         let prompt_result: acp::Result<acp::schema::StopReason> = async {
-            let (working_dir, conv_for_task, provider_key) = {
-                let session = session_arc.lock().await;
-                (
-                    session.working_dir.clone(),
-                    session.conversation.clone(),
-                    session.provider_key.clone(),
-                )
-            };
-
             let session_config = {
                 let cfg_global = self.config.read().await;
                 if cfg_global.providers.is_empty() {
@@ -563,19 +590,8 @@ impl AtomCodeAcpAgent {
                 map.insert(sid_key.clone(), cancel.clone());
             }
 
-            let tool_context = ToolContext::new(working_dir.clone());
-            let mut tool_registry = ToolRegistry::new();
-            tool_registry.register(Box::new(ReadFileTool));
-            tool_registry.register(Box::new(WriteFileTool));
-            tool_registry.register(Box::new(EditFileTool));
-            tool_registry.register(Box::new(BashTool));
-            tool_registry.register(Box::new(GrepTool));
-            tool_registry.register(Box::new(GlobTool));
-            tool_registry.register(Box::new(ListDirTool));
-            tool_registry.register(Box::new(WebSearchTool));
-            tool_registry.register(Box::new(WebFetchTool));
-            tool_registry.register(Box::new(SearchReplaceTool));
-            let shared_tools = Arc::new(tool_registry);
+            let tool_context = tool::ToolContext::new(working_dir.clone());
+            let shared_tools = self.shared_tools.clone();
 
             let permission = Box::new(AutoPermissionDecider::new(AutoPermissionMode::BypassAll));
             let mut turn_runner = TurnRunner {
