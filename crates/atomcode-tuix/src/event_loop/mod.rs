@@ -41,6 +41,8 @@ pub struct LoopCtx {
     pub config: Config,
     pub model_name: String,
     pub agent: AgentHandle,
+    /// Read-only planning mode; toggled with `/plan`.
+    pub plan_mode: bool,
     pub working_dir: PathBuf,
     pub previous_dir: Option<PathBuf>,
     /// Recently visited project directories, most recent first (max 5).

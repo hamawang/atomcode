@@ -1059,22 +1059,9 @@ if let Some(provider_config) = self.config.providers.get(&new_provider_name) {
                 // EXECUTE thinking is applied INSIDE edit_file (fresh file read,
                 // ±5 lines context return, fuzzy match, delta validation) —
                 // not by blocking tools at the agent loop level.
-                let read_only_tools: &[&str] = &[
-                    "read_file",
-                    "grep",
-                    "glob",
-                    "list_directory",
-                    "web_search",
-                    "web_fetch",
-                    "trace_callees",
-                    "trace_callers",
-                    "trace_chain",
-                    "file_dependencies",
-                    "blast_radius",
-                ];
                 let use_read_only = self.plan_mode || self.diagnosis_read_only_turns > 0;
                 let tool_filter: Option<&[&str]> = if use_read_only {
-                    Some(read_only_tools)
+                    Some(crate::turn::READ_ONLY_PLAN_TOOL_NAMES)
                 } else {
                     None // Full tool access — model can read, edit, bash, search_replace
                 };

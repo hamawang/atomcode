@@ -295,6 +295,7 @@ pub async fn run(
         config,
         model_name,
         agent: agent_handle,
+        plan_mode: false,
         working_dir,
         previous_dir: None,
         recent_dirs,

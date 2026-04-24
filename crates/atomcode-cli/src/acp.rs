@@ -18,6 +18,7 @@ use atomcode_core::tool;
 use atomcode_core::turn::event::{TurnEvent, TurnResult};
 use atomcode_core::turn::permission::{AutoPermissionDecider, AutoPermissionMode};
 use atomcode_core::turn::runner::TurnRunner;
+use atomcode_core::turn::READ_ONLY_PLAN_TOOL_NAMES;
 use tokio::sync::{oneshot, Mutex, RwLock};
 use tokio_util::compat::{TokioAsyncReadCompatExt as _, TokioAsyncWriteCompatExt as _};
 use tokio_util::sync::CancellationToken;
@@ -32,23 +33,20 @@ struct AcpSession {
     working_dir: PathBuf,
     /// Shared with [`TurnRunner`] task.
     conversation: Arc<Mutex<Conversation>>,
-    /// Persisted AtomCode session (same storage as TUI/daemon).
+    /// Persisted AtomCode session (shared on-disk format with interactive runs).
     persist: Session,
     /// Active `[providers.<name>]` key for this ACP session (see `~/.atomcode/config.toml`).
     provider_key: String,
-    /// Sticky ACP session mode id (`agent` or `codingplan`).
+    /// Sticky ACP session mode id (`agent` or `plan`).
     mode_id: String,
 }
 
 pub struct AtomCodeAcpAgent {
     notify_tx: NotifyTx,
-    /// Shared so CodingPlan (`session/set_mode` → `codingplan`) can refresh after disk write.
     config: Arc<RwLock<Config>>,
     /// Map key: `SessionId` string form
     sessions: Arc<RwLock<HashMap<String, Arc<Mutex<AcpSession>>>>>,
     cancel_tokens: Arc<RwLock<HashMap<String, CancellationToken>>>,
-    /// Per-session lock to serialize CodingPlan sync and avoid TOCTOU races.
-    codingplan_sync_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
     /// Stateless tool registry shared by all prompts.
     shared_tools: Arc<tool::ToolRegistry>,
 }
@@ -127,24 +125,8 @@ impl AtomCodeAcpAgent {
             config,
             sessions: Arc::new(RwLock::new(HashMap::new())),
             cancel_tokens: Arc::new(RwLock::new(HashMap::new())),
-            codingplan_sync_locks: Arc::new(RwLock::new(HashMap::new())),
             shared_tools: Self::build_shared_tool_registry(),
         }
-    }
-
-    async fn codingplan_lock_for_session(&self, sid: &str) -> Arc<Mutex<()>> {
-        {
-            let locks = self.codingplan_sync_locks.read().await;
-            if let Some(lock) = locks.get(sid) {
-                return lock.clone();
-            }
-        }
-
-        let mut locks = self.codingplan_sync_locks.write().await;
-        locks
-            .entry(sid.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
     }
 
     async fn send_update(
@@ -262,42 +244,42 @@ const ACP_MODEL_CONFIG_ID: &str = "model";
 /// Compatibility id used by some hosts for mode selection.
 const ACP_MODE_CONFIG_ID: &str = "mode";
 
-/// Normal LLM / 工具调用模式（与 TUI 默认聊天一致）。
+/// Full agent mode (all tools).
 const ACP_MODE_AGENT: &str = "agent";
-/// AtomGit CodingPlan：申领与按额度同步模型（与 `/codingplan`、`atomcode codingplan` 一致）。
-const ACP_MODE_CODINGPLAN: &str = "codingplan";
+/// Read-only planning mode.
+const ACP_MODE_PLAN: &str = "plan";
 const ACP_SESSION_ID_MAX_RETRIES: usize = 16;
 
 fn acp_is_agent_mode(mode_id: &str) -> bool {
     mode_id == ACP_MODE_AGENT
 }
 
+fn acp_is_plan_mode(mode_id: &str) -> bool {
+    mode_id == ACP_MODE_PLAN
+}
+
 fn acp_canonical_mode_id(mode_id: &str) -> Option<&'static str> {
     if acp_is_agent_mode(mode_id) {
         Some(ACP_MODE_AGENT)
-    } else if mode_id == ACP_MODE_CODINGPLAN {
-        Some(ACP_MODE_CODINGPLAN)
+    } else if acp_is_plan_mode(mode_id) {
+        Some(ACP_MODE_PLAN)
     } else {
         None
     }
 }
 
 fn acp_default_mode_id(config: &Config) -> &'static str {
-    if config.providers.is_empty() {
-        ACP_MODE_CODINGPLAN
-    } else {
-        ACP_MODE_AGENT
-    }
+    let _ = config;
+    ACP_MODE_AGENT
 }
 
 fn acp_available_session_modes() -> Vec<acp::schema::SessionMode> {
     vec![
-        acp::schema::SessionMode::new(ACP_MODE_AGENT, "Agent").description("智能体"),
-        acp::schema::SessionMode::new(ACP_MODE_CODINGPLAN, "Coding Plan").description("深度思考"),
+        acp::schema::SessionMode::new(ACP_MODE_AGENT, "Agent").description("Full tools"),
+        acp::schema::SessionMode::new(ACP_MODE_PLAN, "Plan").description("Read-only"),
     ]
 }
 
-/// `current_mode_id` hints first-time users toward CodingPlan when no providers exist yet.
 fn acp_session_modes_state(current_mode_id: &str) -> acp::schema::SessionModeState {
     let current = acp_canonical_mode_id(current_mode_id).unwrap_or(ACP_MODE_AGENT);
     acp::schema::SessionModeState::new(current, acp_available_session_modes())
@@ -310,7 +292,7 @@ fn acp_initialize_meta() -> acp::schema::Meta {
         "atomcode".to_string(),
         serde_json::json!({
             "supportsSessionSetMode": true,
-            "sessionModeIds": [ACP_MODE_AGENT, ACP_MODE_CODINGPLAN],
+            "sessionModeIds": [ACP_MODE_AGENT, ACP_MODE_PLAN],
         }),
     );
     m
@@ -367,7 +349,7 @@ fn acp_mode_config_option(current_mode: &str) -> acp::schema::SessionConfigOptio
     let current = acp_canonical_mode_id(current_mode).unwrap_or(ACP_MODE_AGENT);
     let mode_opts = vec![
         acp::schema::SessionConfigSelectOption::new(ACP_MODE_AGENT, "Agent"),
-        acp::schema::SessionConfigSelectOption::new(ACP_MODE_CODINGPLAN, "CodingPlan"),
+        acp::schema::SessionConfigSelectOption::new(ACP_MODE_PLAN, "Plan"),
     ];
     acp::schema::SessionConfigOption::select(
         ACP_MODE_CONFIG_ID,
@@ -522,31 +504,6 @@ impl AtomCodeAcpAgent {
                 session.conversation.clone(),
             )
         };
-        if current_mode == ACP_MODE_CODINGPLAN {
-            let codingplan_ready = {
-                let cfg = self.config.read().await;
-                !cfg.providers.is_empty()
-                    && !provider_key.trim().is_empty()
-                    && cfg.providers.contains_key(&provider_key)
-            };
-
-            if !codingplan_ready {
-                let chunk = acp::schema::ContentChunk::new(acp::schema::ContentBlock::Text(
-                    acp::schema::TextContent::new(
-                        "当前为 CodingPlan 模式，但尚未完成前置同步（账号/额度/模型）。请先触发一次 CodingPlan 同步（重新切换到 CodingPlan 或运行 /codingplan）；完成后即可在本模式下先计划再编码。",
-                    ),
-                ));
-                self.send_update(
-                    &sid_key,
-                    acp::schema::SessionUpdate::AgentMessageChunk(chunk),
-                )
-                .await?;
-                return Ok(acp::schema::PromptResponse::new(
-                    acp::schema::StopReason::EndTurn,
-                ));
-            }
-        }
-
         {
             let mut conv = conv_for_task.lock().await;
             conv.add_user_message(&user_text);
@@ -557,14 +514,14 @@ impl AtomCodeAcpAgent {
                 let cfg_global = self.config.read().await;
                 if cfg_global.providers.is_empty() {
                     return Err(acp::Error::invalid_params().data(
-                        "no providers in config — run session/set_mode with modeId \"codingplan\" (same as /codingplan) or add [providers.*] to ~/.atomcode/config.toml",
+                        "no providers configured — add [providers.*] in ~/.atomcode/config.toml",
                     ));
                 }
                 let mut cfg = cfg_global.clone();
                 cfg.default_provider = provider_key;
                 if cfg.default_provider.trim().is_empty() {
                     return Err(acp::Error::invalid_params().data(
-                        "session has no provider selected — complete CodingPlan via session/set_mode (modeId \"codingplan\") or set the atomcode.provider session option",
+                        "no provider selected for this session — set the atomcode.provider session option",
                     ));
                 }
                 cfg
@@ -607,6 +564,8 @@ impl AtomCodeAcpAgent {
             };
 
             let system_prompt = build_acp_system_prompt(&working_dir, &current_mode);
+            let tool_filter =
+                acp_is_plan_mode(&current_mode).then_some(READ_ONLY_PLAN_TOOL_NAMES);
             let (turn_tx, mut turn_rx) = tokio::sync::mpsc::unbounded_channel::<TurnEvent>();
 
             let cancel_run = cancel.clone();
@@ -614,7 +573,14 @@ impl AtomCodeAcpAgent {
                 loop {
                     let mut conv = conv_for_task.lock().await;
                     let result = turn_runner
-                        .run(&mut conv, &system_prompt, &turn_tx, cancel_run.clone())
+                        .run_with_filter(
+                            &mut conv,
+                            &system_prompt,
+                            "",
+                            &turn_tx,
+                            cancel_run.clone(),
+                            tool_filter,
+                        )
                         .await;
                     match result {
                         TurnResult::Responded { .. } => break,
@@ -823,7 +789,7 @@ impl AtomCodeAcpAgent {
 
         let canonical = acp_canonical_mode_id(&mode_id).ok_or_else(|| {
             acp::Error::invalid_params().data(format!(
-                "unknown mode_id '{mode_id}' — supported: \"{ACP_MODE_AGENT}\", \"{ACP_MODE_CODINGPLAN}\""
+                "unknown mode_id '{mode_id}' — supported: \"{ACP_MODE_AGENT}\", \"{ACP_MODE_PLAN}\""
             ))
         })?;
 
@@ -839,23 +805,14 @@ impl AtomCodeAcpAgent {
             session.mode_id = canonical.to_string();
         }
 
-        match canonical {
-            ACP_MODE_AGENT => {
-                self.send_update(
-                    &sid,
-                    acp::schema::SessionUpdate::CurrentModeUpdate(
-                        acp::schema::CurrentModeUpdate::new(ACP_MODE_AGENT),
-                    ),
-                )
-                .await?;
-                Ok(acp::schema::SetSessionModeResponse::new())
-            }
-            ACP_MODE_CODINGPLAN => {
-                self.run_codingplan_mode(&sid).await?;
-                Ok(acp::schema::SetSessionModeResponse::new())
-            }
-            _ => Err(acp::Error::internal_error().data("unsupported canonical mode state")),
-        }
+        self.send_update(
+            &sid,
+            acp::schema::SessionUpdate::CurrentModeUpdate(
+                acp::schema::CurrentModeUpdate::new(canonical),
+            ),
+        )
+        .await?;
+        Ok(acp::schema::SetSessionModeResponse::new())
     }
 
     async fn set_session_model(
@@ -933,103 +890,6 @@ impl AtomCodeAcpAgent {
         Ok(())
     }
 
-    async fn run_codingplan_mode(&self, sid: &str) -> acp::Result<()> {
-        let sync_lock = self.codingplan_lock_for_session(sid).await;
-        let _sync_guard = sync_lock.lock().await;
-
-        {
-            let sessions = self.sessions.read().await;
-            if !sessions.contains_key(sid) {
-                return Err(acp::Error::invalid_params().data("unknown session"));
-            }
-        }
-
-        // 幂等检查：如果 config 已有 providers 且 session 有有效的 provider_key，说明已初始化过，跳过
-        let already_initialized = {
-            let sessions = self.sessions.read().await;
-            if let Some(s) = sessions.get(sid) {
-                let session = s.lock().await;
-                let cfg = self.config.read().await;
-                !cfg.providers.is_empty()
-                    && !session.provider_key.trim().is_empty()
-                    && cfg.providers.contains_key(&session.provider_key)
-            } else {
-                false
-            }
-        };
-
-        if already_initialized {
-            self.send_update(
-                sid,
-                acp::schema::SessionUpdate::CurrentModeUpdate(
-                    acp::schema::CurrentModeUpdate::new(ACP_MODE_CODINGPLAN),
-                ),
-            )
-            .await?;
-            let (provider_key, opts) = {
-                let cfg = self.config.read().await;
-                let pk = acp_resolve_session_provider_key(&cfg);
-                let o = acp_session_config_options(&cfg, &pk, ACP_MODE_CODINGPLAN);
-                (pk, o)
-            };
-            {
-                let sessions = self.sessions.read().await;
-                if let Some(s) = sessions.get(sid) {
-                    let mut g = s.lock().await;
-                    g.provider_key = provider_key;
-                }
-            }
-            self.send_update(
-                sid,
-                acp::schema::SessionUpdate::ConfigOptionUpdate(acp::schema::ConfigOptionUpdate::new(opts)),
-            )
-            .await?;
-            return Ok(());
-        }
-
-        self.send_update(
-            sid,
-            acp::schema::SessionUpdate::CurrentModeUpdate(acp::schema::CurrentModeUpdate::new(
-                ACP_MODE_CODINGPLAN,
-            )),
-        )
-        .await?;
-
-        let report = tokio::task::spawn_blocking(atomcode_core::coding_plan::run_cli_sync_flow)
-            .await
-            .map_err(|e| acp::Error::internal_error().data(e.to_string()))?
-            .map_err(|e| acp::Error::internal_error().data(format!("{e:#}")))?;
-
-        self.reload_config_from_disk().await?;
-
-        let (provider_key, opts) = {
-            let cfg = self.config.read().await;
-            let pk = acp_resolve_session_provider_key(&cfg);
-            let o = acp_session_config_options(&cfg, &pk, ACP_MODE_CODINGPLAN);
-            (pk, o)
-        };
-
-        {
-            let sessions = self.sessions.read().await;
-            if let Some(s) = sessions.get(sid) {
-                let mut g = s.lock().await;
-                g.provider_key = provider_key;
-            }
-        }
-
-        self.send_text_as_agent_chunks(sid, &report).await?;
-
-        self.send_update(
-            sid,
-            acp::schema::SessionUpdate::ConfigOptionUpdate(acp::schema::ConfigOptionUpdate::new(
-                opts,
-            )),
-        )
-        .await?;
-
-        Ok(())
-    }
-
     async fn set_session_config_option(
         &self,
         args: acp::schema::SetSessionConfigOptionRequest,
@@ -1057,17 +917,13 @@ impl AtomCodeAcpAgent {
                 s.mode_id = canonical.to_string();
             }
 
-            if canonical == ACP_MODE_CODINGPLAN {
-                self.run_codingplan_mode(&sid).await?;
-            } else {
-                self.send_update(
-                    &sid,
-                    acp::schema::SessionUpdate::CurrentModeUpdate(
-                        acp::schema::CurrentModeUpdate::new(ACP_MODE_AGENT),
-                    ),
-                )
-                .await?;
-            }
+            self.send_update(
+                &sid,
+                acp::schema::SessionUpdate::CurrentModeUpdate(
+                    acp::schema::CurrentModeUpdate::new(canonical),
+                ),
+            )
+            .await?;
 
             let (provider_key, mode_id) = {
                 let s = session_arc.lock().await;
@@ -1132,7 +988,6 @@ impl AtomCodeAcpAgent {
             t.cancel();
         }
         self.sessions.write().await.remove(&key);
-        self.codingplan_sync_locks.write().await.remove(&key);
         Ok(acp::schema::CloseSessionResponse::new())
     }
 }
@@ -1142,41 +997,44 @@ fn build_acp_system_prompt(working_dir: &Path, mode_id: &str) -> String {
     let mode = acp_canonical_mode_id(mode_id).unwrap_or(ACP_MODE_AGENT);
     let mode_block = match mode {
         ACP_MODE_AGENT => {
-            r#"## MODE: AGENT
-- Primary goal: complete coding tasks by making concrete changes.
-- Prefer implementing with tools over giving high-level instructions.
-- Keep responses concise, action-oriented, and verifiable.
-"#
+            "Mode: agent — use tools to implement changes; be concise and verifiable."
         }
-        ACP_MODE_CODINGPLAN => {
-            r#"## MODE: CODINGPLAN
-- Primary goal: use a plan-first coding workflow.
-- Start with a concise execution plan, then implement step-by-step.
-- If account/plan/model prerequisites are missing, finish setup/sync first.
-"#
+        ACP_MODE_PLAN => {
+            "Mode: plan — read-only: analyze and outline steps; no file edits or destructive actions."
         }
         _ => unreachable!(),
     };
     format!(
-        r#"You are AtomCode, an expert coding agent connected via the Agent Client Protocol (ACP).
-
-## WORKING DIRECTORY
-{cwd}
-
-## CORE PRINCIPLES
-1. Be concise and outcome-focused.
-2. Use tools when needed; prefer reading before editing.
-3. Follow the active ACP session mode strictly.
-
-{mode_block}
-
-## SESSION MODES (ACP)
-The host switches modes with `session/set_mode`.
-- `agent`: normal coding workflow (same role as TUI chat).
-- `codingplan`: plan-first coding workflow; setup/sync runs as needed.
-
-"#
+        "You are AtomCode (ACP). Working directory: {cwd}\n{mode_block}\nThe host may switch modes via session/set_mode (`{ACP_MODE_AGENT}` | `{ACP_MODE_PLAN}`)."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acp_modes_are_agent_and_plan() {
+        let ids: Vec<String> = acp_available_session_modes()
+            .into_iter()
+            .map(|m| m.id.to_string())
+            .collect();
+        assert_eq!(ids, vec![ACP_MODE_AGENT.to_string(), ACP_MODE_PLAN.to_string()]);
+    }
+
+    #[test]
+    fn acp_canonical_mode_accepts_agent_and_plan_only() {
+        assert_eq!(acp_canonical_mode_id("agent"), Some(ACP_MODE_AGENT));
+        assert_eq!(acp_canonical_mode_id("plan"), Some(ACP_MODE_PLAN));
+        assert_eq!(acp_canonical_mode_id("nope"), None);
+    }
+
+    #[test]
+    fn acp_plan_prompt_is_read_only() {
+        let prompt = build_acp_system_prompt(Path::new("/tmp/project"), ACP_MODE_PLAN);
+        assert!(prompt.contains("read-only"), "{prompt}");
+        assert!(prompt.contains("plan"), "{prompt}");
+    }
 }
 
 /// Entry point: JSON-RPC over stdio (newline-delimited). Do not write non-protocol data to stdout.

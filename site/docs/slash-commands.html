@@ -78,6 +78,7 @@
           <tr><td><code>/cost</code></td><td>展示当前会话输出 token 数。不支持 usage 报告的 API 会自动估算</td></tr>
           <tr><td><code>/context</code></td><td>显示本轮上下文预算分解:系统提示、工具定义、冷区压缩、总消息数、context window 占用</td></tr>
           <tr><td><code>/compact</code></td><td>压缩历史消息,把早期对话压缩成摘要以腾出上下文预算</td></tr>
+          <tr><td><code>/plan</code></td><td>切换只读规划模式(仅分析类工具)</td></tr>
           <tr><td><code>/clear</code></td><td>清空当前会话的消息(保留工作目录和模型)</td></tr>
           <tr><td><code>/issue</code></td><td>交互式向导:在当前 git 仓库对应的 AtomGit 仓库创建一个新 issue(需先 OAuth 登录,cwd 必须是 atomgit.com 仓库的 clone)</td></tr>
           <tr><td><code>/fixissue &lt;url&gt;</code></td><td>拉取一条指派给你的 AtomGit issue,让 agent 自动修复。完成后会把答复作为评论回写到 issue,并打上 <code>fixed</code> 标签</td></tr>

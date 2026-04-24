@@ -121,7 +121,7 @@ cargo run -p atomcode -- acp</code></pre>
       <pre><code>{
   "agent_servers": {
     "AtomCode": {
-      "command": "/full/path/to/atomcode"，
+      "command": "/full/path/to/atomcode",
       "args": ["acp"]
     }
   }
@@ -130,8 +130,7 @@ cargo run -p atomcode -- acp</code></pre>
       <p>该智能体将出现在 AI 聊天模式选择器中。</p>
 
       <h3>其他编辑器</h3>
-
-      <p>任何支持 ACP 的编辑器都可以通过启动 <code>kiro-cli acp</code> 并经由标准输入/输出 (stdio) 使用 JSON-RPC 进行通信来集成 AtomCode。有关协议详情，请参阅 <a href="https://agentclientprotocol.com/">ACP 规范</a>。</p>
+      <p>启动 <code>atomcode acp</code>，通过 stdio 上的 JSON-RPC 对接客户端。会话可在 <code>agent</code>（默认）与 <code>plan</code>（只读工具）之间切换。详见 <a href="https://agentclientprotocol.com/">ACP 规范</a>。</p>
 
       <h2>atomcode-daemon</h2>
       <p><code>atomcode-daemon</code> 是独立的二进制,直接复用 <code>atomcode-core</code>。它对外暴露 HTTP + Server-Sent Events 接口,可以被任意 Web 前端、IDE 插件、编辑器扩展消费。</p>
