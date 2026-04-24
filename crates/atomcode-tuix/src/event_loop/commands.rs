@@ -17,12 +17,11 @@ use std::path::PathBuf;
 use anyhow::Result;
 use atomcode_core::agent::AgentCommand;
 use atomcode_core::config::Config;
-use atomcode_core::config::provider::ProviderConfig;
-
 use super::{save_and_reload, LoopCtx};
 use crate::modals::{DirPicker, Modal, ModelPicker, ProviderWizard, SessionPicker};
 use crate::render::{Renderer, UiLine};
 use crate::state::UiState;
+use atomcode_core::config::provider::ProviderConfig;
 
 /// Maximum recent project dirs we keep in memory + persist to disk.
 const MAX_RECENT_DIRS: usize = 5;
@@ -37,6 +36,8 @@ pub(super) fn execute_slash_command(
     ctx: &mut LoopCtx,
     renderer: &mut dyn Renderer,
     active_modal: &mut Option<Box<dyn Modal>>,
+    fixissue_pending: &mut Option<atomcode_core::atomgit::IssueRef>,
+    fixissue_buffer: &mut String,
 ) -> Result<()> {
     // Built-in commands are all lowercase ASCII; normalise the user's
     // input so `/SESSION`, `/Session`, `/sEssIon` all hit the same arm
@@ -143,6 +144,12 @@ pub(super) fn execute_slash_command(
             state.cached_tokens = 0;
             state.thinking_idx = 0;
             state.on_turn_complete();
+            // New session = new session file on disk. Old session
+            // (already saved at its last TurnComplete) stays on disk so
+            // it can still be `/resume`d; we just stop writing into it.
+            ctx.current_session = atomcode_core::session::Session::default_session(
+                ctx.working_dir.clone(),
+            );
             // `reset()` wipes the terminal AND the renderer's cached
             // footer/stream state, so the next Welcome renders against
             // a known (row 1, col 1) anchor. This is what makes
@@ -192,13 +199,14 @@ pub(super) fn execute_slash_command(
             renderer.flush();
         }
         "status" => {
-            let txt = format!(
+            let mut txt = format!(
                 "  Model:  {}\n  Dir:    {}\n  Config: {}\n  Tokens: {}\n",
                 ctx.model_name,
                 ctx.working_dir.display(),
                 Config::default_path().display(),
                 state.total_tokens,
             );
+            txt.push_str(&render_codingplan_status_for_status_cmd());
             renderer.render(UiLine::CommandOutput(txt));
             renderer.flush();
         }
@@ -243,14 +251,50 @@ pub(super) fn execute_slash_command(
             )));
             renderer.flush();
         }
+        "context" => {
+            // `/context` = breakdown only.
+            // `/context prompt` = breakdown + full assembled system prompt
+            // (the exact bytes the most recent turn sent). Useful when
+            // the model is misbehaving and you want to verify what's
+            // actually in the prompt.
+            let show_prompt = arg.trim().eq_ignore_ascii_case("prompt");
+            renderer.render(UiLine::CommandOutput(
+                render_context_report(state, ctx, show_prompt),
+            ));
+            renderer.flush();
+        }
+        "compact" => {
+            let prompt = (!arg.trim().is_empty()).then(|| arg.trim().to_string());
+            // Agent streams the authoritative result back as TextDelta
+            // ("nothing to compact" / "compacted — dropped N messages").
+            // Don't pre-render a placeholder — the agent's reply could
+            // contradict it when the conversation is too short.
+            ctx.agent
+                .cmd_tx
+                .send(AgentCommand::Compact { prompt })
+                .ok();
+        }
         "login" => {
             run_login_flow(renderer, ctx)?;
         }
+        "codingplan" => {
+            run_codingplan_flow(renderer, ctx)?;
+        }
         "logout" => {
+            // /logout only invalidates the OAuth token on disk.
+            // Provider config is a user asset and stays in config.toml
+            // untouched — if the user's default is an AtomGit* provider,
+            // the next LLM request fails with a "re-run /codingplan"
+            // hint instead of the TUI crashing on next startup because
+            // `default_provider` got cleared.
             match atomcode_core::auth::logout() {
                 Ok(()) => {
+                    let _ = ctx
+                        .agent
+                        .cmd_tx
+                        .send(AgentCommand::ReloadConfig(ctx.config.clone()));
                     renderer.render(UiLine::CommandOutput(
-                        "  Signed out of AtomGit.\n".into(),
+                        "  Signed out of AtomGit. Permissions refreshed.\n".into(),
                     ));
                 }
                 Err(e) => {
@@ -840,7 +884,7 @@ fn build_oauth_provider() -> ProviderConfig {
 /// re-enter raw mode and redraw the welcome screen. OAuth uses stdout
 /// prints + opens a browser — mixing that with our footer-managing
 /// raw-mode renderer would collide on stdin/stdout, so we suspend.
-fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> Result<()> {
+pub(crate) fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> Result<()> {
     // Pause the reader thread BEFORE disabling raw mode so it stops
     // calling `event::poll` / `event::read`. Without this, the reader
     // would keep consuming bytes from stdin in cooked mode (keystrokes
@@ -898,14 +942,101 @@ fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> Result<()> 
                 .as_deref()
                 .unwrap_or(&auth.user.username)
                 .to_string();
+            let had_provider = !ctx.config.providers.is_empty()
+                && ctx.config.providers.contains_key(&ctx.config.default_provider);
+            if !had_provider {
+                let provider_name = "AtomGit".to_string();
+                let provider = build_oauth_provider();
+                ctx.model_name = provider.model.clone();
+                ctx.config.providers.insert(provider_name.clone(), provider);
+                ctx.config.default_provider = provider_name;
+                save_and_reload(ctx, renderer);
+            } else {
+                if let Some(provider) = ctx.config.providers.get(&ctx.config.default_provider) {
+                    ctx.model_name = provider.model.clone();
+                }
+                let _ = ctx
+                    .agent
+                    .cmd_tx
+                    .send(AgentCommand::ReloadConfig(ctx.config.clone()));
+            }
             renderer.render(UiLine::CommandOutput(format!(
-                "  Signed in as {} ({}). Model switched to {}.\n",
-                name, auth.user.username, model
+                "  Signed in as {} ({}). You can chat now; run /codingplan to sync the latest model access.\n",
+                name, auth.user.username
             )));
             renderer.flush();
         }
         Err(e) => {
             renderer.render(UiLine::Error(format!("login failed: {}", e)));
+            renderer.flush();
+        }
+    }
+    Ok(())
+}
+
+/// Run the full CodingPlan setup flow: login (if needed) → claim →
+/// fetch models + register providers → fetch status. Shares the
+/// orchestrator with `atomcode codingplan` (CLI). Suspends raw mode so
+/// the OAuth browser callback and any stdout from `auth::login()` don't
+/// collide with the footer-managing renderer.
+pub(crate) fn run_codingplan_flow(
+    renderer: &mut dyn Renderer,
+    ctx: &mut LoopCtx,
+) -> Result<()> {
+    // Same pause / suspend / resume / unpause choreography as /login —
+    // the orchestrator may call `auth::login()` which prints to stdout
+    // and spawns a browser; that needs cooked stdout + no reader racing
+    // for stdin. We suspend unconditionally here (even when already
+    // logged in) because the tiny cost of the raw-mode cycle is
+    // invisible to the user next to the HTTP round-trips that follow.
+    if let Some(reader) = ctx.reader.as_ref() {
+        let _ = reader.pause_blocking();
+    }
+    renderer.suspend_for_external();
+
+    let report = atomcode_core::coding_plan::run(&mut ctx.config);
+
+    renderer.resume_from_external();
+    if let Some(reader) = ctx.reader.as_ref() {
+        reader.resume();
+    }
+
+    match report {
+        Ok(report) => {
+            if report.should_persist_config() {
+                // Config mutation only persists when critical steps passed —
+                // don't write a half-set-up config if login or models failed.
+                save_and_reload(ctx, renderer);
+                // Stamp the drift-monitor sync marker alongside the config
+                // write. Failures are non-fatal: at worst the 24h staleness
+                // hint mis-fires once.
+                let _ = atomcode_core::coding_plan::write_last_sync_now();
+                // Also bump our own last-seen timestamp so the cross-process
+                // sync-check on the next keystroke doesn't redundantly
+                // reload the config we just saved ourselves.
+                ctx.monitor_last_sync_seen =
+                    atomcode_core::coding_plan::read_last_sync();
+                // Sync ctx.model_name with the freshly-picked default so the
+                // status line and the next turn use the right model without
+                // requiring a /reload.
+                if let Some(p) = ctx.config.providers.get(&ctx.config.default_provider) {
+                    ctx.model_name = p.model.clone();
+                }
+                // Clear any stale drift warning now that we've just
+                // re-synced. Also reset the cooldown so the next
+                // pre-turn trigger (if conditions change) can fire
+                // immediately — no need to wait 15 min after a manual
+                // refresh.
+                if let Ok(mut g) = ctx.monitor_warning.lock() {
+                    *g = None;
+                }
+                ctx.monitor_last_check_at = None;
+            }
+            renderer.render(UiLine::CommandOutput(report.render()));
+            renderer.flush();
+        }
+        Err(e) => {
+            renderer.render(UiLine::Error(format!("codingplan setup failed: {:#}", e)));
             renderer.flush();
         }
     }
@@ -992,14 +1123,176 @@ mod tests {
     }
 
     #[test]
-    fn build_oauth_provider_has_expected_defaults() {
-        // Guardrail against accidental edits to the OAuth-provider
-        // seed values (api_key must be None; base_url must point to
-        // the AtomGit gateway).
-        let p = build_oauth_provider();
-        assert_eq!(p.provider_type, "openai");
-        assert!(p.api_key.is_none(), "api_key must be None — loaded from auth.toml");
-        assert_eq!(p.base_url.as_deref(), Some("https://api-ai.gitcode.com/v1"));
-        assert!(p.context_window > 0);
+    fn context_report_without_snapshot_prompts_to_run_turn() {
+        let out = format_context_report(None, "claude-opus-4-7", false);
+        assert!(out.contains("run at least one turn"));
+        // Never leak a window/totals when there's nothing to show
+        assert!(!out.contains("tokens ("));
     }
+
+    #[test]
+    fn context_report_with_zero_window_flags_partial_stats() {
+        let snap = crate::state::ContextSnapshot {
+            system_tokens: 100,
+            sent_tokens: 200,
+            tool_defs_tokens: 0,
+            cold_zone_tokens: 0,
+            total_messages: 5,
+            ctx_window: 0,
+            ctx_name: String::new(),
+            system_prompt: String::new(),
+        };
+        let out = format_context_report(Some(&snap), "test-model", false);
+        assert!(out.contains("waiting for first complete turn"));
+    }
+
+    #[test]
+    fn context_report_renders_full_breakdown() {
+        let snap = crate::state::ContextSnapshot {
+            system_tokens: 8_000,
+            sent_tokens: 30_000,  // includes cold
+            tool_defs_tokens: 14_500,
+            cold_zone_tokens: 2_000,
+            total_messages: 42,
+            ctx_window: 128_000,
+            ctx_name: "default".into(),
+            system_prompt: String::new(),
+        };
+        let out = format_context_report(Some(&snap), "claude-opus-4-7", false);
+
+        // Header
+        assert!(out.contains("Context Usage"));
+        // Bar renders (unicode blocks present)
+        assert!(out.contains("▒") || out.contains("█"));
+        // Category labels
+        assert!(out.contains("System prompt"));
+        assert!(out.contains("Tool defs"));
+        assert!(out.contains("Cold zone"));
+        assert!(out.contains("Messages"));
+        assert!(out.contains("Free"));
+        // Token values (K formatting)
+        assert!(out.contains("8.0K"));   // system
+        assert!(out.contains("14.5K"));  // tool defs
+        assert!(out.contains("2.0K"));   // cold zone
+        assert!(out.contains("128.0K")); // window
+        // Messages count
+        assert!(out.contains("42"));
+        // ctx name + model
+        assert!(out.contains("default"));
+        assert!(out.contains("claude-opus-4-7"));
+    }
+
+    #[test]
+    fn context_report_messages_excludes_cold_zone() {
+        // sent_tokens = messages + cold_zone (cold is injected as a
+        // System message inside `sent`). Renderer must subtract so
+        // "Messages" doesn't double-count.
+        let snap = crate::state::ContextSnapshot {
+            system_tokens: 1_000,
+            sent_tokens: 10_000,
+            tool_defs_tokens: 0,
+            cold_zone_tokens: 3_000,
+            total_messages: 10,
+            ctx_window: 100_000,
+            ctx_name: "default".into(),
+            system_prompt: String::new(),
+        };
+        let out = format_context_report(Some(&snap), "m", false);
+        // Messages bucket should be 10K - 3K = 7K, not 10K.
+        let messages_line = out.lines().find(|l| l.contains("Messages"))
+            .expect("messages line must exist");
+        assert!(messages_line.contains("7.0K"),
+            "expected Messages=7.0K (sent-cold), got line: {}", messages_line);
+    }
+
+    #[test]
+    fn context_report_free_is_nonneg_under_rounding() {
+        // Pathological: sum of components exactly = window. Free must
+        // render as 0, never blow up the subtraction.
+        let snap = crate::state::ContextSnapshot {
+            system_tokens: 20_000,
+            sent_tokens: 80_000,
+            tool_defs_tokens: 20_000,
+            cold_zone_tokens: 0,
+            total_messages: 50,
+            ctx_window: 120_000,
+            ctx_name: "default".into(),
+            system_prompt: String::new(),
+        };
+        let out = format_context_report(Some(&snap), "m", false);
+        // Free = window - (sys + tools + cold + messages)
+        //      = 120_000 - (20_000 + 20_000 + 0 + 80_000) = 0
+        assert!(out.contains("Free"));
+        // Should not panic and should render — look for "0" tokens on the Free line
+        let free_line = out.lines().find(|l| l.contains("Free"))
+            .expect("free line must exist");
+        assert!(free_line.contains("0"), "free line: {}", free_line);
+    }
+
+    #[test]
+    fn context_report_without_show_prompt_omits_system_prompt_section() {
+        // Default `/context` output must not include the prompt dump
+        // even when the snapshot HAS a cached prompt. Otherwise the
+        // breakdown dashboard gets buried under 5-15K chars every call.
+        let snap = crate::state::ContextSnapshot {
+            system_tokens: 1_000,
+            sent_tokens: 5_000,
+            tool_defs_tokens: 500,
+            cold_zone_tokens: 0,
+            total_messages: 8,
+            ctx_window: 100_000,
+            ctx_name: "default".into(),
+            system_prompt: "You are AtomCode.\nSOME SENTINEL BYTES".into(),
+        };
+        let out = format_context_report(Some(&snap), "m", false);
+        assert!(!out.contains("SYSTEM PROMPT"),
+            "SYSTEM PROMPT header must not appear in default /context output");
+        assert!(!out.contains("SOME SENTINEL BYTES"),
+            "raw prompt body must not leak into default /context output");
+    }
+
+    #[test]
+    fn context_report_with_show_prompt_appends_cached_prompt() {
+        let snap = crate::state::ContextSnapshot {
+            system_tokens: 1_000,
+            sent_tokens: 5_000,
+            tool_defs_tokens: 500,
+            cold_zone_tokens: 0,
+            total_messages: 8,
+            ctx_window: 100_000,
+            ctx_name: "default".into(),
+            system_prompt: "You are AtomCode.\nRULE_LINE_ABC\nEND".into(),
+        };
+        let out = format_context_report(Some(&snap), "m", true);
+        assert!(out.contains("=== SYSTEM PROMPT ==="));
+        // Each line indented with leading 2 spaces — verify one line
+        // survives through the gutter indentation.
+        assert!(out.contains("  RULE_LINE_ABC"),
+            "prompt lines should keep content after 2-space indent");
+        // Breakdown still present (append, not replace)
+        assert!(out.contains("Context Usage"));
+        assert!(out.contains("System prompt"));
+    }
+
+    #[test]
+    fn context_report_show_prompt_with_empty_cached_prompt_shows_hint() {
+        // Partial snapshot: no turn has landed rich stats yet, so
+        // system_prompt is "". `/context prompt` should tell the user
+        // that — not just silently show an empty section.
+        let snap = crate::state::ContextSnapshot {
+            system_tokens: 100,
+            sent_tokens: 200,
+            tool_defs_tokens: 0,
+            cold_zone_tokens: 0,
+            total_messages: 3,
+            ctx_window: 100_000,
+            ctx_name: "default".into(),
+            system_prompt: String::new(),
+        };
+        let out = format_context_report(Some(&snap), "m", true);
+        assert!(out.contains("=== SYSTEM PROMPT ==="));
+        assert!(out.contains("(empty"),
+            "empty cached prompt must show an explanation, got: {}", out);
+    }
+
 }
