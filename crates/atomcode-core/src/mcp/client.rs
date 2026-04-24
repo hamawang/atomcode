@@ -144,9 +144,9 @@ impl McpClient {
             anyhow::bail!("MCP tools/list error: {}", error);
         }
 
-        let result: ToolsListResult = serde_json::from_value(
-            resp.get("result").cloned().unwrap_or(json!({"tools": []}))
-        )?;
+        let result_val = resp.get("result").cloned()
+            .ok_or_else(|| anyhow::anyhow!("MCP tools/list response missing 'result' field"))?;
+        let result: ToolsListResult = serde_json::from_value(result_val)?;
 
         Ok(result
             .tools
@@ -188,9 +188,9 @@ impl McpClient {
             });
         }
 
-        let result: ToolCallResult = serde_json::from_value(
-            resp.get("result").cloned().unwrap_or(json!({"content": []}))
-        )?;
+        let result_val = resp.get("result").cloned()
+            .ok_or_else(|| anyhow::anyhow!("MCP tools/call response missing 'result' field"))?;
+        let result: ToolCallResult = serde_json::from_value(result_val)?;
 
         // Concatenate all text content parts
         let content = result
@@ -219,6 +219,13 @@ impl McpClient {
     /// Skips notifications (messages without id) to avoid mismatched responses.
     /// Receive a JSON-RPC response matching the expected id.
     /// Skips notifications (messages without id) with a safety limit.
+    /// Wait for a JSON-RPC response with the given id, skipping notifications.
+    ///
+    /// MCP servers may send asynchronous notifications (no `id` field) or
+    /// out-of-order responses at any time. Per the JSON-RPC 2.0 spec,
+    /// notifications are fire-and-forget and don't require a response, so
+    /// skipping them here is correct. The 1000-message cap prevents infinite
+    /// loops if a server floods notifications.
     async fn receive_response(
         &mut self,
         expected_id: u64,
@@ -245,7 +252,7 @@ impl McpClient {
     }
 
     fn next_id(&self) -> u64 {
-        self.next_id.fetch_add(1, Ordering::SeqCst)
+        self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 }
 

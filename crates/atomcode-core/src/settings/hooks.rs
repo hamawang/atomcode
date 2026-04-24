@@ -74,8 +74,10 @@ pub async fn run_pre_hooks(hooks: &[HookDef], ctx: &HookContext) -> PreHookResul
                 }
             }
             Err(e) => {
-                // Timeout or spawn failure — treat as pass (don't block)
-                eprintln!("[hook] PreToolUse warning: {}", e);
+                // Timeout or spawn failure — fail closed for security.
+                let reason = format!("PreToolUse hook error (blocked): {}", e);
+                eprintln!("[hook] {}", reason);
+                return PreHookResult::Block(reason);
             }
         }
     }
@@ -107,11 +109,20 @@ pub async fn run_post_hooks(hooks: &[HookDef], ctx: &HookContext) {
 /// Read all bytes from a child pipe, return as String.
 async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(mut pipe: R) -> String {
     let mut buf = Vec::new();
-    let _ = tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut buf).await;
+    if let Err(e) = tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut buf).await {
+        eprintln!("[hook] warning: failed to read pipe: {}", e);
+    }
     String::from_utf8_lossy(&buf).to_string()
 }
 
 /// Execute a shell command with hook environment variables.
+///
+/// Runs via `sh -c` (or `cmd /C` on Windows) intentionally: hooks are
+/// user-authored commands from settings.json that may contain pipes,
+/// redirects, or shell builtins. This is the same model as Claude Code's
+/// hooks system. Trust boundary: hooks come from the user's own config
+/// files (never from LLM output), and PreToolUse hooks now fail-closed
+/// on timeout/error (see `run_pre_hooks`).
 async fn run_hook_command(
     command: &str,
     ctx: &HookContext,

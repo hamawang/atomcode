@@ -85,7 +85,7 @@ impl ClaudeProvider {
                                 "content": [{"type": "text", "text": s}]
                             }));
                         }
-                        MessageContent::AssistantWithToolCalls { text, tool_calls } => {
+                        MessageContent::AssistantWithToolCalls { text, tool_calls, .. } => {
                             let mut parts: Vec<serde_json::Value> = Vec::new();
                             if let Some(t) = text {
                                 if !t.is_empty() {
@@ -330,7 +330,7 @@ impl LlmProvider for ClaudeProvider {
 
                 while let Some(pos) = buffer.find('\n') {
                     let line = buffer[..pos].trim().to_string();
-                    buffer = buffer[pos + 1..].to_string();
+                    buffer.drain(..=pos);
 
                     if !line.starts_with("data: ") {
                         continue;

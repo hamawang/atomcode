@@ -96,6 +96,9 @@ impl Settings {
 
     /// Check if a project path is in the trusted list.
     /// Uses canonicalized paths to avoid false negatives from symlinks or relative paths.
+    /// If canonicalize fails (path doesn't exist yet, permission denied, etc.) we
+    /// fall back to the raw path — this is safe because a non-canonical miss just
+    /// means the project won't be trusted (fail-closed), never a false grant.
     pub fn is_project_trusted(&self, project_path: &Path) -> bool {
         let canonical = std::fs::canonicalize(project_path)
             .unwrap_or_else(|_| project_path.to_path_buf());
