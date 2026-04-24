@@ -1,6 +1,15 @@
 pub mod message;
 pub mod turn;
 
+/// Number of recent messages kept at full fidelity during compression.
+/// The compression path condenses everything BEFORE the last
+/// `KEEP_MESSAGES` messages into a one-line-per-round summary.
+///
+/// Consumed by `build_compression_content` (producer) and by any
+/// `CtxBuilder` impl that needs to preserve the same "keep recent"
+/// semantics when formulating its compression plan.
+pub(crate) const KEEP_MESSAGES: usize = 20;
+
 use crate::tool::{ToolCall, ToolCallBuffer, ToolResult};
 use message::{Message, MessageContent, Role};
 use turn::TurnTracker;
@@ -155,13 +164,19 @@ impl Conversation {
         }
     }
 
-    pub fn add_assistant_tool_calls(&mut self, text: Option<&str>, tool_calls: Vec<ToolCall>) {
+    pub fn add_assistant_tool_calls(
+        &mut self,
+        text: Option<&str>,
+        tool_calls: Vec<ToolCall>,
+        reasoning: Option<&str>,
+    ) {
         let idx = self.messages.len();
         self.messages.push(Message {
             role: Role::Assistant,
             content: MessageContent::AssistantWithToolCalls {
                 text: text.map(|s| s.to_string()),
                 tool_calls,
+                reasoning_content: reasoning.map(|s| s.to_string()),
             },
         });
         self.turn_tracker.on_message_added(idx);
@@ -176,15 +191,26 @@ impl Conversation {
         self.turn_tracker.on_message_added(idx);
     }
 
-    pub fn finalize_stream_with_tool_call(&mut self, tool_call: ToolCall) {
+    pub fn finalize_stream_with_tool_call(
+        &mut self,
+        tool_call: ToolCall,
+        reasoning: Option<&str>,
+    ) {
         let text = self.stream_buffer.take();
-        self.add_assistant_tool_calls(text.as_deref(), vec![tool_call]);
+        self.add_assistant_tool_calls(text.as_deref(), vec![tool_call], reasoning);
     }
 
     /// Finalize the current stream buffer with multiple tool calls at once (multi-tool support).
-    pub fn finalize_stream_with_tool_calls(&mut self, tool_calls: &[ToolCall]) {
+    /// `reasoning` carries thinking-model reasoning_content accumulated during the stream;
+    /// it's stored on the message so the send-side policy can echo it back when the
+    /// provider demands (see `ReasoningPolicy`).
+    pub fn finalize_stream_with_tool_calls(
+        &mut self,
+        tool_calls: &[ToolCall],
+        reasoning: Option<&str>,
+    ) {
         let text = self.stream_buffer.take();
-        self.add_assistant_tool_calls(text.as_deref(), tool_calls.to_vec());
+        self.add_assistant_tool_calls(text.as_deref(), tool_calls.to_vec(), reasoning);
     }
 
     pub fn to_provider_messages(&self, system_prompt: &str) -> Vec<Message> {
@@ -234,270 +260,6 @@ impl Conversation {
         msgs
     }
 
-    /// Context management with cold zone compression.
-    ///
-    /// Structure: [System] [Cold Zone (max 3 summaries)] [Last 5 turns full]
-    ///
-    /// The cold zone is populated by `apply_compression()` when ctx > 70%.
-    /// If still over 80% after cold zone, drop oldest cold summaries.
-    pub fn to_provider_messages_budgeted(
-        &self,
-        system_prompt: &str,
-        token_budget: usize,
-    ) -> (Vec<Message>, ContextStats) {
-        if self.messages.is_empty() {
-            return (vec![Message::new(Role::System, system_prompt)], ContextStats::default());
-        }
-
-        let system_msg = Message::new(Role::System, system_prompt);
-        let system_tokens = system_msg.estimate_tokens();
-
-        let turns = &self.turn_tracker.turns;
-
-        if turns.is_empty() {
-            let remaining = token_budget.saturating_sub(system_tokens);
-            return (self.to_provider_messages_budgeted_fallback(system_msg, remaining), ContextStats::default());
-        }
-
-        let mut result = Vec::with_capacity(self.messages.len() + 3);
-        result.push(system_msg);
-
-        // Inject cold zone summaries (if any)
-        if !self.cold_summaries.is_empty() {
-            let cold_text = format!(
-                "[Earlier conversation history ({} compression{})]\n{}",
-                self.cold_summaries.len(),
-                if self.cold_summaries.len() > 1 { "s" } else { "" },
-                self.cold_summaries.join("\n---\n")
-            );
-            result.push(Message::new(Role::System, cold_text));
-        }
-
-        // Add all current messages
-        result.extend(self.messages.iter().cloned());
-
-        // NOTE: read_file result condensation was here (83fc7ff) but reverted.
-        // 问题: 长距离重读是合理需求（旧内容被压缩后模型需要重新看），
-        // 短距离重读在 keep_recent 保护内又压缩不到。两头不讨好。
-        // 正确方案需要更深入设计，不在这里做。
-
-        // Safety: if over 80% (or 60K absolute cap), drop oldest turns.
-        // BUT: skip if cold_summaries exist — that means LLM compression just ran
-        // and we're looking at the "keep_full=5" survivor set. Dropping those too
-        // would wipe ALL context (the bug that caused sent=0 in audit sessions).
-        let budget_80pct = (token_budget * 80 / 100).min(60000);
-        let total_tokens: usize = result.iter().map(|m| m.estimate_tokens()).sum();
-        let mut dropped_tokens = 0usize;
-
-        if total_tokens > budget_80pct && self.cold_summaries.is_empty() {
-            let tokens_to_drop = total_tokens - budget_80pct;
-
-            // ── HARD FLOOR: the last turn is sacred and NEVER dropped ──
-            // Without this floor, a single oversized tool_result could make `tokens_to_drop`
-            // exceed the sum of all earlier turns, and the `survived_start` calculation below
-            // would settle on `self.messages.len()` → NO messages survive → sent=0 → agent
-            // goes blind and repeats searches forever (2026-04-12 21:25 session pathology).
-            let last_turn_idx = turns.len().saturating_sub(1);
-            let last_turn_start = turns.get(last_turn_idx)
-                .map(|t| t.start_idx)
-                .unwrap_or(0)
-                .min(self.messages.len());
-
-            // First pass: identify which turns to drop and extract their reasoning.
-            // Loop bound `turns.len()-1` ensures we never touch the last turn.
-            let mut drop_summaries: Vec<String> = Vec::new();
-            let mut drop_count = 0usize;
-
-            for ti in 0..turns.len().saturating_sub(1) {
-                if dropped_tokens >= tokens_to_drop { break; }
-                let turn = &turns[ti];
-                let end = turn.end_idx().min(self.messages.len());
-                if turn.start_idx >= self.messages.len() { continue; }
-
-                // Extract model reasoning and tool calls before dropping
-                let turn_msgs = &self.messages[turn.start_idx..end];
-                let mut parts: Vec<String> = Vec::new();
-                for msg in turn_msgs {
-                    match &msg.content {
-                        MessageContent::Text(t) if msg.role == Role::Assistant => {
-                            let short: String = t.chars().take(150).collect();
-                            if !short.trim().is_empty() {
-                                parts.push(short);
-                            }
-                        }
-                        MessageContent::AssistantWithToolCalls { text, tool_calls, .. } => {
-                            if let Some(t) = text {
-                                let short: String = t.chars().take(150).collect();
-                                if !short.trim().is_empty() {
-                                    parts.push(short);
-                                }
-                            }
-                            let tools: Vec<&str> = tool_calls.iter()
-                                .map(|tc| tc.name.as_str()).collect();
-                            if !tools.is_empty() {
-                                parts.push(format!("tools: {}", tools.join(", ")));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if !parts.is_empty() {
-                    drop_summaries.push(parts.join(" | "));
-                }
-
-                dropped_tokens += turn_msgs.iter()
-                    .map(|m| m.estimate_tokens()).sum::<usize>();
-                drop_count += 1;
-            }
-
-            // Rebuild: system + cold zone + drop digest + surviving messages
-            let cold_msgs = if self.cold_summaries.is_empty() { 1 } else { 2 };
-            result.truncate(cold_msgs);
-
-            // Inject mechanical digest of dropped turns so model retains reasoning chain
-            if !drop_summaries.is_empty() {
-                let digest = format!(
-                    "[Context overflow: {} earlier turns compressed]\n{}",
-                    drop_count,
-                    drop_summaries.iter().enumerate()
-                        .map(|(i, s)| format!("{}. {}", i + 1, s))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                );
-                result.push(Message::new(Role::System, digest));
-            }
-
-            // Find first surviving message, clamped to last_turn_start so the last turn always survives.
-            let mut survived_start = 0;
-            let mut skipped = 0usize;
-            for ti in 0..turns.len() {
-                let turn = &turns[ti];
-                let end = turn.end_idx().min(self.messages.len());
-                if turn.start_idx >= self.messages.len() { continue; }
-                let t: usize = self.messages[turn.start_idx..end]
-                    .iter().map(|m| m.estimate_tokens()).sum();
-                skipped += t;
-                if skipped >= dropped_tokens {
-                    survived_start = if ti + 1 < turns.len() {
-                        turns[ti + 1].start_idx
-                    } else {
-                        // Old code set this to self.messages.len() → no survivors.
-                        // Clamp to last_turn_start to preserve at least the last turn.
-                        last_turn_start
-                    };
-                    break;
-                }
-            }
-            // Final clamp: survived_start must not skip past the last turn.
-            survived_start = survived_start.min(last_turn_start);
-            result.extend(self.messages[survived_start..].iter().cloned());
-        }
-
-        // Microcompact: condense old turn ToolResults to one-liners.
-        // Recent 5 turns keep full fidelity. Older turns' large tool results
-        // (read_file full content, bash output) are replaced with compact summaries.
-        // This reduces context growth without LLM calls.
-        // View replacement runs AFTER microcompact — edited files stay fresh.
-        Self::microcompact(&mut result, &self.turn_tracker.turns, self.messages.len());
-
-        Self::replace_stale_reads(&mut result);
-        Self::clean_message_pipeline(&mut result);
-
-        // ── ABSOLUTE FLOOR (runs AFTER all cleanup, right before sent_tokens calc) ──
-        // If compaction + cleanup somehow left us with only system messages, graft back
-        // the last user message so the LLM has *something* to respond to. This is the
-        // strictest possible invariant: whenever self.messages is non-empty, the result
-        // must contain at least one non-system message.
-        //
-        // Placement matters: previously this ran BEFORE clean_message_pipeline, which
-        // could theoretically strip the graft (step 1 removes empty assistants, but not
-        // user text — still, defense in depth says put the floor last).
-        let non_system_count = result.iter().filter(|m| !matches!(m.role, Role::System)).count();
-        if non_system_count == 0 {
-            if let Some(last_user) = self.messages.iter().rev()
-                .find(|m| matches!(m.role, Role::User) && matches!(m.content, MessageContent::Text(..)))
-            {
-                result.push(Message::new(
-                    Role::System,
-                    "[Emergency: prior conversation was dropped during compaction. Only the latest user message is preserved.]"
-                ));
-                result.push(last_user.clone());
-            }
-        }
-
-        let sent_tokens: usize = result.iter().map(|m| m.estimate_tokens()).sum::<usize>()
-            .saturating_sub(system_tokens);
-        let msg_count = result.len();
-        (result, ContextStats {
-            system_tokens,
-            sent_tokens,
-            dropped_tokens,
-            total_messages: msg_count,
-        })
-    }
-
-    /// Check if context needs compression.
-    /// Threshold: min(70% of window, 50K tokens). This value has been stable
-    /// across many real sessions. Do NOT lower without validating on long
-    /// write-heavy sessions (agentarena) — 55% caused total context wipeout.
-    pub fn needs_compression(&self, system_prompt_tokens: usize, token_budget: usize) -> bool {
-        // Guard: need enough messages to make compression worthwhile.
-        // Uses message count instead of turn count because turn_tracker counts
-        // USER MESSAGES (1 user msg = 1 turn), but a single user message can
-        // produce 15+ LLM calls with 35+ messages. The old `turns.len() < 6`
-        // guard caused compression to NEVER trigger in agent-loop scenarios.
-        if self.messages.len() < 12 { return false; }
-        let total: usize = system_prompt_tokens + self.messages.iter()
-            .map(|m| m.estimate_tokens()).sum::<usize>();
-        let threshold = (token_budget * 50 / 100).min(50000);
-        total > threshold
-    }
-
-    /// Build content for LLM compression.
-    ///
-    /// Strategy: keep the last `KEEP_MESSAGES` messages at full fidelity,
-    /// compress everything before that into one-line-per-round summaries.
-    /// Returns (compressed_text, number_of_messages_to_remove).
-    ///
-    /// This operates at MESSAGE level, not turn level, because turn_tracker
-    /// counts user messages (1 user msg = 1 turn) but a single user message
-    /// can produce 15+ LLM calls with 35+ messages.
-    pub fn build_compression_content(&self) -> (String, usize) {
-        const KEEP_MESSAGES: usize = 20;
-
-        if self.messages.len() <= KEEP_MESSAGES {
-            return (String::new(), 0);
-        }
-
-        let compress_end_idx = self.messages.len() - KEEP_MESSAGES;
-
-        // Group messages into logical rounds (assistant + tool_calls + tool_results)
-        // and compress each round into a one-liner.
-        let mut content = String::new();
-        let mut round = 0usize;
-        let compress_msgs = &self.messages[..compress_end_idx];
-        let mut i = 0;
-        while i < compress_msgs.len() {
-            // Collect messages for this round
-            let round_start = i;
-            // A round starts at a User or Assistant message and includes
-            // all subsequent tool results until the next User/Assistant.
-            i += 1;
-            while i < compress_msgs.len() {
-                match compress_msgs[i].role {
-                    message::Role::User | message::Role::Assistant => break,
-                    _ => i += 1,
-                }
-            }
-            round += 1;
-            let round_msgs = &compress_msgs[round_start..i];
-            content.push_str(&self.compress_turn(round, round_msgs));
-            content.push('\n');
-        }
-
-        // Return message count (not turn count) for apply_compression
-        (content, compress_end_idx)
-    }
 
     /// Apply compression: store summary in cold zone, remove old messages.
     /// `remove_count` = number of messages from the front to remove.
@@ -1390,10 +1152,10 @@ mod tests {
             name: "read_file".to_string(),
             arguments: r#"{"file_path":"/tmp/test"}"#.to_string(),
         };
-        conv.add_assistant_tool_calls(Some("Let me read that file."), vec![call]);
+        conv.add_assistant_tool_calls(Some("Let me read that file."), vec![call], None);
         assert_eq!(conv.messages.len(), 2);
         match &conv.messages[1].content {
-            MessageContent::AssistantWithToolCalls { text, tool_calls } => {
+            MessageContent::AssistantWithToolCalls { text, tool_calls, .. } => {
                 assert_eq!(text.as_deref(), Some("Let me read that file."));
                 assert_eq!(tool_calls.len(), 1);
             }
@@ -1425,243 +1187,16 @@ mod tests {
             name: "read_file".to_string(),
             arguments: "{}".to_string(),
         };
-        conv.finalize_stream_with_tool_call(call);
+        conv.finalize_stream_with_tool_call(call, None);
         assert!(conv.stream_buffer.is_none());
         assert_eq!(conv.messages.len(), 1);
         match &conv.messages[0].content {
-            MessageContent::AssistantWithToolCalls { text, tool_calls } => {
+            MessageContent::AssistantWithToolCalls { text, tool_calls, .. } => {
                 assert_eq!(text.as_deref(), Some("Let me check..."));
                 assert_eq!(tool_calls.len(), 1);
             }
             _ => panic!("Expected AssistantWithToolCalls"),
         }
-    }
-
-    #[test]
-    fn test_budgeted_empty_conversation() {
-        let conv = Conversation::new();
-        let (msgs, _stats) = conv.to_provider_messages_budgeted("system prompt", 8000);
-        assert_eq!(msgs.len(), 1);
-        assert!(matches!(msgs[0].role, Role::System));
-    }
-
-    #[test]
-    fn test_budgeted_includes_recent_messages() {
-        let mut conv = Conversation::new();
-        conv.add_user_message("hello");
-        conv.messages.push(Message::new(Role::Assistant, "hi there"));
-        conv.add_user_message("do something");
-
-        let (msgs, _stats) = conv.to_provider_messages_budgeted("sys", 8000);
-        assert_eq!(msgs.len(), 4); // system + 3 messages
-        assert!(matches!(msgs[0].role, Role::System));
-    }
-
-    #[test]
-    fn test_budgeted_sends_all_when_under_80pct() {
-        use crate::tool::{ToolCall, ToolResult};
-        let mut conv = Conversation::new();
-
-        // Create 2 turns with small tool results — should all fit
-        for turn in 0..2 {
-            conv.add_user_message(&format!("task {}", turn));
-            let call = ToolCall {
-                id: format!("call_{}", turn),
-                name: "read_file".to_string(),
-                arguments: format!(r#"{{"file_path":"/tmp/file_{}.rs"}}"#, turn),
-            };
-            conv.add_assistant_tool_calls(None, vec![call]);
-            conv.add_tool_result(ToolResult {
-                call_id: format!("call_{}", turn),
-                output: "short result".to_string(),
-                success: true,
-            });
-        }
-        conv.add_user_message("now what?");
-
-        // Large budget — everything fits
-        let (msgs, stats) = conv.to_provider_messages_budgeted("sys", 100000);
-        // system + 7 messages (2 turns * 3 msgs each + final user)
-        assert_eq!(msgs.len(), 8);
-        assert!(matches!(msgs[0].role, Role::System));
-        assert_eq!(msgs.last().unwrap().text(), Some("now what?"));
-        assert_eq!(stats.dropped_tokens, 0, "Nothing should be dropped");
-    }
-
-    #[test]
-    fn test_budgeted_drops_oldest_turns_when_over_budget() {
-        use crate::tool::{ToolCall, ToolResult};
-        let mut conv = Conversation::new();
-
-        // Create 5 turns with large tool results (2000 chars each ≈ 500 tokens)
-        // Total ≈ 5 * 4 * 500 = 10000 tokens + overhead, budget 80% of 4000 = 3200
-        for turn in 0..5 {
-            conv.add_user_message(&format!("task {}", turn));
-            for i in 0..4 {
-                let idx = turn * 4 + i;
-                let call = ToolCall {
-                    id: format!("call_{}", idx),
-                    name: "read_file".to_string(),
-                    arguments: format!(r#"{{"file_path":"/tmp/file_{}.rs"}}"#, idx),
-                };
-                conv.add_assistant_tool_calls(None, vec![call]);
-                conv.add_tool_result(ToolResult {
-                    call_id: format!("call_{}", idx),
-                    output: "x".repeat(2000),
-                    success: true,
-                });
-            }
-        }
-        conv.add_user_message("now what?");
-
-        let (msgs, stats) = conv.to_provider_messages_budgeted("sys", 4000);
-        // Oldest turns should be dropped
-        assert!(stats.dropped_tokens > 0, "Some turns should have been dropped");
-        // Most recent user message must survive
-        assert_eq!(msgs.last().unwrap().text(), Some("now what?"));
-        // System prompt must be first
-        assert!(matches!(msgs[0].role, Role::System));
-    }
-
-    #[test]
-    fn test_budgeted_always_keeps_latest_turn() {
-        use crate::tool::{ToolCall, ToolResult};
-        let mut conv = Conversation::new();
-
-        // Create a single turn with very large output
-        conv.add_user_message("big task");
-        let call = ToolCall {
-            id: "c0".to_string(),
-            name: "bash".to_string(),
-            arguments: "{}".to_string(),
-        };
-        conv.add_assistant_tool_calls(Some("running..."), vec![call]);
-        conv.add_tool_result(ToolResult {
-            call_id: "c0".to_string(),
-            output: "z".repeat(50000),
-            success: true,
-        });
-
-        // Very small budget — system prompt is always kept
-        let (msgs, _stats) = conv.to_provider_messages_budgeted("sys", 1000);
-        assert!(!msgs.is_empty(), "Must at least have system prompt");
-        assert!(matches!(msgs[0].role, Role::System));
-    }
-
-    #[test]
-    fn test_budgeted_never_returns_system_only_when_messages_exist() {
-        // Regression for 2026-04-13 bug: a single oversized tool_result caused
-        // `survived_start = self.messages.len()` → no non-system messages in result
-        // → sent=0 → agent blind.
-        //
-        // Invariant: if self.messages is non-empty, to_provider_messages_budgeted
-        // must always include at least one non-system message.
-        use crate::tool::{ToolCall, ToolResult};
-        let mut conv = Conversation::new();
-
-        // 5 normal turns
-        for i in 0..5 {
-            conv.add_user_message(&format!("task {}", i));
-            let call = ToolCall {
-                id: format!("c{}", i),
-                name: "bash".to_string(),
-                arguments: "{}".to_string(),
-            };
-            conv.add_assistant_tool_calls(Some("ok"), vec![call]);
-            conv.add_tool_result(ToolResult {
-                call_id: format!("c{}", i),
-                output: "x".repeat(500),
-                success: true,
-            });
-        }
-
-        // 6th turn with a pathologically oversized output (50K tokens worth of 'z')
-        conv.add_user_message("find everything");
-        let call = ToolCall {
-            id: "c5".to_string(),
-            name: "bash".to_string(),
-            arguments: "{}".to_string(),
-        };
-        conv.add_assistant_tool_calls(Some("finding..."), vec![call]);
-        conv.add_tool_result(ToolResult {
-            call_id: "c5".to_string(),
-            output: "z".repeat(200_000), // huge
-            success: true,
-        });
-
-        // Budget too small to fit the huge output — compaction MUST still leave
-        // at least one non-system message.
-        let (msgs, _stats) = conv.to_provider_messages_budgeted("sys", 10_000);
-        let non_system = msgs.iter().filter(|m| !matches!(m.role, Role::System)).count();
-        assert!(
-            non_system > 0,
-            "never return system-only result when messages exist — got msgs.len()={}",
-            msgs.len()
-        );
-    }
-
-    #[test]
-    fn test_budgeted_emergency_restores_last_user_when_all_else_dropped() {
-        // Even if every turn gets dropped by some path, the emergency fallback at
-        // the bottom of to_provider_messages_budgeted should graft back the last
-        // user message rather than return system-only.
-        let mut conv = Conversation::new();
-        conv.add_user_message("original question");
-        // Add 20 turns of huge assistant+tool content to force aggressive drop
-        for i in 0..20 {
-            use crate::tool::{ToolCall, ToolResult};
-            conv.add_assistant_tool_calls(Some(&format!("reasoning {}", i)), vec![ToolCall {
-                id: format!("c{}", i),
-                name: "bash".to_string(),
-                arguments: "{}".to_string(),
-            }]);
-            conv.add_tool_result(ToolResult {
-                call_id: format!("c{}", i),
-                output: "y".repeat(10_000),
-                success: true,
-            });
-        }
-
-        let (msgs, _stats) = conv.to_provider_messages_budgeted("sys", 5_000);
-        let has_user = msgs.iter().any(|m| matches!(m.role, Role::User));
-        assert!(has_user, "last user message must always survive, got {} msgs", msgs.len());
-    }
-
-    #[test]
-    fn test_cold_zone_compression() {
-        use crate::tool::{ToolCall, ToolResult};
-        let mut conv = Conversation::new();
-
-        // Create 8 turns
-        for turn in 0..8 {
-            conv.add_user_message(&format!("task {}", turn));
-            let call = ToolCall {
-                id: format!("c{}", turn),
-                name: "bash".to_string(),
-                arguments: "{}".to_string(),
-            };
-            conv.add_assistant_tool_calls(Some("ok"), vec![call]);
-            conv.add_tool_result(ToolResult {
-                call_id: format!("c{}", turn),
-                output: "x".repeat(100),
-                success: true,
-            });
-        }
-
-        // Apply compression: remove first 9 messages (3 turns × 3 msgs each)
-        conv.apply_compression(9, "User ran tasks 0, 1, 2 with bash.".to_string());
-
-        // Cold zone should have 1 entry
-        assert_eq!(conv.cold_summaries.len(), 1);
-        // Messages should be reduced (first 3 turns removed)
-        assert_eq!(conv.turn_tracker.turns.len(), 5); // 8 - 3
-
-        // Budget check: cold zone should appear in output
-        let (msgs, _stats) = conv.to_provider_messages_budgeted("sys", 100000);
-        let has_cold = msgs.iter().any(|m| {
-            m.text().map_or(false, |t| t.contains("Earlier conversation history"))
-        });
-        assert!(has_cold, "Cold zone summary should appear in output");
     }
 
     #[test]
@@ -1686,110 +1221,6 @@ mod tests {
         assert_eq!(conv.cold_summaries[2], "summary 4");
     }
 
-    #[test]
-    fn test_budgeted_drops_when_no_summary_and_over_budget() {
-        use crate::tool::{ToolCall, ToolResult};
-        let mut conv = Conversation::new();
-
-        // Create 3 turns with large content (no summaries)
-        for turn in 0..3 {
-            conv.add_user_message(&format!("task {}", turn));
-            let call = ToolCall {
-                id: format!("c{}", turn),
-                name: "bash".to_string(),
-                arguments: "{}".to_string(),
-            };
-            conv.add_assistant_tool_calls(Some("ok"), vec![call]);
-            conv.add_tool_result(ToolResult {
-                call_id: format!("c{}", turn),
-                output: "x".repeat(4000),
-                success: true,
-            });
-        }
-
-        // Small budget — force dropping
-        let (msgs, stats) = conv.to_provider_messages_budgeted("sys", 2000);
-        assert!(stats.dropped_tokens > 0, "Should drop turns when over budget");
-        assert!(matches!(msgs[0].role, Role::System));
-    }
-
-    #[test]
-    fn test_budgeted_preserves_message_order() {
-        let mut conv = Conversation::new();
-        conv.add_user_message("first");
-        conv.messages.push(Message::new(Role::Assistant, "response 1"));
-        conv.add_user_message("second");
-        conv.messages.push(Message::new(Role::Assistant, "response 2"));
-        conv.add_user_message("third");
-
-        let (msgs, _stats) = conv.to_provider_messages_budgeted("sys", 100000);
-        // system + 5 messages
-        assert_eq!(msgs.len(), 6);
-        assert_eq!(msgs[1].text(), Some("first"));
-        assert_eq!(msgs[2].text(), Some("response 1"));
-        assert_eq!(msgs[3].text(), Some("second"));
-        assert_eq!(msgs[4].text(), Some("response 2"));
-        assert_eq!(msgs[5].text(), Some("third"));
-    }
-
-    #[test]
-    fn test_sanitize_removes_orphan_tool_results() {
-        use crate::tool::ToolResult;
-        let mut msgs = vec![
-            Message::new(Role::System, "sys"),
-            // Orphan tool result (no matching AssistantWithToolCalls)
-            Message {
-                role: Role::Tool,
-                content: MessageContent::ToolResult(ToolResult {
-                    call_id: "orphan_1".to_string(),
-                    output: "some output".to_string(),
-                    success: true,
-                }),
-            },
-            Message::new(Role::User, "hello"),
-        ];
-        Conversation::sanitize_messages(&mut msgs);
-        // Orphan should be removed, leaving System + User
-        assert_eq!(msgs.len(), 2);
-        assert!(matches!(msgs[0].role, Role::System));
-        assert!(matches!(msgs[1].role, Role::User));
-    }
-
-    #[test]
-    fn test_sanitize_preserves_valid_pairs() {
-        use crate::tool::{ToolCall, ToolResult};
-        let mut msgs = vec![
-            Message::new(Role::System, "sys"),
-            Message::new(Role::User, "do it"),
-            Message {
-                role: Role::Assistant,
-                content: MessageContent::AssistantWithToolCalls {
-                    text: None,
-                    tool_calls: vec![ToolCall {
-                        id: "c1".to_string(),
-                        name: "bash".to_string(),
-                        arguments: "{}".to_string(),
-                    }],
-                },
-            },
-            Message {
-                role: Role::Tool,
-                content: MessageContent::ToolResult(ToolResult {
-                    call_id: "c1".to_string(),
-                    output: "ok".to_string(),
-                    success: true,
-                }),
-            },
-        ];
-        Conversation::sanitize_messages(&mut msgs);
-        // All 4 messages should be preserved (valid pair)
-        assert_eq!(msgs.len(), 4);
-    }
-
-    /// Test that compression followed by adding a user message doesn't cause underflow.
-    /// This is the regression test for the integer underflow bug in turn.rs:99.
-    /// Scenario: Build a conversation with multiple turns, compress the old ones,
-    /// then add a new user message. The Turn indices should remain consistent.
     #[test]
     fn test_compression_then_add_user_message_no_underflow() {
         let mut conv = Conversation::new();
