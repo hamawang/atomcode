@@ -30,7 +30,9 @@ fn build_oauth_provider() -> ProviderConfig {
     ProviderConfig {
         provider_type: "openai".to_string(),
         api_key: None,
-        model: "MiniMax-M2.7".to_string(),
+        model: Some("MiniMax-M2.7".to_string()),
+        models: vec!["MiniMax-M2.7".to_string()],
+        default_model: Some("MiniMax-M2.7".to_string()),
         base_url: Some("https://api-ai.gitcode.com/v1".to_string()),
         system_prompt: None,
         user_agent: None,
@@ -113,20 +115,20 @@ pub(super) fn execute_slash_command(
             match Config::load(&path) {
                 Ok(new_cfg) => {
                     let new_default = new_cfg.default_provider.clone();
-                    let new_model = new_cfg
+let new_model = new_cfg
                         .providers
                         .get(&new_default)
-                        .map(|p| p.model.clone())
-                        .unwrap_or_else(|| new_default.clone());
+                        .and_then(|p| p.model.clone());
+                    let new_model_str = new_model.as_ref().map(|s| s.as_str()).unwrap_or("none").to_string();
                     ctx.config = new_cfg.clone();
-                    ctx.model_name = new_model.clone();
+                    ctx.model_name = new_model.unwrap_or_else(|| new_default.clone());
                     ctx.agent
                         .cmd_tx
                         .send(AgentCommand::ReloadConfig(new_cfg))
                         .ok();
                     renderer.render(UiLine::CommandOutput(format!(
                         "  Config reloaded. Active: {} · {}\n",
-                        new_default, new_model,
+                        new_default, new_model_str,
                     )));
                 }
                 Err(e) => {
@@ -853,15 +855,15 @@ pub(crate) fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> 
             let had_provider = !ctx.config.providers.is_empty()
                 && ctx.config.providers.contains_key(&ctx.config.default_provider);
             if !had_provider {
-                let provider_name = "AtomGit".to_string();
+let provider_name = "AtomGit".to_string();
                 let provider = build_oauth_provider();
-                ctx.model_name = provider.model.clone();
+                ctx.model_name = provider.model.clone().unwrap_or_default();
                 ctx.config.providers.insert(provider_name.clone(), provider);
                 ctx.config.default_provider = provider_name;
                 save_and_reload(ctx, renderer);
             } else {
-                if let Some(provider) = ctx.config.providers.get(&ctx.config.default_provider) {
-                    ctx.model_name = provider.model.clone();
+if let Some(provider) = ctx.config.providers.get(&ctx.config.default_provider) {
+                    ctx.model_name = provider.model.as_ref().cloned().unwrap_or_default();
                 }
                 let _ = ctx
                     .agent
@@ -927,8 +929,8 @@ pub(crate) fn run_codingplan_flow(
                 // Sync ctx.model_name with the freshly-picked default so the
                 // status line and the next turn use the right model without
                 // requiring a /reload.
-                if let Some(p) = ctx.config.providers.get(&ctx.config.default_provider) {
-                    ctx.model_name = p.model.clone();
+if let Some(p) = ctx.config.providers.get(&ctx.config.default_provider) {
+                    ctx.model_name = p.model.clone().unwrap_or_default();
                 }
                 // Clear any stale drift warning now that we've just
                 // re-synced. Also reset the cooldown so the next

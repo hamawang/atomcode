@@ -367,20 +367,22 @@ impl App {
                use atomcode_core::provider::create_provider;
                use atomcode_core::config::provider::ProviderConfig;
                // Create a no-op placeholder; rebuild_provider will set the real one on /provider changes.
-               create_provider(&ProviderConfig {
-                   provider_type: "openai".to_string(),
-                   api_key: Some("placeholder".to_string()),
-                   model: model_name.clone(),
-                   base_url: Some("http://localhost:1".to_string()),
-                   system_prompt: None,
-                   user_agent: None,
-                   context_window: atomcode_core::config::provider::default_context_window_for("openai"),
-                   max_tokens: None,
-                   thinking_type: None,
-                   thinking_keep: None,
-            reasoning_history: None,
-                   ephemeral: false,
-               }).unwrap_or_else(|_| {
+create_provider(&ProviderConfig {
+                    provider_type: "openai".to_string(),
+                    api_key: Some("placeholder".to_string()),
+                    model: Some(model_name.clone()),
+                    models: vec![model_name.clone()],
+                    default_model: Some(model_name.clone()),
+                    base_url: Some("http://localhost:1".to_string()),
+                    system_prompt: None,
+                    user_agent: None,
+                    context_window: atomcode_core::config::provider::default_context_window_for("openai"),
+                    max_tokens: None,
+                    thinking_type: None,
+                    thinking_keep: None,
+                    reasoning_history: None,
+                    ephemeral: false,
+                }).unwrap_or_else(|_| {
                    // Fallback: should never reach production path since AgentLoop handles LLM
                    panic!("Failed to create placeholder provider")
                })
@@ -558,7 +560,7 @@ impl App {
     pub fn rebuild_provider(&mut self) {
         use atomcode_core::provider::create_provider;
         if let Ok(provider_config) = self.config.active_provider(None) {
-            self.model_name = provider_config.model.clone();
+                        self.model_name = provider_config.model.clone().unwrap_or_default();
             if let Ok(new_provider) = create_provider(&provider_config.clone()) {
                 self.provider = new_provider;
             }
@@ -1641,7 +1643,7 @@ impl App {
                             "base_url" => {
                                 p.base_url = if value.is_empty() { None } else { Some(value.clone()) }
                             }
-                            "model" => p.model = value.clone(),
+"model" => p.model = Some(value.clone()),
                             _ => {}
                         }
                     }
@@ -2135,7 +2137,7 @@ impl App {
             "/model" => {
                 // Enter model selector mode
                 self.model_list = self.config.providers.iter()
-                    .map(|(name, p)| (name.clone(), p.model.clone()))
+.map(|(name, p)| (name.clone(), p.model.clone().unwrap_or_default()))
                     .collect();
                 self.model_list.sort_by(|a, b| a.0.cmp(&b.0));
                 // Pre-select current provider

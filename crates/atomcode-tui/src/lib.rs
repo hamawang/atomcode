@@ -190,7 +190,9 @@ fn build_oauth_provider() -> ProviderConfig {
     ProviderConfig {
         provider_type: "openai".to_string(),
         api_key: None, // injected from auth.toml at runtime
-        model: "MiniMax-M2.7".to_string(),
+        model: Some("MiniMax-M2.7".to_string()),
+        models: vec!["MiniMax-M2.7".to_string()],
+        default_model: Some("MiniMax-M2.7".to_string()),
         base_url: Some("https://api-ai.gitcode.com/v1".to_string()),
         system_prompt: None,
         user_agent: None,
@@ -198,7 +200,7 @@ fn build_oauth_provider() -> ProviderConfig {
         max_tokens: None,
         thinking_type: None,
         thinking_keep: None,
-            reasoning_history: None,
+        reasoning_history: None,
         ephemeral: false,
     }
 }
@@ -209,7 +211,9 @@ fn build_wecom_provider(creds: &wecom_login::BrokerCreds) -> ProviderConfig {
     ProviderConfig {
         provider_type: "openai".to_string(),
         api_key: Some(creds.api_key.clone()),
-        model: creds.model.clone(),
+        model: Some(creds.model.clone()),
+        models: vec![creds.model.clone()],
+        default_model: Some(creds.model.clone()),
         base_url: Some(creds.api_base.clone()),
         system_prompt: None,
         user_agent: None,
@@ -217,7 +221,7 @@ fn build_wecom_provider(creds: &wecom_login::BrokerCreds) -> ProviderConfig {
         max_tokens: None,
         thinking_type: None,
         thinking_keep: None,
-            reasoning_history: None,
+        reasoning_history: None,
         ephemeral: true,
     }
 }
@@ -663,7 +667,7 @@ pub async fn run(
                                     app.sync_config_to_agent();
                                     let default_name = app.config.default_provider.clone();
                                     if let Ok(provider) = app.config.active_provider(None) {
-                                        app.model_name = format!("{} / {}", default_name, provider.model);
+                                        app.model_name = format!("{} / {}", default_name, provider.model.as_ref().unwrap_or(&"<?>".to_string()));
                                     }
                                 }
                             }

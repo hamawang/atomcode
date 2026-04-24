@@ -94,7 +94,9 @@ impl SubAgentTask {
             None => crate::ctx::for_provider(&crate::config::provider::ProviderConfig {
                 provider_type: String::new(),
                 api_key: None,
-                model: String::new(),
+                model: None,
+                models: vec![],
+                default_model: None,
                 base_url: None,
                 system_prompt: None,
                 user_agent: None,

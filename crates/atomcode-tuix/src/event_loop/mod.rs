@@ -1116,7 +1116,7 @@ fn refresh_after_cross_process_codingplan_sync(ctx: &mut LoopCtx) {
     if let Ok(fresh) = atomcode_core::config::Config::load(&path) {
         ctx.config = fresh;
         if let Some(p) = ctx.config.providers.get(&ctx.config.default_provider) {
-            ctx.model_name = p.model.clone();
+            ctx.model_name = p.model.clone().unwrap_or_default();
         }
         let _ = ctx
             .agent

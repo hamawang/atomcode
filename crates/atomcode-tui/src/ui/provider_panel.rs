@@ -59,7 +59,7 @@ fn render_list(frame: &mut Frame, area: Rect, mgr: &ProviderManager, config: &Co
             let marker = if is_default { "●" } else { " " };
             let provider = config.providers.get(name);
             let ptype = provider.map(|p| p.provider_type.as_str()).unwrap_or("?");
-            let model = provider.map(|p| p.model.as_str()).unwrap_or("?");
+            let model = provider.map(|p| p.model.as_deref().unwrap_or("?")).unwrap_or("?");
 
             if is_selected {
                 // Selected: accent background, white text
@@ -349,7 +349,7 @@ fn render_edit_form(
                 .map(|k| format!("{}***", k.chars().take(3).collect::<String>()))
                 .unwrap_or("(none)".to_string()),
             p.base_url.clone().unwrap_or("(default)".to_string()),
-            p.model.clone(),
+            p.model.clone().unwrap_or("?".to_string()),
         ]
     } else {
         vec!["?".into(); 4]

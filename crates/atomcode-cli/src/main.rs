@@ -645,7 +645,9 @@ async fn run() -> Result<i32> {
             ProviderConfig {
                 provider_type: "openai".to_string(),
                 api_key: Some("unavailable".to_string()),
-                model: String::new(),
+                model: None,
+                models: vec![],
+                default_model: None,
                 base_url: None,
                 system_prompt: None,
                 user_agent: None,
@@ -653,7 +655,7 @@ async fn run() -> Result<i32> {
                 max_tokens: None,
                 thinking_type: None,
                 thinking_keep: None,
-            reasoning_history: None,
+                reasoning_history: None,
                 ephemeral: false,
             },
             String::new(),
@@ -662,14 +664,14 @@ async fn run() -> Result<i32> {
         if let Some(ref model) = cli.model {
             let provider_name = cli.provider.as_deref().unwrap_or(&config.default_provider);
             if let Some(p) = config.providers.get_mut(provider_name) {
-                p.model = model.clone();
+                p.model = Some(model.clone());
             }
         }
         // Keep api_key as None here so `create_provider()` auto-loads
         // from `~/.atomcode/auth.toml`. Setting "not-configured" would
         // bypass that path and force the user to manually provide a key.
         let pc = config.active_provider(cli.provider.as_deref())?.clone();
-        let name = pc.model.clone();
+        let name = pc.model.clone().unwrap_or_default();
         (pc, name)
     };
 

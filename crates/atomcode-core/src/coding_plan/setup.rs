@@ -425,7 +425,9 @@ fn build_codingplan_provider(model: &str) -> ProviderConfig {
     ProviderConfig {
         provider_type: PROVIDER_TYPE.to_string(),
         api_key: None,
-        model: model.to_string(),
+        model: None,
+        models: vec![model.to_string()],
+        default_model: Some(model.to_string()),
         base_url: Some(LLM_BASE_URL.to_string()),
         system_prompt: None,
         user_agent: None,

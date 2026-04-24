@@ -404,7 +404,9 @@ impl ProviderManager {
                             } else {
                                 Some(self.new_api_key.clone())
                             },
-                            model: self.new_model.clone(),
+                            model: Some(self.new_model.clone()),
+                            models: vec![self.new_model.clone()],
+                            default_model: Some(self.new_model.clone()),
                             base_url: if self.new_base_url.is_empty() {
                                 None
                             } else {
@@ -416,7 +418,7 @@ impl ProviderManager {
                             max_tokens: None,
                             thinking_type: None,
                             thinking_keep: None,
-            reasoning_history: None,
+                            reasoning_history: None,
                             ephemeral: false,
                         };
                         return Some(ManagerAction::Add(self.new_name.clone(), provider));

@@ -51,8 +51,8 @@ impl AgentLoop {
             .config
             .providers
             .get(&self.config.default_provider)
-            .map(|p| p.model.as_str())
-            .unwrap_or("unknown");
+            .map(|p| p.active_model().unwrap_or_default())
+            .unwrap_or("unknown".to_string());
 
         // Assemble prompt: identity + env → rules LAST (recency effect).
         let mut prompt = format!(

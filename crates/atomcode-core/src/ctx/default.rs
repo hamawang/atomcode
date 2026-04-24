@@ -32,7 +32,7 @@ impl DefaultCtx {
     pub fn new(provider: &ProviderConfig) -> Self {
         Self {
             ctx_window: provider.context_window.max(8000),
-            model_id: provider.model.to_lowercase(),
+            model_id: provider.active_model().unwrap_or_default().to_lowercase(),
         }
     }
 }

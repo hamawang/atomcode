@@ -1174,7 +1174,7 @@ async fn get_models() -> impl IntoResponse {
         .iter()
         .map(|(name, p)| ModelInfo {
             provider: name.clone(),
-            model: p.model.clone(),
+            model: p.model.clone().unwrap_or_default(),
             provider_type: p.provider_type.clone(),
             is_default: name == &config.default_provider,
         })
@@ -1633,7 +1633,9 @@ let session_manager = SessionManager::new(&working_dir);
         None => atomcode_core::ctx::for_provider(&atomcode_core::config::provider::ProviderConfig {
             provider_type: String::new(),
             api_key: None,
-            model: String::new(),
+            model: None,
+            models: vec![],
+            default_model: None,
             base_url: None,
             system_prompt: None,
             user_agent: None,

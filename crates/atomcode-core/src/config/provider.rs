@@ -6,7 +6,17 @@ pub struct ProviderConfig {
     pub provider_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
-    pub model: String,
+    /// Deprecated: use `models` instead. If set and `models` is empty, this
+    /// is migrated to `models` automatically on load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// List of models available from this provider. At least one must be set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// Which model to use by default. Must be one of `models`. Falls back to
+    /// `models[0]` if not specified or not found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
     pub base_url: Option<String>,
     pub system_prompt: Option<String>,
     /// Override User-Agent for this provider (useful when the upstream blocks generic UAs).
@@ -57,5 +67,45 @@ pub fn default_context_window_for(provider_type: &str) -> usize {
     match provider_type {
         "ollama" => 8000,
         _ => 128000,
+    }
+}
+
+impl ProviderConfig {
+    /// Returns the list of available models, migrating from the legacy
+    /// `model` field if `models` is empty.
+    pub fn models(&self) -> Vec<String> {
+        if !self.models.is_empty() {
+            return self.models.clone();
+        }
+        self.model.clone().map(|m| vec![m]).unwrap_or_default()
+    }
+
+    /// Returns the currently active model name, respecting `default_model`
+    /// and falling back to `models[0]` or `model` (legacy).
+    pub fn active_model(&self) -> Option<String> {
+        let available = self.models();
+        if available.is_empty() {
+            return None;
+        }
+        self.default_model
+            .as_ref()
+            .and_then(|dm| {
+                if available.contains(dm) {
+                    Some(dm.clone())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| available.first().cloned())
+    }
+
+    /// Migrate legacy `model` field into `models` so old configs still work
+    /// and serialize as the new format.
+    pub fn migrate(&mut self) {
+        if self.models.is_empty() {
+            if let Some(m) = self.model.take() {
+                self.models = vec![m];
+            }
+        }
     }
 }

@@ -66,10 +66,10 @@ impl Modal for ModelPicker {
                     .config
                     .providers
                     .get(&chosen)
-                    .map(|p| p.model.clone())
-                    .unwrap_or_else(|| chosen.clone());
+                    .and_then(|p| p.model.clone());
                 ctx.config.default_provider = chosen.clone();
-                ctx.model_name = display.clone();
+                let display_str = display.as_ref().map(|s| s.as_str()).unwrap_or("none").to_string();
+                ctx.model_name = display.unwrap_or_else(|| chosen.clone());
                 // Persist to config.toml + notify agent. Without this,
                 // the switch lives only in memory and the next startup
                 // reverts to whatever was last saved.
@@ -95,7 +95,7 @@ impl Modal for ModelPicker {
                 }
                 renderer.render(UiLine::CommandOutput(format!(
                     "  Switched to {} · {}\n",
-                    chosen, display
+                    chosen, display_str,
                 )));
                 renderer.flush();
                 Ok(ModalAction::Close)
@@ -120,7 +120,7 @@ impl Modal for ModelPicker {
                     .config
                     .providers
                     .get(name)
-                    .map(|c| format!("{} · {}", c.provider_type, c.model))
+                    .map(|c| format!("{} · {}", c.provider_type, c.model.as_ref().unwrap_or(&"<?>".to_string())))
                     .unwrap_or_default();
                 (name.clone(), desc)
             })

@@ -71,9 +71,6 @@ impl DraftProvider {
         if !self.api_key.is_empty() {
             base.api_key = Some(self.api_key.clone());
         }
-        if !self.model.is_empty() {
-            base.model = self.model.clone();
-        }
     }
 
     fn into_config(self) -> ProviderConfig {
@@ -81,17 +78,11 @@ impl DraftProvider {
         let provider_type = self.provider_type.clone();
         ProviderConfig {
             provider_type: provider_type.clone(),
-            api_key: if self.api_key.is_empty() {
-                None
-            } else {
-                Some(self.api_key)
-            },
-            model: self.model,
-            base_url: if self.base_url.is_empty() {
-                None
-            } else {
-                Some(self.base_url)
-            },
+            api_key: if self.api_key.is_empty() { None } else { Some(self.api_key) },
+            model: Some(self.model.clone()),
+            models: vec![self.model.clone()],
+            default_model: Some(self.model.clone()),
+            base_url: if self.base_url.is_empty() { None } else { Some(self.base_url) },
             system_prompt: None,
             user_agent: None,
             context_window: default_context_window_for(&provider_type),
@@ -277,7 +268,7 @@ fn handle_key(
                     let chosen = providers[selected].clone();
                     ctx.config.default_provider = chosen.clone();
                     if let Some(p) = ctx.config.providers.get(&chosen) {
-                        ctx.model_name = p.model.clone();
+ctx.model_name = p.model.clone().unwrap_or_default();
                     }
                     save_and_reload(ctx, renderer);
                     push(renderer, &format!("Default set to {}.", chosen));
@@ -428,7 +419,7 @@ fn redraw(
                         .config
                         .providers
                         .get(name)
-                        .map(|c| format!("{} · {}", c.provider_type, c.model))
+.map(|c| format!("{} · {}", c.provider_type, c.model.as_ref().unwrap_or(&"<?>".to_string())))
                         .unwrap_or_default();
                     (name.clone(), desc)
                 })
@@ -482,7 +473,7 @@ fn step_prompt_text(step: WizardStep, existing: Option<&ProviderConfig>) -> Stri
             format!("API key? [{}]", hint)
         }
         (WizardStep::Model, None) => "Model?".into(),
-        (WizardStep::Model, Some(p)) => format!("Model? [{}] (blank to keep)", p.model),
+(WizardStep::Model, Some(p)) => format!("Model? [{}] (blank to keep)", p.model.as_ref().unwrap_or(&"<?>".to_string())),
     }
 }
 

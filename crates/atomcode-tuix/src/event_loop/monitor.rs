@@ -79,7 +79,7 @@ pub fn local_atomgit_models(config: &Config) -> Vec<String> {
         .providers
         .iter()
         .filter(|(k, _)| is_codingplan_provider(k))
-        .map(|(_, p)| p.model.clone())
+        .map(|(_, p)| p.model.clone().unwrap_or_default())
         .collect()
 }
 
