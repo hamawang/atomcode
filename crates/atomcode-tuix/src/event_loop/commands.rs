@@ -383,6 +383,9 @@ pub(super) fn execute_slash_command(
                 });
             }
         }
+        "mcp" => {
+            handle_mcp(ctx, renderer);
+        }
         "fixissue" => {
             // `/fixissue <url>` — fetch the issue via AtomGit API (blocking,
             // ~1s), verify the current user is the assignee, then inject a
@@ -1203,4 +1206,35 @@ mod tests {
             "empty cached prompt must show an explanation, got: {}", out);
     }
 
+}
+
+/// Handle `/mcp` command: show configured MCP servers and their connection status.
+fn handle_mcp(_ctx: &LoopCtx, renderer: &mut dyn Renderer) {
+    let statuses = atomcode_core::mcp::get_statuses();
+
+    let mut output = String::new();
+    output.push_str("  MCP Servers:\n\n");
+
+    if statuses.is_empty() {
+        output.push_str("  No MCP servers configured.\n\n");
+        output.push_str("  Add to ~/.atomcode/config.toml:\n\n");
+        output.push_str("    [mcp_servers.example]\n");
+        output.push_str("    command = \"npx\"\n");
+        output.push_str("    args = [\"-y\", \"@modelcontextprotocol/server-example\"]\n");
+    } else {
+        for s in statuses {
+            let icon = if s.connected { "\x1b[32m●\x1b[0m" } else { "\x1b[31m●\x1b[0m" };
+            let status_text = if s.connected {
+                format!("connected ({} tools)", s.tool_count)
+            } else {
+                format!("disconnected: {}", s.error.as_deref().unwrap_or("unknown"))
+            };
+            output.push_str(&format!("  {} {}  {}\n", icon, s.name, status_text));
+        }
+    }
+
+    output.push_str(&format!("\n  Config: {}\n", atomcode_core::config::Config::default_path().display()));
+
+    renderer.render(UiLine::CommandOutput(output));
+    renderer.flush();
 }

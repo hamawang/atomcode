@@ -750,6 +750,17 @@ async fn run() -> Result<i32> {
     if enabled("web_search")     { tool_registry.register(Box::new(WebSearchTool)); }
     if enabled("web_fetch")      { tool_registry.register(Box::new(WebFetchTool)); }
     if enabled("search_replace") { tool_registry.register(Box::new(SearchReplaceTool)); }
+
+    // MCP: connect to configured MCP servers and register their tools.
+    let _mcp = if !config.mcp_servers.is_empty() {
+        let mut manager = atomcode_core::mcp::McpManager::start(&config.mcp_servers).await;
+        manager.register_tools(&mut tool_registry).await;
+        manager.publish_statuses();
+        Some(manager)
+    } else {
+        None
+    };
+
     let tool_context = ToolContext::new(working_dir.clone());
 
     // Auto-continue the latest session for this working directory.

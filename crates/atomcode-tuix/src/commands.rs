@@ -82,6 +82,7 @@ const BUILTIN_COMMANDS: &[Command] = &[
     Command { name: "upgrade", desc: "Upgrade atomcode to latest (subcommand: rollback)", needs_args: false },
     Command { name: "fixissue", desc: "Fetch an AtomGit issue (must be assigned to you) and let the agent fix it", needs_args: true },
     Command { name: "issue",   desc: "Interactive wizard — prompts for issue URL, then runs fixissue", needs_args: false },
+    Command { name: "mcp",     desc: "Show MCP server status", needs_args: false },
     Command { name: "help",    desc: "Show this help", needs_args: false },
     Command { name: "quit",    desc: "Exit AtomCode", needs_args: false },
 ];
