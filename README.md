@@ -46,7 +46,7 @@ AtomCode is an AI coding agent that lives in your terminal. Give it a task in na
 Think of it as an open-source alternative to Claude Code / Cursor Agent, but running entirely in your terminal and connecting to any OpenAI-compatible API.
 
 ## Features
-
+1233
 ### Agent Loop
 
 - **Autonomous multi-step execution** — reads files, edits code, runs tests, fixes errors, all in a loop
