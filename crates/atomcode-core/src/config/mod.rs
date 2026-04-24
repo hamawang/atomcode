@@ -44,12 +44,30 @@ pub fn platform_rules() -> &'static str {
     }
 }
 
+/// Configuration for an MCP (Model Context Protocol) server.
+/// Validation happens at runtime in McpManager::start() which rejects empty commands
+/// and warns on sensitive env vars. Command is spawned via Command::new() (no shell).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    /// Command to spawn the MCP server process.
+    pub command: String,
+    /// Arguments passed to the command.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment variables passed to the subprocess.
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub default_provider: String,
     /// Default working directory. Saved on /cd, restored on startup.
     pub default_workdir: Option<String>,
     pub providers: HashMap<String, ProviderConfig>,
+    /// MCP server configurations. Each key is a server name.
+    #[serde(default)]
+    pub mcp_servers: HashMap<String, McpServerConfig>,
     /// Per-turn datalog settings. Missing from older configs → defaults to
     /// enabled=true, dir=None (writes to `<cwd>/datalog/`).
     ///
@@ -395,6 +413,7 @@ mod tests {
             default_provider: "p".to_string(),
             default_workdir: None,
             providers: HashMap::new(),
+            mcp_servers: HashMap::new(),
             datalog: DatalogConfig { enabled: false, dir: Some("/var/log/ac".to_string()) },
             notifications: NotificationConfig::default(),
             auto_update: true,

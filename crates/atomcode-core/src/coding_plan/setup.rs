@@ -448,6 +448,7 @@ mod tests {
             default_provider: String::new(),
             default_workdir: None,
             providers: HashMap::new(),
+            mcp_servers: HashMap::new(),
             datalog: Default::default(),
             auto_update: true,
             reflection_cadence: 7,
