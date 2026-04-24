@@ -124,14 +124,27 @@ impl Tool for GitTool {
         }
 
         // Block args that can execute arbitrary commands.
-        // Match exactly or with '=' suffix to avoid false positives (e.g. --color vs -c).
+        // For long flags: exact match or --flag=val.
+        // For short flags (-c, -C): also catch combined forms like -ckey=val / -C/path.
         for arg in &parsed.args {
-            if DANGEROUS_ARGS.iter().any(|d| arg == *d || arg.starts_with(&format!("{}=", d))) {
-                return Ok(ToolResult {
-                    call_id: String::new(),
-                    output: format!("Argument '{}' is not allowed for safety reasons", arg),
-                    success: false,
-                });
+            for d in DANGEROUS_ARGS {
+                if arg == *d || arg.starts_with(&format!("{}=", d)) {
+                    return Ok(ToolResult {
+                        call_id: String::new(),
+                        output: format!("Argument '{}' is not allowed for safety reasons", arg),
+                        success: false,
+                    });
+                }
+                // Short single-char flags can be combined: -ckey=value, -C/path
+                if d.starts_with('-') && !d.starts_with("--") && d.len() == 2
+                    && arg.starts_with(d) && arg.len() > 2
+                {
+                    return Ok(ToolResult {
+                        call_id: String::new(),
+                        output: format!("Argument '{}' is not allowed for safety reasons (combined short flag)", arg),
+                        success: false,
+                    });
+                }
             }
         }
 

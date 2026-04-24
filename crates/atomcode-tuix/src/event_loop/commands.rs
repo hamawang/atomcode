@@ -333,6 +333,87 @@ pub(super) fn execute_slash_command(
                 });
             }
         }
+        "doctor" => {
+            // Note: uses sync std::process::Command — acceptable here because
+            // execute_slash_command runs synchronously in the event loop's
+            // input-handling arm, not in an async context that would block tokio.
+            let mut out = String::from("  AtomCode Doctor:\n\n");
+
+            // Provider
+            let config_path = atomcode_core::config::Config::default_path();
+            match Config::load(&config_path) {
+                Ok(cfg) => {
+                    let provider_name = &cfg.default_provider;
+                    if let Some(p) = cfg.providers.get(provider_name) {
+                        out.push_str(&format!("  \x1b[32m✓\x1b[0m Provider: {} (model: {})\n", provider_name, p.model));
+                    } else {
+                        out.push_str(&format!("  \x1b[31m✗\x1b[0m Provider: '{}' not found in config\n", provider_name));
+                    }
+                }
+                Err(e) => {
+                    out.push_str(&format!("  \x1b[31m✗\x1b[0m Config: {}\n", e));
+                }
+            }
+
+            // MCP
+            let mcp_statuses = atomcode_core::mcp::get_statuses();
+            if mcp_statuses.is_empty() {
+                out.push_str("  \x1b[33m-\x1b[0m MCP: no servers configured\n");
+            } else {
+                for s in mcp_statuses {
+                    if s.connected {
+                        out.push_str(&format!("  \x1b[32m✓\x1b[0m MCP: {} ({} tools)\n", s.name, s.tool_count));
+                    } else {
+                        out.push_str(&format!("  \x1b[31m✗\x1b[0m MCP: {} ({})\n",
+                            s.name, s.error.as_deref().unwrap_or("disconnected")));
+                    }
+                }
+            }
+
+            // Settings
+            let settings = atomcode_core::settings::Settings::load_merged(&ctx.working_dir);
+            let allow_n = settings.permissions.allow.len();
+            let deny_n = settings.permissions.deny.len();
+            let hook_n = settings.hooks.pre_tool_use.len() + settings.hooks.post_tool_use.len();
+            if allow_n + deny_n + hook_n > 0 {
+                out.push_str(&format!("  \x1b[32m✓\x1b[0m Settings: {} allow, {} deny, {} hooks\n", allow_n, deny_n, hook_n));
+            } else {
+                out.push_str("  \x1b[33m-\x1b[0m Settings: no permissions or hooks configured\n");
+            }
+
+            // Git
+            match std::process::Command::new("git")
+                .args(["branch", "--show-current"])
+                .current_dir(&ctx.working_dir)
+                .output()
+            {
+                Ok(o) if o.status.success() => {
+                    let branch = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    let status = std::process::Command::new("git")
+                        .args(["status", "--porcelain"])
+                        .current_dir(&ctx.working_dir)
+                        .output()
+                        .map(|o| if o.stdout.is_empty() { "clean" } else { "dirty" })
+                        .unwrap_or("unknown");
+                    out.push_str(&format!("  \x1b[32m✓\x1b[0m Git: branch {}, {}\n", branch, status));
+                }
+                _ => {
+                    out.push_str("  \x1b[31m✗\x1b[0m Git: not a git repository\n");
+                }
+            }
+
+            // Project instructions
+            let has_md = ctx.working_dir.join(".atomcode.md").exists()
+                || ctx.working_dir.join("ATOMCODE.md").exists();
+            if has_md {
+                out.push_str("  \x1b[32m✓\x1b[0m Project: .atomcode.md found\n");
+            } else {
+                out.push_str("  \x1b[33m-\x1b[0m Project: no .atomcode.md (use /init to create)\n");
+            }
+
+            renderer.render(UiLine::CommandOutput(out));
+            renderer.flush();
+        }
         "settings" => {
             let statuses = atomcode_core::settings::Settings::load_merged(&ctx.working_dir);
             let mut output = String::new();
@@ -362,6 +443,50 @@ pub(super) fn execute_slash_command(
             output.push_str(&format!("  Project: {}\n", atomcode_core::settings::Settings::project_path(&ctx.working_dir).display()));
             renderer.render(UiLine::CommandOutput(output));
             renderer.flush();
+        }
+        "review" => {
+            let diff_args = if arg == "--staged" {
+                vec!["diff", "--staged"]
+            } else {
+                vec!["diff"]
+            };
+            match std::process::Command::new("git")
+                .args(&diff_args)
+                .current_dir(&ctx.working_dir)
+                .output()
+            {
+                Ok(o) if o.status.success() => {
+                    let diff = String::from_utf8_lossy(&o.stdout);
+                    if diff.trim().is_empty() {
+                        renderer.render(UiLine::CommandOutput("  No changes to review.\n".to_string()));
+                        renderer.flush();
+                    } else {
+                        // Truncate very large diffs to avoid token overflow
+                        let truncated = if diff.len() > 50_000 {
+                            let mut boundary = 50_000;
+                            while boundary > 0 && !diff.is_char_boundary(boundary) { boundary -= 1; }
+                            format!("{}...\n\n(diff truncated at 50KB)", &diff[..boundary])
+                        } else {
+                            diff.to_string()
+                        };
+                        let prompt = format!(
+                            "Review the following code changes. Check for bugs, security issues, performance problems, and code quality. Be specific with file:line references.\n\n```diff\n{}\n```",
+                            truncated
+                        );
+                        ctx.agent.cmd_tx.send(AgentCommand::SendMessage(prompt)).ok();
+                        state.on_submit();
+                    }
+                }
+                Ok(o) => {
+                    let stderr = String::from_utf8_lossy(&o.stderr);
+                    renderer.render(UiLine::Error(format!("git diff failed: {}", stderr.trim())));
+                    renderer.flush();
+                }
+                Err(e) => {
+                    renderer.render(UiLine::Error(format!("Failed to run git: {}", e)));
+                    renderer.flush();
+                }
+            }
         }
         "init" => {
             let path = ctx.working_dir.join(".atomcode.md");

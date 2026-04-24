@@ -747,6 +747,19 @@ _ = cancel.cancelled() => {
             }
         }
 
+        // Anti-loop: block repeated identical calls that indicate the model
+        // is stuck in a retry loop without making progress.
+        if let Some(block_msg) = self.detect_call_loop(&call.name, &call.arguments) {
+            let _ = event_tx.send(TurnEvent::ToolCallResult {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                output: block_msg.clone(),
+                success: false,
+                duration: std::time::Duration::ZERO,
+            });
+            return ToolResult { call_id: call.id.clone(), output: block_msg, success: false };
+        }
+
         // Snapshot the shared working directory before executing. Tools like
         // `change_dir` and `bash` (when the command starts with `cd`) mutate
         // `ctx.working_dir` in place; we compare before/after to emit a

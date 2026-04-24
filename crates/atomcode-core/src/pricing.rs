@@ -19,6 +19,8 @@ pub fn cost_per_million(model: &str) -> (f64, f64) {
     else if m.contains("gpt-4o-mini") { (0.15, 0.6) }
     else if m.contains("gpt-4o") { (2.5, 10.0) }
     else if m.contains("gpt-4.1") { (2.0, 8.0) }
+    // o1/o3 mini must come before o1/o3 to avoid premature match
+    else if m.contains("o1-mini") || m.contains("o3-mini") { (3.0, 12.0) }
     else if m.contains("o1") { (15.0, 60.0) }
     else if m.contains("o3") { (10.0, 40.0) }
     // DeepSeek
