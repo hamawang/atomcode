@@ -433,7 +433,8 @@ fn build_codingplan_provider(model: &str) -> ProviderConfig {
         max_tokens: None,
         thinking_type: None,
         thinking_keep: None,
-            reasoning_history: None,
+        reasoning_history: None,
+        thinking_budget: 0,
         ephemeral: false,
     }
 }
@@ -448,6 +449,7 @@ mod tests {
             default_provider: String::new(),
             default_workdir: None,
             providers: HashMap::new(),
+            mcp_servers: HashMap::new(),
             datalog: Default::default(),
             auto_update: true,
             reflection_cadence: 7,

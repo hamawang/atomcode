@@ -42,10 +42,6 @@ pub struct TurnRunner {
     pub recently_edited_files: Vec<String>,
     /// Settings for hooks and persistent permissions. None = disabled.
     pub settings: Option<std::sync::Arc<crate::settings::Settings>>,
-    /// Rolling window of recent tool call signatures for loop detection.
-    pub recent_calls: Vec<(String, u64)>,
-    /// Per-file read counts for detecting paginated re-read loops.
-    pub file_read_counts: std::collections::HashMap<String, usize>,
     /// Rolling history of `(tool_name, args_hash)` pairs — used to detect tool
     /// call loops (same tool + same args repeated without any edit in between).
     /// Bounded to 20 entries to keep memory flat. For `read_file` the hash

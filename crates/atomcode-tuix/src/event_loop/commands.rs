@@ -26,23 +26,6 @@ use atomcode_core::config::provider::ProviderConfig;
 /// Maximum recent project dirs we keep in memory + persist to disk.
 const MAX_RECENT_DIRS: usize = 5;
 
-fn build_oauth_provider() -> ProviderConfig {
-    ProviderConfig {
-        provider_type: "openai".to_string(),
-        api_key: None,
-        model: "MiniMax-M2.7".to_string(),
-        base_url: Some("https://api-ai.gitcode.com/v1".to_string()),
-        system_prompt: None,
-        user_agent: None,
-        context_window: 64_000,
-        max_tokens: None,
-        thinking_type: None,
-        thinking_keep: None,
-            reasoning_history: None,
-        ephemeral: false,
-    }
-}
-
 // Historical note: there was a `const OAUTH_PROVIDER_NAME = "AtomGit"`
 // and a `build_oauth_provider` helper here. Both are owned by
 // `coding_plan::setup` now — `/login` is identity-only, provider
@@ -572,11 +555,6 @@ pub(super) fn execute_slash_command(
                     }
                 }
             }
-            renderer.flush();
-        }
-        "compact" => {
-            ctx.agent.cmd_tx.send(AgentCommand::CompactConversation).ok();
-            renderer.render(UiLine::CommandOutput("  Compacting conversation...\n".to_string()));
             renderer.flush();
         }
         "background" => {
@@ -1175,7 +1153,11 @@ fn build_oauth_provider() -> ProviderConfig {
         user_agent: None,
         context_window: 64000,
         max_tokens: None,
-        thinking_budget: 0, ephemeral: false,
+        thinking_type: None,
+        thinking_keep: None,
+        reasoning_history: None,
+        thinking_budget: 0,
+        ephemeral: false,
     }
 }
 

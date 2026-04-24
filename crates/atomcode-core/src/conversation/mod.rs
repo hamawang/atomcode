@@ -402,7 +402,7 @@ impl Conversation {
                         };
                         content.push_str(&format!("Assistant: {}\n", short));
                     }
-                    (_, MessageContent::AssistantWithToolCalls { text, tool_calls }) => {
+                    (_, MessageContent::AssistantWithToolCalls { text, tool_calls, .. }) => {
                         for tc in tool_calls {
                             content.push_str(&format!("Tool: {}()\n", tc.name));
                         }
@@ -483,7 +483,7 @@ impl Conversation {
                         };
                     }
                 }
-                (_, MessageContent::AssistantWithToolCalls { text, tool_calls }) => {
+                (_, MessageContent::AssistantWithToolCalls { text, tool_calls, .. }) => {
                     // Preserve assistant's diagnostic conclusion (first 80 chars).
                     // This is NOT framework judgment — it's the model's own words,
                     // kept so the model remembers what it already concluded.

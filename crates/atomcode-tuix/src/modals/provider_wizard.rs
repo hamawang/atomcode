@@ -96,10 +96,10 @@ impl DraftProvider {
             user_agent: None,
             context_window: default_context_window_for(&provider_type),
             max_tokens: None,
-            thinking_budget: 0, ephemeral: false,
             thinking_type: None,
             thinking_keep: None,
             reasoning_history: None,
+            thinking_budget: 0,
             ephemeral: false,
         }
     }

@@ -208,11 +208,10 @@ fn test_config() -> Config {
             user_agent: None,
             context_window: 16000,
             max_tokens: None,
-            thinking_budget: 0, // ProviderConfig::thinking_budget (config/provider.rs)
-            ephemeral: false,   // ProviderConfig::ephemeral (config/provider.rs, #[serde(skip)])
             thinking_type: None,
             thinking_keep: None,
             reasoning_history: None,
+            thinking_budget: 0,
             ephemeral: false,
         },
     );
@@ -246,7 +245,8 @@ fn make_runner(provider: MockProvider, tools: ToolRegistry, permission: Box<dyn 
         max_tokens: None,
         thinking_type: None,
         thinking_keep: None,
-            reasoning_history: None,
+        reasoning_history: None,
+        thinking_budget: 0,
         ephemeral: true,
     };
     let test_ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =

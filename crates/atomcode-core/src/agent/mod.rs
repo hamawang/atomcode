@@ -511,7 +511,8 @@ impl AgentLoop {
                     max_tokens: None,
                     thinking_type: None,
                     thinking_keep: None,
-            reasoning_history: None,
+                    reasoning_history: None,
+                    thinking_budget: 0,
                     ephemeral: true,
                 }),
             };
@@ -751,7 +752,7 @@ if let Some(provider_config) = self.config.providers.get(&new_provider_name) {
                 }
                 AgentCommand::CompactConversation => {
                     let before = self.conversation.messages.len();
-                    let (content, n_msgs) = self.conversation.build_compression_content();
+                    let (content, n_msgs) = crate::ctx::render::build_compression_content(&self.conversation);
                     if !content.is_empty() && n_msgs > 0 {
                         self.conversation.apply_compression(n_msgs, content);
                     }
@@ -783,6 +784,17 @@ if let Some(provider_config) = self.config.providers.get(&new_provider_name) {
                             let _ = event_tx.send(result);
                         });
                     }
+                }
+                AgentCommand::Compact { prompt: _ } => {
+                    // Mechanical compaction — same as CompactConversation.
+                    // `prompt` is reserved for future LLM-backed summarization.
+                    let before = self.conversation.messages.len();
+                    let (content, n_msgs) = crate::ctx::render::build_compression_content(&self.conversation);
+                    if !content.is_empty() && n_msgs > 0 {
+                        self.conversation.apply_compression(n_msgs, content);
+                    }
+                    let after = self.conversation.messages.len();
+                    let _ = self.event_tx.send(AgentEvent::CompactionComplete { before, after });
                 }
                 AgentCommand::Shutdown => break,
             }
@@ -1006,7 +1018,7 @@ if let Some(provider_config) = self.config.providers.get(&new_provider_name) {
 
         // Task boundary compression
         if self.conversation.messages.len() > 12 {
-            let (content, n_msgs) = self.conversation.build_compression_content();
+            let (content, n_msgs) = crate::ctx::render::build_compression_content(&self.conversation);
             if !content.is_empty() && n_msgs > 0 {
                 self.conversation.apply_compression(n_msgs, content);
             }
@@ -1024,7 +1036,6 @@ if let Some(provider_config) = self.config.providers.get(&new_provider_name) {
         self.turn_count = 0;
         self.retry_count = 0;
         self.discipline_state.recent_calls.clear();
-        self.prev_turn_edited_files = self.files_edited_this_turn.clone();
         self.files_read_this_turn.clear();
         self.files_edited_this_turn.clear();
         self.turn_runner.recently_edited_files.clear();
