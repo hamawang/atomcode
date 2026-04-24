@@ -180,6 +180,7 @@ const ACP_MODE_CONFIG_ID: &str = "mode";
 const ACP_MODE_AGENT: &str = "agent";
 /// AtomGit CodingPlan：申领与按额度同步模型（与 `/codingplan`、`atomcode codingplan` 一致）。
 const ACP_MODE_CODINGPLAN: &str = "codingplan";
+const ACP_SESSION_ID_MAX_RETRIES: usize = 16;
 
 fn acp_is_agent_mode(mode_id: &str) -> bool {
     mode_id == ACP_MODE_AGENT
@@ -370,7 +371,6 @@ impl AtomCodeAcpAgent {
             (pk, mode, o, m)
         };
 
-        let sid = uuid::Uuid::new_v4().to_string();
         let conversation = Arc::new(Mutex::new(Conversation::new()));
         let persist = Session::new(working_dir.clone());
 
@@ -383,6 +383,19 @@ impl AtomCodeAcpAgent {
         }));
 
         let mut sessions = self.sessions.write().await;
+        let mut sid: Option<String> = None;
+        for _ in 0..ACP_SESSION_ID_MAX_RETRIES {
+            let candidate = uuid::Uuid::new_v4().to_string();
+            if !sessions.contains_key(&candidate) {
+                sid = Some(candidate);
+                break;
+            }
+        }
+        let sid = sid.ok_or_else(|| {
+            acp::Error::internal_error().data(format!(
+                "failed to allocate unique session id after {ACP_SESSION_ID_MAX_RETRIES} attempts"
+            ))
+        })?;
         sessions.insert(sid.clone(), inner);
         drop(sessions);
 
