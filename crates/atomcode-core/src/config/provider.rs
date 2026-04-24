@@ -24,16 +24,24 @@ pub struct ProviderConfig {
     /// If not set, defaults to context_window / 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<usize>,
+    /// Kimi K2.5 / K2.6 thinking control — emitted as `thinking.type`
+    /// in the request body. `"enabled"` | `"disabled"`. K2-thinking is
+    /// always on and ignores this. Unset = don't forward the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_type: Option<String>,
+    /// Kimi K2.6 Preserved Thinking — emitted as `thinking.keep` in the
+    /// request body. `"all"` to have the server reprocess historical
+    /// reasoning_content (more expensive). Unset = default behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_keep: Option<String>,
+    /// Override the history-echo policy for `reasoning_content`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_history: Option<String>,
     /// Extended thinking budget (Claude only). When > 0, enables Claude's
     /// native thinking mode with this many tokens for internal reasoning.
     /// Set to 0 or omit to disable. Default: 0 (disabled).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub thinking_budget: usize,
-
-    // thinking_budget defaults to 0 via #[serde(default)], so omitting it
-    // from config.toml disables thinking. Manual constructors must set it
-    // explicitly — Rust's exhaustive struct init IS the compile-time guard:
-    // adding a field without updating all construction sites is a build error.
     /// If true, this provider was added at runtime (e.g. OAuth /login)
     /// and should NOT be persisted to config.toml on save.
     #[serde(skip)]
