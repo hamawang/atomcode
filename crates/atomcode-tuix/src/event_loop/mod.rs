@@ -1493,6 +1493,11 @@ let result = app.buf.apply(action, ctx.history.entries(), &ctx.commands);
                 ctx.history.push(line.clone());
                 // Check if the message contains image file paths — if so, encode and send as vision
                 let images = extract_image_paths(&expanded, &ctx.working_dir);
+                // Cache the full expanded form before dispatch. If the
+                // user hits Ctrl+C / Esc mid-stream, `handle_streaming_key`
+                // takes this Option and restores it to `app.buf.text`
+                // so the cancelled message can be edited and resent.
+                app.state.last_submitted_message = Some(expanded.clone());
                 if images.is_empty() {
                     ctx.agent.cmd_tx.send(AgentCommand::SendMessage(expanded)).ok();
                 } else {
@@ -1501,12 +1506,6 @@ let result = app.buf.apply(action, ctx.history.entries(), &ctx.commands);
                         images,
                     }).ok();
                 }
-                // Cache the full expanded form before dispatch. If the
-                // user hits Ctrl+C / Esc mid-stream, `handle_streaming_key`
-                // takes this Option and restores it to `app.buf.text`
-                // so the cancelled message can be edited and resent.
-                app.state.last_submitted_message = Some(expanded.clone());
-                ctx.agent.cmd_tx.send(AgentCommand::SendMessage(expanded)).ok();
                 app.state.on_submit();
                 // CodingPlan drift check — fire before every turn sent
                 // to a CodingPlan-managed provider, gated by a 15-min

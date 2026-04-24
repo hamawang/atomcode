@@ -196,10 +196,10 @@ fn build_oauth_provider() -> ProviderConfig {
         user_agent: None,
         context_window: 64000,
         max_tokens: None,
-        thinking_budget: 0, ephemeral: false,
         thinking_type: None,
         thinking_keep: None,
-            reasoning_history: None,
+        reasoning_history: None,
+        thinking_budget: 0,
         ephemeral: false,
     }
 }
@@ -216,10 +216,10 @@ fn build_wecom_provider(creds: &wecom_login::BrokerCreds) -> ProviderConfig {
         user_agent: None,
         context_window: 64000,
         max_tokens: None,
-        thinking_budget: 0, ephemeral: true,
         thinking_type: None,
         thinking_keep: None,
-            reasoning_history: None,
+        reasoning_history: None,
+        thinking_budget: 0,
         ephemeral: true,
     }
 }

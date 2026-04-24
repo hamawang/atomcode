@@ -308,6 +308,7 @@ mod tests {
             thinking_type: None,
             thinking_keep: None,
             reasoning_history: None,
+            thinking_budget: 0,
             ephemeral: false,
         }
     }

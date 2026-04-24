@@ -84,14 +84,13 @@ const BUILTIN_COMMANDS: &[Command] = &[
     Command { name: "issue",   desc: "Interactive wizard — prompts for issue URL, then runs fixissue", needs_args: false },
     Command { name: "help",    desc: "Show this help", needs_args: false },
     Command { name: "quit",    desc: "Exit AtomCode", needs_args: false },
-    Command { name: "doctor", desc: "Diagnose environment (provider, MCP, git, settings)" },
-    Command { name: "review", desc: "Review current git diff with AI" },
-    Command { name: "settings",desc: "Show current permissions and hooks" },
-    Command { name: "init",    desc: "Generate .atomcode.md project instructions" },
-    Command { name: "compact", desc: "Compress conversation history" },
-    Command { name: "background", desc: "Run a task in background agent" },
-    Command { name: "mcp",     desc: "Show MCP server status" },
-    Command { name: "worktree",desc: "Git worktree (create / leave / list)" },
+    Command { name: "doctor", desc: "Diagnose environment (provider, MCP, git, settings)", needs_args: false },
+    Command { name: "review", desc: "Review current git diff with AI", needs_args: false },
+    Command { name: "settings",desc: "Show current permissions and hooks", needs_args: false },
+    Command { name: "init",    desc: "Generate .atomcode.md project instructions", needs_args: false },
+    Command { name: "background", desc: "Run a task in background agent", needs_args: true },
+    Command { name: "mcp",     desc: "Show MCP server status", needs_args: false },
+    Command { name: "worktree",desc: "Git worktree (create / leave / list)", needs_args: false },
 ];
 
 /// Parse `"/cmd args..."` into `(cmd, args)` when the leading `/` is a

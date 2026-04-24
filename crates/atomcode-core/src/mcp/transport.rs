@@ -113,6 +113,9 @@ impl StdioTransport {
 /// Best-effort cleanup: kill the child process when transport is dropped.
 impl Drop for StdioTransport {
     fn drop(&mut self) {
+        // start_kill is non-blocking (sends SIGKILL on unix). Can't await
+        // in Drop, but the OS reaps the child when our process exits.
+        // Ignoring the error is safe — the only failure case is "already exited".
         let _ = self.child.start_kill();
     }
 }

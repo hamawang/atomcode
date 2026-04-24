@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -57,6 +56,24 @@ async fn run_background_inner(
 ) -> AgentEvent {
     let ctx = context.isolate().await;
     let permission = Box::new(AutoPermissionDecider::new(AutoPermissionMode::AcceptEdits));
+    let build_ctx: Arc<dyn crate::ctx::CtxBuilder> = match config.providers.get(&config.default_provider) {
+        Some(pc) => crate::ctx::for_provider(pc),
+        None => crate::ctx::for_provider(&crate::config::provider::ProviderConfig {
+            provider_type: String::new(),
+            api_key: None,
+            model: String::new(),
+            base_url: None,
+            system_prompt: None,
+            user_agent: None,
+            context_window: 128_000,
+            max_tokens: None,
+            thinking_type: None,
+            thinking_keep: None,
+            reasoning_history: None,
+            thinking_budget: 0,
+            ephemeral: true,
+        }),
+    };
 
     // Build a minimal tool registry for background tasks — only file I/O tools.
     // Excludes MCP tools and bash to keep the prompt small and responses fast.
@@ -76,6 +93,7 @@ async fn run_background_inner(
         tools: Arc::new(bg_tools),
         context: ctx,
         config,
+        ctx: build_ctx,
         permission,
         recently_edited_files: Vec::new(),
         settings: None,

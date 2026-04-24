@@ -48,9 +48,13 @@ fn is_safe_subcommand(sub: &str, args: &[String]) -> bool {
                 _ => false, // bare stash, push, pop, drop, clear, apply all need approval
             };
         }
-        // "tag" is safe only when listing (no -d flag)
+        // "tag" is safe only when listing. Creating (-a, -s, -m) and
+        // deleting (-d) tags modify the repo and need approval.
         if sub == "tag" {
-            return !args.iter().any(|a| a == "-d");
+            return !args.iter().any(|a| {
+                a == "-d" || a == "-a" || a == "-s"
+                    || a.starts_with("-m") || a.starts_with("--message")
+            });
         }
         return true;
     }
@@ -369,5 +373,21 @@ mod tests {
         let tool = GitTool;
         let args = r#"{"subcommand":"tag","args":["-d","v1.0"]}"#;
         assert!(matches!(tool.approval(args), ApprovalRequirement::RequireApproval(_)));
+    }
+
+    #[test]
+    fn test_tag_create_requires_approval() {
+        let tool = GitTool;
+        for args in &[
+            r#"{"subcommand":"tag","args":["-a","v1.0","-m","release"]}"#,
+            r#"{"subcommand":"tag","args":["-s","v1.0"]}"#,
+            r#"{"subcommand":"tag","args":["-m","msg","v1.0"]}"#,
+        ] {
+            assert!(
+                matches!(tool.approval(args), ApprovalRequirement::RequireApproval(_)),
+                "tag create should require approval: {}",
+                args
+            );
+        }
     }
 }

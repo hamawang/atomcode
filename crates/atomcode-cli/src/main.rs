@@ -645,19 +645,29 @@ async fn run() -> Result<i32> {
         }
     };
 
-    let (provider_config, model_name) = if config.providers.is_empty() {
+    let unavailable_reason = if config.providers.is_empty() {
+        Some("未配置 provider。请使用 /provider 添加 provider 后再试。".to_string())
+    } else {
+        None
+    };
+
+    let (provider_config, model_name) = if unavailable_reason.is_some() {
         // No providers configured yet — Welcome screen handles setup.
         // Use a dummy provider; AgentLoop won't be called until user configures one.
         let dummy = ProviderConfig {
             provider_type: "openai".to_string(),
-            api_key: Some("not-configured".to_string()),
+            api_key: Some("unavailable".to_string()),
             model: String::new(),
-            base_url: Some("http://localhost:1".to_string()),
+            base_url: None,
             system_prompt: None,
             user_agent: None,
             context_window: default_context_window_for("openai"),
             max_tokens: None,
-            thinking_budget: 0, ephemeral: false,
+            thinking_type: None,
+            thinking_keep: None,
+            reasoning_history: None,
+            thinking_budget: 0,
+            ephemeral: false,
         };
         (dummy, String::new())
     } else {
@@ -816,9 +826,9 @@ async fn run() -> Result<i32> {
                     std::process::exit(2);
                 }
             }
-            (None, None) => None,
-            (Some(_), Some(_)) => unreachable!("clap conflicts_with prevents this"),
         }
+        (None, None) => None,
+        (Some(_), Some(_)) => unreachable!("clap conflicts_with prevents this"),
     };
 
     // Headless mode: -p / --prompt-file triggers non-interactive execution.
@@ -1229,6 +1239,7 @@ fn run_codingplan_core() -> Result<String> {
             default_provider: String::new(),
             default_workdir: None,
             providers: std::collections::HashMap::new(),
+            mcp_servers: std::collections::HashMap::new(),
             datalog: Default::default(),
             auto_update: true,
             reflection_cadence: 7,
