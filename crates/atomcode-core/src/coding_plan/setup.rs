@@ -107,7 +107,11 @@ impl SetupReport {
             StepResult::Ok(info) => {
                 out.push_str(&format!(
                     "  ✔ CodingPlan claimed — {}\n",
-                    if info.message.is_empty() { "success" } else { &info.message },
+                    if info.message.is_empty() {
+                        "success"
+                    } else {
+                        &info.message
+                    },
                 ));
             }
             StepResult::Skipped(reason) => {
@@ -124,7 +128,11 @@ impl SetupReport {
                 out.push_str(&format!(
                     "  ✔ Added {} provider{}:\n",
                     info.provider_names.len(),
-                    if info.provider_names.len() == 1 { "" } else { "s" },
+                    if info.provider_names.len() == 1 {
+                        ""
+                    } else {
+                        "s"
+                    },
                 ));
                 for (pname, model) in info.provider_names.iter().zip(info.display_names.iter()) {
                     let suffix = if pname == &info.default_provider {
@@ -450,6 +458,7 @@ mod tests {
             datalog: Default::default(),
             auto_update: true,
             reflection_cadence: 7,
+            sessions_dir: None,
             notifications: Default::default(),
         }
     }
@@ -532,14 +541,25 @@ mod tests {
         }
         let provider_names = provider_names_for(&names);
         for (pname, m) in provider_names.iter().zip(names.iter()) {
-            config.providers.insert(pname.clone(), build_codingplan_provider(m));
+            config
+                .providers
+                .insert(pname.clone(), build_codingplan_provider(m));
         }
         config.default_provider = provider_names[0].clone();
 
         assert_eq!(config.providers.len(), 2, "claude + one fresh AtomGit");
-        assert!(config.providers.contains_key("claude"), "unrelated entry kept");
-        assert!(config.providers.contains_key("AtomGit"), "fresh AtomGit added");
-        assert!(!config.providers.contains_key("AtomGit-legacy"), "stale removed");
+        assert!(
+            config.providers.contains_key("claude"),
+            "unrelated entry kept"
+        );
+        assert!(
+            config.providers.contains_key("AtomGit"),
+            "fresh AtomGit added"
+        );
+        assert!(
+            !config.providers.contains_key("AtomGit-legacy"),
+            "stale removed"
+        );
         let fresh = &config.providers["AtomGit"];
         assert_eq!(fresh.model, "meta-llama/Llama-3-70B");
         assert_eq!(fresh.base_url.as_deref(), Some(LLM_BASE_URL));
@@ -553,7 +573,10 @@ mod tests {
         assert_eq!(p.provider_type, "openai");
         assert_eq!(p.base_url.as_deref(), Some("https://api-ai.gitcode.com/v1"));
         assert_eq!(p.context_window, 64_000);
-        assert!(p.api_key.is_none(), "token loaded at runtime from auth.toml");
+        assert!(
+            p.api_key.is_none(),
+            "token loaded at runtime from auth.toml"
+        );
         assert!(!p.ephemeral);
     }
 
@@ -653,7 +676,10 @@ mod tests {
         };
         let out = report.render();
         assert!(out.contains("✘ Login failed"));
-        assert!(!report.should_persist_config(), "don't write config on login failure");
+        assert!(
+            !report.should_persist_config(),
+            "don't write config on login failure"
+        );
     }
 
     /// Render exercise: multi-model report. Verifies each provider
@@ -683,8 +709,15 @@ mod tests {
         };
         let out = report.render();
         assert!(out.contains("Added 3 providers"));
-        assert!(out.contains("AtomGit-moonshotai-Kimi-K2-Instruct  →  moonshotai/Kimi-K2-Instruct  (default)"));
-        assert!(out.contains("AtomGit-anthropic-claude-3.5-sonnet  →  anthropic/claude-3.5-sonnet\n"));
-        assert!(!out.contains("anthropic/claude-3.5-sonnet  (default)"), "only first is default");
+        assert!(out.contains(
+            "AtomGit-moonshotai-Kimi-K2-Instruct  →  moonshotai/Kimi-K2-Instruct  (default)"
+        ));
+        assert!(
+            out.contains("AtomGit-anthropic-claude-3.5-sonnet  →  anthropic/claude-3.5-sonnet\n")
+        );
+        assert!(
+            !out.contains("anthropic/claude-3.5-sonnet  (default)"),
+            "only first is default"
+        );
     }
 }
