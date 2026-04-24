@@ -237,10 +237,7 @@ impl SessionManager {
         // Auto-migrate from legacy location on first use
         Self::migrate_from_legacy();
 
-        let sessions_dir = custom_root
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.join("sessions"))
-            .unwrap_or_else(Self::sessions_root_dir);
+        let sessions_dir = Self::resolve_sessions_root(custom_root);
         let project_hash = hash_path(working_dir);
 
         Self {
