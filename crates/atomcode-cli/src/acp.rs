@@ -51,6 +51,20 @@ pub struct AtomCodeAcpAgent {
 }
 
 impl AtomCodeAcpAgent {
+    async fn persist_session_best_effort(&self, session_arc: &Arc<Mutex<AcpSession>>) {
+        let mut session = session_arc.lock().await;
+        let msgs = {
+            let conv = session.conversation.lock().await;
+            conv.messages.clone()
+        };
+        session.persist.messages = msgs;
+        session.persist.touch();
+        let sm = SessionManager::new(&session.working_dir);
+        if let Err(e) = sm.save(&session.persist) {
+            eprintln!("[atomcode acp] warning: failed to save session: {e}");
+        }
+    }
+
     fn new(notify_tx: NotifyTx, config: Arc<RwLock<Config>>) -> Self {
         Self {
             notify_tx,
@@ -433,220 +447,220 @@ impl AtomCodeAcpAgent {
             }
         }
 
-        let (working_dir, conv_for_task, session_config) = {
-            let session = session_arc.lock().await;
-            {
-                let mut conv = session.conversation.lock().await;
-                conv.add_user_message(&user_text);
-            }
-            let cfg_global = self.config.read().await;
-            if cfg_global.providers.is_empty() {
-                return Err(acp::Error::invalid_params().data(
-                    "no providers in config — run session/set_mode with modeId \"codingplan\" (same as /codingplan) or add [providers.*] to ~/.atomcode/config.toml",
-                ));
-            }
-            let mut cfg = cfg_global.clone();
-            drop(cfg_global);
-            cfg.default_provider = session.provider_key.clone();
-            if cfg.default_provider.trim().is_empty() {
-                return Err(acp::Error::invalid_params().data(
-                    "session has no provider selected — complete CodingPlan via session/set_mode (modeId \"codingplan\") or set the atomcode.provider session option",
-                ));
-            }
-            (
-                session.working_dir.clone(),
-                session.conversation.clone(),
-                cfg,
-            )
-        };
-
-        let provider_name = session_config.default_provider.clone();
-        let provider_config = session_config
-            .providers
-            .get(&provider_name)
-            .ok_or_else(|| {
-                acp::Error::new(
-                    i32::from(acp::schema::ErrorCode::InvalidParams),
-                    format!("provider '{provider_name}' is not configured"),
-                )
-            })?
-            .clone();
-        let provider = provider::create_provider(&provider_config).map_err(acp::Error::from)?;
-        let ctx = atomcode_core::ctx::for_provider(&provider_config);
-
-        let cancel = CancellationToken::new();
         {
-            let mut map = self.cancel_tokens.write().await;
-            map.insert(sid_key.clone(), cancel.clone());
+            let session = session_arc.lock().await;
+            let mut conv = session.conversation.lock().await;
+            conv.add_user_message(&user_text);
         }
 
-        let tool_context = ToolContext::new(working_dir.clone());
-        let mut tool_registry = ToolRegistry::new();
-        tool_registry.register(Box::new(ReadFileTool));
-        tool_registry.register(Box::new(WriteFileTool));
-        tool_registry.register(Box::new(EditFileTool));
-        tool_registry.register(Box::new(BashTool));
-        tool_registry.register(Box::new(GrepTool));
-        tool_registry.register(Box::new(GlobTool));
-        tool_registry.register(Box::new(ListDirTool));
-        tool_registry.register(Box::new(WebSearchTool));
-        tool_registry.register(Box::new(WebFetchTool));
-        tool_registry.register(Box::new(SearchReplaceTool));
-        let shared_tools = Arc::new(tool_registry);
+        let prompt_result: acp::Result<acp::schema::StopReason> = async {
+            let (working_dir, conv_for_task, provider_key) = {
+                let session = session_arc.lock().await;
+                (
+                    session.working_dir.clone(),
+                    session.conversation.clone(),
+                    session.provider_key.clone(),
+                )
+            };
 
-        let permission = Box::new(AutoPermissionDecider::new(AutoPermissionMode::BypassAll));
-        let mut turn_runner = TurnRunner {
-            provider: provider.into(),
-            tools: shared_tools,
-            context: tool_context,
-            config: session_config.clone(),
-            ctx,
-            permission,
-            recently_edited_files: Vec::new(),
-            recent_calls: Vec::new(),
-            file_read_counts: HashMap::new(),
-        };
+            let session_config = {
+                let cfg_global = self.config.read().await;
+                if cfg_global.providers.is_empty() {
+                    return Err(acp::Error::invalid_params().data(
+                        "no providers in config — run session/set_mode with modeId \"codingplan\" (same as /codingplan) or add [providers.*] to ~/.atomcode/config.toml",
+                    ));
+                }
+                let mut cfg = cfg_global.clone();
+                cfg.default_provider = provider_key;
+                if cfg.default_provider.trim().is_empty() {
+                    return Err(acp::Error::invalid_params().data(
+                        "session has no provider selected — complete CodingPlan via session/set_mode (modeId \"codingplan\") or set the atomcode.provider session option",
+                    ));
+                }
+                cfg
+            };
 
-        let system_prompt = build_acp_system_prompt(&working_dir, &current_mode);
-        let (turn_tx, mut turn_rx) = tokio::sync::mpsc::unbounded_channel::<TurnEvent>();
+            let provider_name = session_config.default_provider.clone();
+            let provider_config = session_config
+                .providers
+                .get(&provider_name)
+                .ok_or_else(|| {
+                    acp::Error::new(
+                        i32::from(acp::schema::ErrorCode::InvalidParams),
+                        format!("provider '{provider_name}' is not configured"),
+                    )
+                })?
+                .clone();
+            let provider = provider::create_provider(&provider_config).map_err(acp::Error::from)?;
+            let ctx = atomcode_core::ctx::for_provider(&provider_config);
 
-        let cancel_run = cancel.clone();
-        tokio::task::spawn_local(async move {
-            loop {
-                let mut conv = conv_for_task.lock().await;
-                let result = turn_runner
-                    .run(&mut conv, &system_prompt, &turn_tx, cancel_run.clone())
-                    .await;
-                match result {
-                    TurnResult::Responded { .. } => break,
-                    TurnResult::UsedTools { .. } => continue,
-                    TurnResult::Failed(e) => {
-                        let _ = turn_tx.send(TurnEvent::Error(e));
+            let cancel = CancellationToken::new();
+            {
+                let mut map = self.cancel_tokens.write().await;
+                map.insert(sid_key.clone(), cancel.clone());
+            }
+
+            let tool_context = ToolContext::new(working_dir.clone());
+            let mut tool_registry = ToolRegistry::new();
+            tool_registry.register(Box::new(ReadFileTool));
+            tool_registry.register(Box::new(WriteFileTool));
+            tool_registry.register(Box::new(EditFileTool));
+            tool_registry.register(Box::new(BashTool));
+            tool_registry.register(Box::new(GrepTool));
+            tool_registry.register(Box::new(GlobTool));
+            tool_registry.register(Box::new(ListDirTool));
+            tool_registry.register(Box::new(WebSearchTool));
+            tool_registry.register(Box::new(WebFetchTool));
+            tool_registry.register(Box::new(SearchReplaceTool));
+            let shared_tools = Arc::new(tool_registry);
+
+            let permission = Box::new(AutoPermissionDecider::new(AutoPermissionMode::BypassAll));
+            let mut turn_runner = TurnRunner {
+                provider: provider.into(),
+                tools: shared_tools,
+                context: tool_context,
+                config: session_config.clone(),
+                ctx,
+                permission,
+                recently_edited_files: Vec::new(),
+                recent_calls: Vec::new(),
+                file_read_counts: HashMap::new(),
+            };
+
+            let system_prompt = build_acp_system_prompt(&working_dir, &current_mode);
+            let (turn_tx, mut turn_rx) = tokio::sync::mpsc::unbounded_channel::<TurnEvent>();
+
+            let cancel_run = cancel.clone();
+            tokio::task::spawn_local(async move {
+                loop {
+                    let mut conv = conv_for_task.lock().await;
+                    let result = turn_runner
+                        .run(&mut conv, &system_prompt, &turn_tx, cancel_run.clone())
+                        .await;
+                    match result {
+                        TurnResult::Responded { .. } => break,
+                        TurnResult::UsedTools { .. } => continue,
+                        TurnResult::Failed(e) => {
+                            let _ = turn_tx.send(TurnEvent::Error(e));
+                            break;
+                        }
+                        TurnResult::Cancelled => break,
+                    }
+                }
+            });
+
+            let loop_result: acp::Result<()> = async {
+                while let Some(ev) = turn_rx.recv().await {
+                    if cancel.is_cancelled() {
                         break;
                     }
-                    TurnResult::Cancelled => break,
-                }
-            }
-        });
-
-        let loop_result: acp::Result<()> = async {
-            while let Some(ev) = turn_rx.recv().await {
-                if cancel.is_cancelled() {
-                    break;
-                }
-                match ev {
-                    TurnEvent::TextDelta(text) => {
-                        let chunk = acp::schema::ContentChunk::new(
-                            acp::schema::ContentBlock::Text(acp::schema::TextContent::new(text)),
-                        );
-                        self.send_update(
-                            &sid_key,
-                            acp::schema::SessionUpdate::AgentMessageChunk(chunk),
-                        )
-                        .await?;
-                    }
-                    TurnEvent::ToolCallStarted {
-                        id,
-                        name,
-                        arguments,
-                    } => {
-                        let tool_id = acp::schema::ToolCallId::new(id);
-                        let kind = acp_tool_kind(&name);
-                        let locations = acp_tool_locations(&name, &arguments);
-                        let title = name.to_string();
-                        let mut tc = acp::schema::ToolCall::new(tool_id.clone(), title)
-                            .kind(kind)
-                            .locations(locations);
-                        if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&arguments) {
-                            tc = tc.raw_input(raw);
-                        }
-                        self.send_update(&sid_key, acp::schema::SessionUpdate::ToolCall(tc))
+                    match ev {
+                        TurnEvent::TextDelta(text) => {
+                            let chunk = acp::schema::ContentChunk::new(
+                                acp::schema::ContentBlock::Text(acp::schema::TextContent::new(
+                                    text,
+                                )),
+                            );
+                            self.send_update(
+                                &sid_key,
+                                acp::schema::SessionUpdate::AgentMessageChunk(chunk),
+                            )
                             .await?;
-                        let fields = acp::schema::ToolCallUpdateFields::new()
-                            .status(acp::schema::ToolCallStatus::InProgress)
-                            .kind(kind)
-                            .title(name)
-                            .content(vec![acp::schema::ToolCallContent::from(arguments)]);
-                        self.send_update(
-                            &sid_key,
-                            acp::schema::SessionUpdate::ToolCallUpdate(
-                                acp::schema::ToolCallUpdate::new(tool_id, fields),
-                            ),
-                        )
-                        .await?;
+                        }
+                        TurnEvent::ToolCallStarted {
+                            id,
+                            name,
+                            arguments,
+                        } => {
+                            let tool_id = acp::schema::ToolCallId::new(id);
+                            let kind = acp_tool_kind(&name);
+                            let locations = acp_tool_locations(&name, &arguments);
+                            let title = name.to_string();
+                            let mut tc = acp::schema::ToolCall::new(tool_id.clone(), title)
+                                .kind(kind)
+                                .locations(locations);
+                            if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&arguments) {
+                                tc = tc.raw_input(raw);
+                            }
+                            self.send_update(&sid_key, acp::schema::SessionUpdate::ToolCall(tc))
+                                .await?;
+                            let fields = acp::schema::ToolCallUpdateFields::new()
+                                .status(acp::schema::ToolCallStatus::InProgress)
+                                .kind(kind)
+                                .title(name)
+                                .content(vec![acp::schema::ToolCallContent::from(arguments)]);
+                            self.send_update(
+                                &sid_key,
+                                acp::schema::SessionUpdate::ToolCallUpdate(
+                                    acp::schema::ToolCallUpdate::new(tool_id, fields),
+                                ),
+                            )
+                            .await?;
+                        }
+                        TurnEvent::ToolCallResult {
+                            call_id,
+                            name,
+                            output,
+                            success,
+                            duration: _,
+                        } => {
+                            let tool_id = acp::schema::ToolCallId::new(call_id);
+                            let kind = acp_tool_kind(&name);
+                            let status = if success {
+                                acp::schema::ToolCallStatus::Completed
+                            } else {
+                                acp::schema::ToolCallStatus::Failed
+                            };
+                            let mut fields = acp::schema::ToolCallUpdateFields::new()
+                                .status(status)
+                                .kind(kind)
+                                .content(vec![acp::schema::ToolCallContent::from(output.clone())]);
+                            fields = fields.raw_output(serde_json::Value::String(output));
+                            self.send_update(
+                                &sid_key,
+                                acp::schema::SessionUpdate::ToolCallUpdate(
+                                    acp::schema::ToolCallUpdate::new(tool_id, fields),
+                                ),
+                            )
+                            .await?;
+                        }
+                        TurnEvent::TokenUsage { .. } => {}
+                        TurnEvent::Error(e) => {
+                            let chunk = acp::schema::ContentChunk::new(
+                                acp::schema::ContentBlock::Text(acp::schema::TextContent::new(
+                                    format!("[error] {e}"),
+                                )),
+                            );
+                            self.send_update(
+                                &sid_key,
+                                acp::schema::SessionUpdate::AgentMessageChunk(chunk),
+                            )
+                            .await?;
+                        }
+                        TurnEvent::ContextStats { .. }
+                        | TurnEvent::ToolCallStreaming { .. }
+                        | TurnEvent::WorkingDirChanged(_) => {}
                     }
-                    TurnEvent::ToolCallResult {
-                        call_id,
-                        name,
-                        output,
-                        success,
-                        duration: _,
-                    } => {
-                        let tool_id = acp::schema::ToolCallId::new(call_id);
-                        let kind = acp_tool_kind(&name);
-                        let status = if success {
-                            acp::schema::ToolCallStatus::Completed
-                        } else {
-                            acp::schema::ToolCallStatus::Failed
-                        };
-                        let mut fields = acp::schema::ToolCallUpdateFields::new()
-                            .status(status)
-                            .kind(kind)
-                            .content(vec![acp::schema::ToolCallContent::from(output.clone())]);
-                        fields = fields.raw_output(serde_json::Value::String(output));
-                        self.send_update(
-                            &sid_key,
-                            acp::schema::SessionUpdate::ToolCallUpdate(
-                                acp::schema::ToolCallUpdate::new(tool_id, fields),
-                            ),
-                        )
-                        .await?;
-                    }
-                    TurnEvent::TokenUsage { .. } => {}
-                    TurnEvent::Error(e) => {
-                        let chunk =
-                            acp::schema::ContentChunk::new(acp::schema::ContentBlock::Text(
-                                acp::schema::TextContent::new(format!("[error] {e}")),
-                            ));
-                        self.send_update(
-                            &sid_key,
-                            acp::schema::SessionUpdate::AgentMessageChunk(chunk),
-                        )
-                        .await?;
-                    }
-                    TurnEvent::ContextStats { .. }
-                    | TurnEvent::ToolCallStreaming { .. }
-                    | TurnEvent::WorkingDirChanged(_) => {}
                 }
+                Ok(())
             }
-            Ok(())
+            .await;
+
+            let _ = self.cancel_tokens.write().await.remove(&sid_key);
+            loop_result?;
+
+            if cancel.is_cancelled() {
+                Ok(acp::schema::StopReason::Cancelled)
+            } else {
+                Ok(acp::schema::StopReason::EndTurn)
+            }
         }
         .await;
 
-        let _ = self.cancel_tokens.write().await.remove(&sid_key);
+        // Keep ACP in-memory and persisted session history aligned even when prompt fails mid-turn.
+        self.persist_session_best_effort(&session_arc).await;
 
-        loop_result?;
-
-        {
-            let mut session = session_arc.lock().await;
-            let msgs = {
-                let conv = session.conversation.lock().await;
-                conv.messages.clone()
-            };
-            session.persist.messages = msgs;
-            session.persist.touch();
-            let sm = SessionManager::new(&session.working_dir);
-            if let Err(e) = sm.save(&session.persist) {
-                eprintln!("[atomcode acp] warning: failed to save session: {e}");
-            }
-        }
-
-        let stop = if cancel.is_cancelled() {
-            acp::schema::StopReason::Cancelled
-        } else {
-            acp::schema::StopReason::EndTurn
-        };
-        Ok(acp::schema::PromptResponse::new(stop))
+        prompt_result.map(acp::schema::PromptResponse::new)
     }
 
     async fn cancel(&self, args: acp::schema::CancelNotification) -> acp::Result<()> {
