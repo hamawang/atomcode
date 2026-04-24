@@ -687,6 +687,7 @@ async fn run() -> Result<i32> {
                 thinking_type: None,
                 thinking_keep: None,
                 custom_headers: None,
+                reasoning_history: None,
                 ephemeral: false,
             },
             String::new(),

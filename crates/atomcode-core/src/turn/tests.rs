@@ -202,6 +202,7 @@ fn test_config() -> Config {
             thinking_type: None,
             thinking_keep: None,
             custom_headers: None,
+            reasoning_history: None,
             ephemeral: false,
         },
     );
@@ -239,6 +240,7 @@ fn make_runner(
         thinking_type: None,
         thinking_keep: None,
         custom_headers: None,
+        reasoning_history: None,
         ephemeral: true,
     };
     let test_ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =

@@ -64,6 +64,7 @@ mod tests {
             thinking_type: None,
             thinking_keep: None,
             custom_headers: None,
+            reasoning_history: None,
             ephemeral: false,
         }
     }

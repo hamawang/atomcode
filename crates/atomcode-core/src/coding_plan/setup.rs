@@ -442,6 +442,7 @@ fn build_codingplan_provider(model: &str) -> ProviderConfig {
         thinking_type: None,
         thinking_keep: None,
         custom_headers: None,
+        reasoning_history: None,
         ephemeral: false,
     }
 }

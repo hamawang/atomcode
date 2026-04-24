@@ -41,6 +41,15 @@ pub struct ProviderConfig {
     /// (e.g. Kimi For Coding requires `X-Msh-Platform: kimi_cli`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_headers: Option<HashMap<String, String>>,
+    /// Override the history-echo policy for `reasoning_content` on
+    /// historical assistant tool_call messages. `"include"` = always echo
+    /// the stored reasoning back (required by Moonshot Kimi K2 thinking,
+    /// DeepSeek V4 thinking mode); `"exclude"` = never echo (required by
+    /// DeepSeek V3 R1, safe default for plain OpenAI). Unset = use the
+    /// built-in auto-detect heuristic based on model name / base_url.
+    /// Lets users work around new provider quirks without a code change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_history: Option<String>,
     /// If true, this provider was added at runtime (e.g. OAuth /login)
     /// and should NOT be persisted to config.toml on save.
     #[serde(skip)]

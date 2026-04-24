@@ -408,6 +408,7 @@ impl App {
                     thinking_type: None,
                     thinking_keep: None,
                     custom_headers: None,
+                    reasoning_history: None,
                     ephemeral: false,
                 })
                 .unwrap_or_else(|_| {
