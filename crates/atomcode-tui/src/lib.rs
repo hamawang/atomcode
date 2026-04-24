@@ -199,7 +199,8 @@ fn build_oauth_provider() -> ProviderConfig {
         thinking_type: None,
         thinking_keep: None,
             reasoning_history: None,
-        ephemeral: false,
+        thinking_budget: 0,
+                    ephemeral: false,
     }
 }
 
@@ -218,7 +219,8 @@ fn build_wecom_provider(creds: &wecom_login::BrokerCreds) -> ProviderConfig {
         thinking_type: None,
         thinking_keep: None,
             reasoning_history: None,
-        ephemeral: true,
+        thinking_budget: 0,
+                    ephemeral: true,
     }
 }
 

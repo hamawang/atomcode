@@ -1642,7 +1642,8 @@ let session_manager = SessionManager::new(&working_dir);
             thinking_type: None,
             thinking_keep: None,
             reasoning_history: None,
-            ephemeral: true,
+            thinking_budget: 0,
+                    ephemeral: true,
         }),
     };
     let mut turn_runner = TurnRunner {

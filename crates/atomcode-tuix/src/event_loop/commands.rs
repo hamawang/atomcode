@@ -39,7 +39,8 @@ fn build_oauth_provider() -> ProviderConfig {
         thinking_type: None,
         thinking_keep: None,
             reasoning_history: None,
-        ephemeral: false,
+        thinking_budget: 0,
+                    ephemeral: false,
     }
 }
 

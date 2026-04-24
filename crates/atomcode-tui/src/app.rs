@@ -379,7 +379,8 @@ impl App {
                    thinking_type: None,
                    thinking_keep: None,
             reasoning_history: None,
-                   ephemeral: false,
+                   thinking_budget: 0,
+                    ephemeral: false,
                }).unwrap_or_else(|_| {
                    // Fallback: should never reach production path since AgentLoop handles LLM
                    panic!("Failed to create placeholder provider")

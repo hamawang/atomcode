@@ -417,7 +417,8 @@ impl ProviderManager {
                             thinking_type: None,
                             thinking_keep: None,
             reasoning_history: None,
-                            ephemeral: false,
+                            thinking_budget: 0,
+                    ephemeral: false,
                         };
                         return Some(ManagerAction::Add(self.new_name.clone(), provider));
                     }
