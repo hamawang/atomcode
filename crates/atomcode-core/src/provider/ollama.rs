@@ -53,6 +53,13 @@ impl OllamaProvider {
                         }
                         Some(json!({"role": role, "content": s}))
                     }
+                    MessageContent::UserWithImages { text, images } => {
+                        let mut msg = json!({"role": "user", "content": text});
+                        if !images.is_empty() {
+                            msg["images"] = json!(images.iter().map(|img| &img.data).collect::<Vec<_>>());
+                        }
+                        Some(msg)
+                    }
                     MessageContent::AssistantWithToolCalls { text, tool_calls } => {
                         if tool_calls.is_empty() {
                             let t = text.as_deref().unwrap_or("");
@@ -156,12 +163,12 @@ impl LlmProvider for OllamaProvider {
             .header("Content-Type", "application/json")
             .json(&body);
 
-        let response_future = request.send();
+        let policy = crate::provider::retry::RetryPolicy::default_policy();
 
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
 
         tokio::spawn(async move {
-            let response = match response_future.await {
+            let response = match crate::provider::retry::send_with_retry(request, &policy).await {
                 Ok(resp) => resp,
                 Err(e) => {
                     let _ = tx.send(Ok(StreamEvent::Error(format!("Connection failed: {}", e))));
@@ -180,7 +187,7 @@ impl LlmProvider for OllamaProvider {
 
             let mut buffer = String::new();
             let mut byte_stream = response.bytes_stream();
-            let mut tool_call_counter = 0u32;
+            let mut tool_call_counter = 0usize;
 
             while let Some(chunk) = byte_stream.next().await {
                 let text = match chunk {
@@ -195,7 +202,8 @@ impl LlmProvider for OllamaProvider {
 
                 while let Some(pos) = buffer.find('\n') {
                     let line = buffer[..pos].trim().to_string();
-                    buffer = buffer[pos + 1..].to_string();
+                    // Use drain to avoid O(n) reallocation on every line
+                    buffer.drain(..=pos);
 
                     if line.is_empty() {
                         continue;
@@ -226,7 +234,13 @@ impl LlmProvider for OllamaProvider {
                             }
                         }
 
+                        // Flush any remaining text from the final chunk before Done
                         if chunk.done {
+                            if let Some(ref msg) = chunk.message {
+                                if !msg.content.is_empty() {
+                                    let _ = tx.send(Ok(StreamEvent::Delta(msg.content.clone())));
+                                }
+                            }
                             if chunk.eval_count > 0 || chunk.prompt_eval_count > 0 {
                                 let _ = tx.send(Ok(StreamEvent::Usage(
                                     crate::stream::TokenUsage {
