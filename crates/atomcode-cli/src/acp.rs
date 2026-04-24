@@ -562,7 +562,7 @@ impl AtomCodeAcpAgent {
             let (turn_tx, mut turn_rx) = tokio::sync::mpsc::unbounded_channel::<TurnEvent>();
 
             let cancel_run = cancel.clone();
-            tokio::task::spawn_local(async move {
+            let turn_task = tokio::task::spawn_local(async move {
                 loop {
                     let mut conv = conv_for_task.lock().await;
                     let result = turn_runner
@@ -677,8 +677,20 @@ impl AtomCodeAcpAgent {
             }
             .await;
 
+            if cancel.is_cancelled() || loop_result.is_err() {
+                // The client has cancelled or the stream failed; stop the background turn task.
+                turn_task.abort();
+            }
+            let turn_task_result = turn_task.await;
+
             let _ = self.cancel_tokens.write().await.remove(&sid_key);
             loop_result?;
+            if let Err(e) = turn_task_result {
+                if !e.is_cancelled() {
+                    return Err(acp::Error::internal_error()
+                        .data(format!("turn runner task join error: {e}")));
+                }
+            }
 
             if cancel.is_cancelled() {
                 Ok(acp::schema::StopReason::Cancelled)
