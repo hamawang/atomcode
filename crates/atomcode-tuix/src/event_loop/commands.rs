@@ -20,9 +20,12 @@ use atomcode_core::config::Config;
 use atomcode_core::config::provider::ProviderConfig;
 
 use super::{save_and_reload, LoopCtx};
-use crate::modals::{Modal, ModelPicker, ProviderWizard, SessionPicker};
+use crate::modals::{DirPicker, Modal, ModelPicker, ProviderWizard, SessionPicker};
 use crate::render::{Renderer, UiLine};
 use crate::state::UiState;
+
+/// Maximum recent project dirs we keep in memory + persist to disk.
+const MAX_RECENT_DIRS: usize = 5;
 
 /// Provider name used for the AtomGit OAuth provider entry in config.
 const OAUTH_PROVIDER_NAME: &str = "AtomGit";
@@ -35,6 +38,12 @@ pub(super) fn execute_slash_command(
     renderer: &mut dyn Renderer,
     active_modal: &mut Option<Box<dyn Modal>>,
 ) -> Result<()> {
+    // Built-in commands are all lowercase ASCII; normalise the user's
+    // input so `/SESSION`, `/Session`, `/sEssIon` all hit the same arm
+    // as `/session`. `arg` is left untouched — paths / URLs are
+    // case-sensitive in general.
+    let cmd_lower = cmd.to_ascii_lowercase();
+    let cmd = cmd_lower.as_str();
     match cmd {
         "quit" | "exit" => {
             ctx.agent.cmd_tx.send(AgentCommand::Shutdown).ok();
@@ -129,6 +138,9 @@ pub(super) fn execute_slash_command(
             // brand-new session. Ports `/session` from the legacy TUI.
             ctx.agent.cmd_tx.send(AgentCommand::ClearConversation).ok();
             state.total_tokens = 0;
+            state.prompt_tokens = 0;
+            state.completion_tokens = 0;
+            state.cached_tokens = 0;
             state.thinking_idx = 0;
             state.on_turn_complete();
             // `reset()` wipes the terminal AND the renderer's cached
@@ -215,9 +227,19 @@ pub(super) fn execute_slash_command(
             renderer.flush();
         }
         "cost" => {
+            let cost = atomcode_core::pricing::calculate_cost(
+                &ctx.model_name,
+                state.prompt_tokens,
+                state.completion_tokens,
+                state.cached_tokens,
+            );
             renderer.render(UiLine::CommandOutput(format!(
-                "  Session tokens: {}\n",
-                state.total_tokens
+                "  Session cost: {}\n    Prompt:     {} tokens\n    Completion: {} tokens\n    Cached:     {} tokens\n    Model:      {}\n",
+                atomcode_core::pricing::format_cost(cost),
+                state.prompt_tokens,
+                state.completion_tokens,
+                state.cached_tokens,
+                ctx.model_name,
             )));
             renderer.flush();
         }
@@ -254,16 +276,289 @@ pub(super) fn execute_slash_command(
             renderer.render(UiLine::CommandOutput(txt));
             renderer.flush();
         }
+        "upgrade" => {
+            // Sub-dispatch: `/upgrade`, `/upgrade rollback`, `/upgrade --force`.
+            // Keep parsing deliberately tolerant — users type these things
+            // with assorted capitalization and whitespace; a command that
+            // refuses `/upgrade Rollback` is user-hostile.
+            let arg_norm = arg.trim().to_ascii_lowercase();
+            if arg_norm == "rollback" {
+                // Rollback is sync and fast (three renames). Run inline
+                // so the user sees the result immediately without waiting
+                // for an async task to schedule.
+                match atomcode_core::self_update::run_rollback() {
+                    Ok(sum) => {
+                        // Route through the event channel so rendering
+                        // and "set done → exit" logic stays in one place.
+                        let _ = ctx.upgrade_tx.send(
+                            atomcode_core::self_update::UpgradeEvent::RolledBack {
+                                exe: sum.exe,
+                                backup: sum.backup,
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        let _ = ctx.upgrade_tx.send(
+                            atomcode_core::self_update::UpgradeEvent::Failed(format!("{:#}", e)),
+                        );
+                    }
+                }
+            } else {
+                let force = arg_norm == "--force" || arg_norm == "-f";
+                if !force && !arg_norm.is_empty() {
+                    renderer.render(UiLine::Error(format!(
+                        "unknown /upgrade argument: {}\n  usage: /upgrade [rollback|--force]",
+                        arg
+                    )));
+                    renderer.flush();
+                    return Ok(());
+                }
+                renderer.render(UiLine::CommandOutput(
+                    "  正在检查更新...\n".into(),
+                ));
+                renderer.flush();
+                let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+                let tx = ctx.upgrade_tx.clone();
+                tokio::spawn(async move {
+                    // The driver emits Done via `tx` on success; on error
+                    // we translate to a Failed event so the TUI layer
+                    // only has to handle one event stream.
+                    if let Err(e) =
+                        atomcode_core::self_update::run_upgrade(current, force, tx.clone()).await
+                    {
+                        let _ = tx.send(atomcode_core::self_update::UpgradeEvent::Failed(
+                            format!("{:#}", e),
+                        ));
+                    }
+                });
+            }
+        }
+        "doctor" => {
+            // Note: uses sync std::process::Command — acceptable here because
+            // execute_slash_command runs synchronously in the event loop's
+            // input-handling arm, not in an async context that would block tokio.
+            let mut out = String::from("  AtomCode Doctor:\n\n");
+
+            // Provider
+            let config_path = atomcode_core::config::Config::default_path();
+            match Config::load(&config_path) {
+                Ok(cfg) => {
+                    let provider_name = &cfg.default_provider;
+                    if let Some(p) = cfg.providers.get(provider_name) {
+                        out.push_str(&format!("  \x1b[32m✓\x1b[0m Provider: {} (model: {})\n", provider_name, p.model));
+                    } else {
+                        out.push_str(&format!("  \x1b[31m✗\x1b[0m Provider: '{}' not found in config\n", provider_name));
+                    }
+                }
+                Err(e) => {
+                    out.push_str(&format!("  \x1b[31m✗\x1b[0m Config: {}\n", e));
+                }
+            }
+
+            // MCP
+            let mcp_statuses = atomcode_core::mcp::get_statuses();
+            if mcp_statuses.is_empty() {
+                out.push_str("  \x1b[33m-\x1b[0m MCP: no servers configured\n");
+            } else {
+                for s in mcp_statuses {
+                    if s.connected {
+                        out.push_str(&format!("  \x1b[32m✓\x1b[0m MCP: {} ({} tools)\n", s.name, s.tool_count));
+                    } else {
+                        out.push_str(&format!("  \x1b[31m✗\x1b[0m MCP: {} ({})\n",
+                            s.name, s.error.as_deref().unwrap_or("disconnected")));
+                    }
+                }
+            }
+
+            // Settings
+            let settings = atomcode_core::settings::Settings::load_merged(&ctx.working_dir);
+            let allow_n = settings.permissions.allow.len();
+            let deny_n = settings.permissions.deny.len();
+            let hook_n = settings.hooks.pre_tool_use.len() + settings.hooks.post_tool_use.len();
+            if allow_n + deny_n + hook_n > 0 {
+                out.push_str(&format!("  \x1b[32m✓\x1b[0m Settings: {} allow, {} deny, {} hooks\n", allow_n, deny_n, hook_n));
+            } else {
+                out.push_str("  \x1b[33m-\x1b[0m Settings: no permissions or hooks configured\n");
+            }
+
+            // Git
+            match std::process::Command::new("git")
+                .args(["branch", "--show-current"])
+                .current_dir(&ctx.working_dir)
+                .output()
+            {
+                Ok(o) if o.status.success() => {
+                    let branch = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    let status = std::process::Command::new("git")
+                        .args(["status", "--porcelain"])
+                        .current_dir(&ctx.working_dir)
+                        .output()
+                        .map(|o| if o.stdout.is_empty() { "clean" } else { "dirty" })
+                        .unwrap_or("unknown");
+                    out.push_str(&format!("  \x1b[32m✓\x1b[0m Git: branch {}, {}\n", branch, status));
+                }
+                _ => {
+                    out.push_str("  \x1b[31m✗\x1b[0m Git: not a git repository\n");
+                }
+            }
+
+            // Project instructions
+            let has_md = ctx.working_dir.join(".atomcode.md").exists()
+                || ctx.working_dir.join("ATOMCODE.md").exists();
+            if has_md {
+                out.push_str("  \x1b[32m✓\x1b[0m Project: .atomcode.md found\n");
+            } else {
+                out.push_str("  \x1b[33m-\x1b[0m Project: no .atomcode.md (use /init to create)\n");
+            }
+
+            renderer.render(UiLine::CommandOutput(out));
+            renderer.flush();
+        }
+        "settings" => {
+            let statuses = atomcode_core::settings::Settings::load_merged(&ctx.working_dir);
+            let mut output = String::new();
+            output.push_str("  Permissions:\n");
+            if statuses.permissions.allow.is_empty() && statuses.permissions.deny.is_empty() {
+                output.push_str("    (none configured)\n");
+            } else {
+                if !statuses.permissions.allow.is_empty() {
+                    output.push_str(&format!("    allow: {}\n", statuses.permissions.allow.join(", ")));
+                }
+                if !statuses.permissions.deny.is_empty() {
+                    output.push_str(&format!("    deny:  {}\n", statuses.permissions.deny.join(", ")));
+                }
+            }
+            output.push_str("\n  Hooks:\n");
+            if statuses.hooks.pre_tool_use.is_empty() && statuses.hooks.post_tool_use.is_empty() {
+                output.push_str("    (none configured)\n");
+            } else {
+                for h in &statuses.hooks.pre_tool_use {
+                    output.push_str(&format!("    PreToolUse [{}]: {}\n", h.matcher, h.command));
+                }
+                for h in &statuses.hooks.post_tool_use {
+                    output.push_str(&format!("    PostToolUse [{}]: {}\n", h.matcher, h.command));
+                }
+            }
+            output.push_str(&format!("\n  Global: {}\n", atomcode_core::settings::Settings::global_path().display()));
+            output.push_str(&format!("  Project: {}\n", atomcode_core::settings::Settings::project_path(&ctx.working_dir).display()));
+            renderer.render(UiLine::CommandOutput(output));
+            renderer.flush();
+        }
+        "review" => {
+            let diff_args = if arg == "--staged" {
+                vec!["diff", "--staged"]
+            } else {
+                vec!["diff"]
+            };
+            match std::process::Command::new("git")
+                .args(&diff_args)
+                .current_dir(&ctx.working_dir)
+                .output()
+            {
+                Ok(o) if o.status.success() => {
+                    let diff = String::from_utf8_lossy(&o.stdout);
+                    if diff.trim().is_empty() {
+                        renderer.render(UiLine::CommandOutput("  No changes to review.\n".to_string()));
+                        renderer.flush();
+                    } else {
+                        // Truncate very large diffs to avoid token overflow
+                        let truncated = if diff.len() > 50_000 {
+                            let mut boundary = 50_000;
+                            while boundary > 0 && !diff.is_char_boundary(boundary) { boundary -= 1; }
+                            format!("{}...\n\n(diff truncated at 50KB)", &diff[..boundary])
+                        } else {
+                            diff.to_string()
+                        };
+                        let prompt = format!(
+                            "Review the following code changes. Check for bugs, security issues, performance problems, and code quality. Be specific with file:line references.\n\n```diff\n{}\n```",
+                            truncated
+                        );
+                        ctx.agent.cmd_tx.send(AgentCommand::SendMessage(prompt)).ok();
+                        state.on_submit();
+                    }
+                }
+                Ok(o) => {
+                    let stderr = String::from_utf8_lossy(&o.stderr);
+                    renderer.render(UiLine::Error(format!("git diff failed: {}", stderr.trim())));
+                    renderer.flush();
+                }
+                Err(e) => {
+                    renderer.render(UiLine::Error(format!("Failed to run git: {}", e)));
+                    renderer.flush();
+                }
+            }
+        }
+        "init" => {
+            let path = ctx.working_dir.join(".atomcode.md");
+            if path.exists() && arg != "--force" {
+                renderer.render(UiLine::Error(
+                    ".atomcode.md already exists. Use /init --force to overwrite.".to_string(),
+                ));
+            } else {
+                let content = atomcode_core::init::generate_project_instructions(&ctx.working_dir);
+                match std::fs::write(&path, &content) {
+                    Ok(()) => {
+                        renderer.render(UiLine::CommandOutput(format!(
+                            "  Created {}\n\n{}\n",
+                            path.display(),
+                            content
+                        )));
+                    }
+                    Err(e) => {
+                        renderer.render(UiLine::Error(format!("Failed to write .atomcode.md: {}", e)));
+                    }
+                }
+            }
+            renderer.flush();
+        }
+        "compact" => {
+            ctx.agent.cmd_tx.send(AgentCommand::CompactConversation).ok();
+            renderer.render(UiLine::CommandOutput("  Compacting conversation...\n".to_string()));
+            renderer.flush();
+        }
+        "background" => {
+            if arg.is_empty() {
+                renderer.render(UiLine::CommandOutput(
+                    "  Usage: /background \"task description\"\n".to_string(),
+                ));
+            } else {
+                ctx.agent.cmd_tx.send(AgentCommand::BackgroundTask(arg.to_string())).ok();
+                renderer.render(UiLine::CommandOutput(format!(
+                    "  Background task started: {}\n",
+                    arg
+                )));
+            }
+            renderer.flush();
+        }
+        "mcp" => {
+            handle_mcp(ctx, renderer);
+        }
+        "worktree" => {
+            handle_worktree(arg, ctx, renderer);
+        }
         "cd" => {
+            // Bare `/cd` — open the interactive history picker (matches legacy
+            // TUI behaviour). The picker's Enter-handler invokes `apply_cd`
+            // itself, so there's nothing else to do here.
+            if arg.is_empty() {
+                if ctx.recent_dirs.is_empty() {
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  Working directory: {}\n  No recent projects. Use `/cd <path>` to switch.\n",
+                        ctx.working_dir.display()
+                    )));
+                    renderer.flush();
+                } else {
+                    *active_modal = Some(Box::new(DirPicker::open(
+                        ctx.recent_dirs.clone(),
+                        ctx.working_dir.clone(),
+                    )));
+                }
+                return Ok(());
+            }
             let new_dir = resolve_cd(arg, &ctx.working_dir, ctx.previous_dir.as_deref());
             match new_dir {
                 Ok(path) => {
-                    ctx.previous_dir = Some(ctx.working_dir.clone());
-                    ctx.working_dir = path.clone();
-                    ctx.agent
-                        .cmd_tx
-                        .send(AgentCommand::ChangeDir(path.to_string_lossy().to_string()))
-                        .ok();
+                    apply_cd(ctx, path.clone());
                     renderer.render(UiLine::CommandOutput(format!(
                         "  Changed to: {}\n",
                         path.display()
@@ -281,6 +576,59 @@ pub(super) fn execute_slash_command(
         }
     }
     Ok(())
+}
+
+/// Commit a new working-directory choice: notify the agent, update cwd +
+/// previous_dir on the shared context, push the new entry into the
+/// recent-dirs ring, and persist. Shared by the `/cd <path>` arm and the
+/// DirPicker modal's Enter handler so both paths keep state coherent.
+pub(crate) fn apply_cd(ctx: &mut LoopCtx, path: PathBuf) {
+    ctx.agent
+        .cmd_tx
+        .send(AgentCommand::ChangeDir(path.to_string_lossy().to_string()))
+        .ok();
+    ctx.previous_dir = Some(std::mem::replace(&mut ctx.working_dir, path.clone()));
+    push_recent_dir(&mut ctx.recent_dirs, path);
+    save_recent_dirs(&ctx.recent_dirs);
+}
+
+/// Move `new` to the front of `dirs`, dedup, and cap at `MAX_RECENT_DIRS`.
+/// Does NOT persist — call `save_recent_dirs` after, or use `apply_cd`
+/// which does both.
+pub(crate) fn push_recent_dir(dirs: &mut Vec<PathBuf>, new: PathBuf) {
+    dirs.retain(|d| d != &new);
+    dirs.insert(0, new);
+    dirs.truncate(MAX_RECENT_DIRS);
+}
+
+/// Read `~/.atomcode/recent_dirs.txt`. Silently drops missing directories
+/// so stale entries from a deleted project don't linger in the picker.
+pub(crate) fn load_recent_dirs() -> Vec<PathBuf> {
+    let path = atomcode_core::config::Config::config_dir().join("recent_dirs.txt");
+    std::fs::read_to_string(&path)
+        .ok()
+        .map(|s| {
+            s.lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .take(MAX_RECENT_DIRS)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Persist `dirs` to `~/.atomcode/recent_dirs.txt`. Best-effort — a write
+/// failure (read-only HOME, permission denied) is swallowed so it can
+/// never break an interactive `/cd`.
+pub(crate) fn save_recent_dirs(dirs: &[PathBuf]) {
+    let path = atomcode_core::config::Config::config_dir().join("recent_dirs.txt");
+    let content = dirs
+        .iter()
+        .map(|d| d.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let _ = std::fs::write(&path, content);
 }
 
 fn resolve_cd(
@@ -319,6 +667,158 @@ fn resolve_cd(
     Ok(canon)
 }
 
+/// Handle `/mcp` command: show configured MCP servers and their connection status.
+fn handle_mcp(_ctx: &LoopCtx, renderer: &mut dyn Renderer) {
+    let statuses = atomcode_core::mcp::get_statuses();
+
+    let mut output = String::new();
+    output.push_str("  MCP Servers:\n\n");
+
+    if statuses.is_empty() {
+        output.push_str("  No MCP servers configured.\n\n");
+        output.push_str("  Add to ~/.atomcode/config.toml:\n\n");
+        output.push_str("    [mcp_servers.example]\n");
+        output.push_str("    command = \"npx\"\n");
+        output.push_str("    args = [\"-y\", \"@modelcontextprotocol/server-example\"]\n");
+    } else {
+        for s in statuses {
+            let icon = if s.connected { "\x1b[32m●\x1b[0m" } else { "\x1b[31m●\x1b[0m" };
+            let status_text = if s.connected {
+                format!("connected ({} tools)", s.tool_count)
+            } else {
+                format!("disconnected: {}", s.error.as_deref().unwrap_or("unknown"))
+            };
+            output.push_str(&format!("  {} {}  {}\n", icon, s.name, status_text));
+        }
+    }
+
+    output.push_str(&format!("\n  Config: {}\n", atomcode_core::config::Config::default_path().display()));
+
+    renderer.render(UiLine::CommandOutput(output));
+    renderer.flush();
+}
+
+/// Handle `/worktree` command: create, leave, or list git worktrees.
+fn handle_worktree(arg: &str, ctx: &mut LoopCtx, renderer: &mut dyn Renderer) {
+    let arg = arg.trim();
+
+    match arg {
+        "" | "help" => {
+            renderer.render(UiLine::CommandOutput(
+                "Usage:\n  /worktree <branch>  — create worktree and switch\n  /worktree leave     — return to original dir and remove worktree\n  /worktree list      — show git worktrees\n".to_string()
+            ));
+        }
+        "list" => {
+            match std::process::Command::new("git")
+                .args(["worktree", "list"])
+                .current_dir(&ctx.working_dir)
+                .output()
+            {
+                Ok(output) => {
+                    let out = String::from_utf8_lossy(&output.stdout);
+                    renderer.render(UiLine::CommandOutput(format!("{}\n", out)));
+                }
+                Err(e) => {
+                    renderer.render(UiLine::Error(format!("git worktree list failed: {}", e)));
+                }
+            }
+        }
+        "leave" => {
+            let origin = match ctx.worktree_origin.take() {
+                Some(o) => o,
+                None => {
+                    renderer.render(UiLine::Error("Not in a worktree.".to_string()));
+                    renderer.flush();
+                    return;
+                }
+            };
+            let branch = ctx.worktree_branch.take().unwrap_or_default();
+            let wt_path = ctx.working_dir.clone();
+
+            // Switch back to original directory
+            ctx.working_dir = origin.clone();
+            ctx.agent
+                .cmd_tx
+                .send(AgentCommand::ChangeDir(origin.to_string_lossy().to_string()))
+                .ok();
+
+            // Remove worktree — try without --force first to protect uncommitted changes
+            let remove_result = std::process::Command::new("git")
+                .args(["worktree", "remove", &wt_path.to_string_lossy()])
+                .current_dir(&origin)
+                .output();
+
+            match remove_result {
+                Ok(out) if out.status.success() => {
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  Left worktree '{}'. Back to: {}\n",
+                        branch, origin.display()
+                    )));
+                }
+                _ => {
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  Left worktree '{}'. Back to: {}\n  Warning: worktree not removed (may have uncommitted changes). Clean up manually with: git worktree remove --force {}\n",
+                        branch, origin.display(), wt_path.display()
+                    )));
+                }
+            }
+        }
+        branch => {
+            if ctx.worktree_origin.is_some() {
+                renderer.render(UiLine::Error(
+                    "Already in a worktree. Use /worktree leave first.".to_string(),
+                ));
+                renderer.flush();
+                return;
+            }
+
+            let wt_dir = ctx.working_dir.join(".atomcode").join("worktrees").join(branch);
+
+            // Try creating with new branch first; if branch exists, use existing
+            let output = std::process::Command::new("git")
+                .args(["worktree", "add", &wt_dir.to_string_lossy(), "-b", branch])
+                .current_dir(&ctx.working_dir)
+                .output();
+
+            // If -b fails (branch exists), retry without -b to use existing branch
+            let output = match &output {
+                Ok(out) if !out.status.success() => {
+                    std::process::Command::new("git")
+                        .args(["worktree", "add", &wt_dir.to_string_lossy(), branch])
+                        .current_dir(&ctx.working_dir)
+                        .output()
+                }
+                _ => output,
+            };
+
+            match output {
+                Ok(out) if out.status.success() => {
+                    ctx.worktree_origin = Some(ctx.working_dir.clone());
+                    ctx.worktree_branch = Some(branch.to_string());
+                    ctx.working_dir = wt_dir.clone();
+                    ctx.agent
+                        .cmd_tx
+                        .send(AgentCommand::ChangeDir(wt_dir.to_string_lossy().to_string()))
+                        .ok();
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  Entered worktree: {} (branch: {})\n",
+                        wt_dir.display(),
+                        branch
+                    )));
+                }
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    renderer.render(UiLine::Error(format!("git worktree add failed: {}", stderr.trim())));
+                }
+                Err(e) => {
+                    renderer.render(UiLine::Error(format!("Failed to run git: {}", e)));
+                }
+            }
+        }
+    }
+    renderer.flush();
+}
+
 /// Build the AtomGit OAuth ProviderConfig. api_key is intentionally None —
 /// it's loaded from auth.toml at runtime by `create_provider()`.
 fn build_oauth_provider() -> ProviderConfig {
@@ -331,7 +831,7 @@ fn build_oauth_provider() -> ProviderConfig {
         user_agent: None,
         context_window: 64000,
         max_tokens: None,
-        ephemeral: false,
+        thinking_budget: 0, ephemeral: false,
     }
 }
 
@@ -392,11 +892,6 @@ fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> Result<()> 
             ctx.model_name = model.clone();
             save_and_reload(ctx, renderer);
 
-            let dir_display = crate::platform::collapse_home(&ctx.working_dir.to_string_lossy());
-            renderer.render(UiLine::Welcome {
-                model: ctx.model_name.clone(),
-                working_dir: dir_display,
-            });
             let name = auth
                 .user
                 .name
