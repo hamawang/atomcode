@@ -353,7 +353,7 @@
         <div class="glass rounded-2xl p-6 hover:border-brand-600/30 transition group">
           <div class="w-10 h-10 rounded-xl bg-sky-600/15 flex items-center justify-center text-sky-400 text-lg mb-4 group-hover:bg-sky-600/25 transition">&#128221;</div>
           <h3 class="text-base font-semibold mb-2" data-i18n="features.session.title">会话与 Skills</h3>
-          <p class="text-sm text-slate-400 leading-relaxed" data-i18n="features.session.desc">持久化会话 <code class="text-brand-400">/resume</code> 随时恢复，自定义 Skill 扩展斜杠命令；支持 Headless 模式与 Daemon HTTP API。</p>
+          <p class="text-sm text-slate-400 leading-relaxed" data-i18n="features.session.desc">持久化会话 <code class="text-brand-400">/resume</code> 随时恢复，自定义 Skill 扩展斜杠命令；支持 Headless、ACP(stdio JSON-RPC) 与 Daemon HTTP API。</p>
         </div>
       </div>
     </div>
@@ -610,7 +610,7 @@ cp target/release/atomcode ~/.local/bin/</pre>
         'features.graph.title': '代码图谱', 'features.graph.desc': '符号索引、调用链追踪、引用查找、影响面分析 —— 8 个内置工具让模型真正读懂大型代码库。',
         'features.safety.title': '安全与一键回滚', 'features.safety.desc': '危险命令需显式确认，工具错误不崩溃而是成为模型的观察信息；/undo 一键回滚上一轮所有文件编辑。',
         'features.atomgit.title': 'AtomGit 原生集成', 'features.atomgit.desc': 'AtomGit OAuth 一键登录、终端内 /issue 创建 Issue、企业微信扫码登录 —— 与 AtomGit 开源生态无缝对接。',
-        'features.session.title': '会话与 Skills', 'features.session.desc': '持久化会话 /resume 随时恢复，自定义 Skill 扩展斜杠命令；支持 Headless 模式与 Daemon HTTP API。',
+        'features.session.title': '会话与 Skills', 'features.session.desc': '持久化会话 /resume 随时恢复，自定义 Skill 扩展斜杠命令；支持 Headless、ACP(stdio JSON-RPC) 与 Daemon HTTP API。',
         'comparison.title': 'AtomCode 与 Claude Code 对比', 'comparison.desc': '相同模型基准测试。基于真实编程任务测量。',
         'comparison.performance': '任务性能（相同模型）', 'comparison.task': '任务类型', 'comparison.status': '状态', 'comparison.features': '功能对比', 'comparison.feature': '功能',
         'comparison.task1': '简单编辑（样式修改）', 'comparison.task2': '模块重构', 'comparison.task3': '启动开发服务器',
@@ -650,7 +650,7 @@ cp target/release/atomcode ~/.local/bin/</pre>
         'features.graph.title': 'Code Graph', 'features.graph.desc': 'Symbol index, call-chain tracing, reference lookup, blast-radius analysis — 8 built-in tools so the model truly understands large codebases.',
         'features.safety.title': 'Safety & One-Click Undo', 'features.safety.desc': 'Destructive commands require approval; tool errors become observations instead of crashes; /undo rolls back every edit from the last turn.',
         'features.atomgit.title': 'Native AtomGit Integration', 'features.atomgit.desc': 'AtomGit OAuth login, create issues via /issue from the terminal, WeCom QR login — seamlessly integrated with the AtomGit ecosystem.',
-        'features.session.title': 'Sessions & Skills', 'features.session.desc': 'Persistent sessions via /resume, custom Skills extending slash commands, plus headless mode and a daemon HTTP API.',
+        'features.session.title': 'Sessions & Skills', 'features.session.desc': 'Persistent sessions via /resume, custom Skills extending slash commands, plus headless mode, ACP over stdio JSON-RPC, and a daemon HTTP API.',
         'comparison.title': 'AtomCode vs Claude Code', 'comparison.desc': 'Same-model benchmarks. Measured on real-world coding tasks.',
         'comparison.performance': 'Task Performance (Same Model)', 'comparison.task': 'Task Type', 'comparison.status': 'Status', 'comparison.features': 'Feature Comparison', 'comparison.feature': 'Feature',
         'comparison.task1': 'Simple edit (style change)', 'comparison.task2': 'Module refactor', 'comparison.task3': 'Dev server launch',

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Headless 与 Daemon · AtomCode 文档</title>
+  <title>Headless / ACP / Daemon · AtomCode 文档</title>
   <link rel="icon" type="image/png" href="https://cdn-static.gitcode.host/static/images/logo-favicon.png">
   <link rel="stylesheet" href="../dist.css">
   <link rel="stylesheet" href="./docs.css">
@@ -41,15 +41,15 @@
         <a href="./tools.html">内置工具</a>
         <a href="./sessions.html">会话与撤销</a>
         <a href="./project-instructions.html">项目指令文件</a>
-        <a href="./headless-daemon.html" aria-current="page">Headless 与 Daemon</a>
+        <a href="./headless-daemon.html" aria-current="page">Headless / ACP / Daemon</a>
         <a href="./skills.html">Skills 扩展</a>
         <a href="./faq.html">常见问题</a>
       </nav>
     </aside>
 
     <main class="prose-docs min-w-0">
-      <h1>Headless 与 Daemon</h1>
-      <p class="lede">AtomCode 除了交互式 TUI,还提供两种无头运行方式:CLI 的 <code>-p</code> headless 模式适合脚本与 CI;<code>atomcode-daemon</code> 则是一个基于 HTTP + SSE 的 API 服务,可以被任意客户端调用。</p>
+      <h1>Headless / ACP / Daemon</h1>
+      <p class="lede">AtomCode 除了交互式 TUI,还提供三种可嵌入/自动化运行方式:CLI 的 <code>-p</code> headless 模式适合脚本与 CI,<code>atomcode acp</code> 通过 stdio 提供 ACP(JSON-RPC)接口供编辑器集成,<code>atomcode-daemon</code> 则是基于 HTTP + SSE 的 API 服务。</p>
 
       <h2>Headless CLI 模式</h2>
       <p>在 <code>atomcode</code> 后加上 <code>-p / --prompt</code>,即可单次执行一条任务并直接把回复写到 stdout(类似 Claude Code 的 <code>-p</code> 模式):</p>
@@ -96,6 +96,42 @@ atomcode -p "解释这段代码" --provider local --model qwen2.5:14b</code></pr
         <strong>注意</strong>
         <p>Headless 模式下没有交互式的权限确认对话框。当前实现中,需要确认的 <code>bash</code> 调用会自动批准并把原因写到 stderr;其他需要确认的工具会被拒绝。如果你不希望 CI 中执行 shell,可以显式加上 <code>--disable-tools bash</code>。</p>
       </div>
+
+      <h2>ACP (Agent Client Protocol)</h2>
+      <p><code>atomcode acp</code> 会在标准输入输出上启动 JSON-RPC 服务，适配支持 ACP 的 IDE/编辑器。和 daemon 不同，ACP 不需要额外 HTTP 端口，由客户端进程直接拉起并通过 stdio 通信。</p>
+
+      <h3>启动</h3>
+      <pre><code># 直接运行 ACP 模式
+atomcode acp
+
+# 从源码运行
+cargo run -p atomcode -- acp</code></pre>
+
+      <p>任何支持 ACP 协议的编辑器均可以以该模式接入 AtomCode。</p>
+
+      <h3>JetBrains IDE</h3>
+      <p>JetBrains IDE（IntelliJ IDEA、WebStorm、PyCharm、Rider 等）通过 AI Assistant 支持 ACP。有关详细信息，请参阅 <a href="https://www.jetbrains.com/help/ai-assistant/acp.html">JetBrains ACP 文档</a>。</p>
+      <p>要将 AtomCode 添加为自定义 ACP 客户端：</p>
+      <ol>
+        <li>打开 AI Chat 工具窗口</li>
+        <li>点击菜单按钮，选择 <strong>添加自定义智能体</strong></li>
+        <li>将以下内容添加到 <code>~/.jetbrains/acp.json</code>：</li>
+      </ol>
+
+      <pre><code>{
+  "agent_servers": {
+    "AtomCode": {
+      "command": "/full/path/to/atomcode"，
+      "args": ["acp"]
+    }
+  }
+}</code></pre>
+
+      <p>该智能体将出现在 AI 聊天模式选择器中。</p>
+
+      <h3>其他编辑器</h3>
+
+      <p>任何支持 ACP 的编辑器都可以通过启动 <code>kiro-cli acp</code> 并经由标准输入/输出 (stdio) 使用 JSON-RPC 进行通信来集成 AtomCode。有关协议详情，请参阅 <a href="https://agentclientprotocol.com/">ACP 规范</a>。</p>
 
       <h2>atomcode-daemon</h2>
       <p><code>atomcode-daemon</code> 是独立的二进制,直接复用 <code>atomcode-core</code>。它对外暴露 HTTP + Server-Sent Events 接口,可以被任意 Web 前端、IDE 插件、编辑器扩展消费。</p>
@@ -145,7 +181,7 @@ atomcode-daemon</code></pre>
       <h2>下一步</h2>
       <ul>
         <li><a href="./skills.html">Skills 扩展</a> —— 把工作流固化成命令,配合 headless 调用更顺手</li>
-        <li><a href="./faq.html">常见问题</a> —— headless / daemon 常见坑</li>
+        <li><a href="./faq.html">常见问题</a> —— headless / ACP / daemon 常见坑</li>
       </ul>
     </main>
   </div>
