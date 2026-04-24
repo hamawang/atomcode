@@ -21,6 +21,7 @@ pub struct ClaudeProvider {
     model: String,
     base_url: String,
     max_tokens: usize,
+    thinking_budget: usize,
 }
 
 impl ClaudeProvider {
@@ -38,6 +39,7 @@ impl ClaudeProvider {
                 .clone()
                 .unwrap_or_else(|| "https://api.anthropic.com".to_string()),
             max_tokens: config.max_tokens.unwrap_or((config.context_window / 4).clamp(8_000, 16_384)),
+            thinking_budget: config.thinking_budget,
         })
     }
 
@@ -57,6 +59,20 @@ impl ClaudeProvider {
                 Role::User => {
                     let content = match &m.content {
                         MessageContent::Text(s) => json!(s),
+                        MessageContent::UserWithImages { text, images } => {
+                            let mut parts = vec![json!({"type": "text", "text": text})];
+                            for img in images {
+                                parts.push(json!({
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": img.media_type,
+                                        "data": img.data,
+                                    }
+                                }));
+                            }
+                            json!(parts)
+                        }
                         _ => json!(""),
                     };
                     msgs.push(json!({"role": "user", "content": content}));
@@ -88,7 +104,8 @@ impl ClaudeProvider {
                             }
                             msgs.push(json!({"role": "assistant", "content": parts}));
                         }
-                        MessageContent::ToolResult(_) | MessageContent::ToolResultRef(_) => {
+                        MessageContent::ToolResult(_) | MessageContent::ToolResultRef(_)
+                        | MessageContent::UserWithImages { .. } => {
                             // Should not appear on assistant role; skip.
                         }
                     }
@@ -172,6 +189,7 @@ impl ClaudeProvider {
     fn build_request_body(
         model: &str,
         max_tokens: usize,
+        thinking_budget: usize,
         system: Option<String>,
         msgs: Vec<serde_json::Value>,
         tools: Option<&[ToolDef]>,
@@ -182,6 +200,14 @@ impl ClaudeProvider {
             "max_tokens": max_tokens,
             "stream": true,
         });
+
+        // Extended thinking: Claude's native reasoning mode
+        if thinking_budget > 0 {
+            body["thinking"] = json!({
+                "type": "enabled",
+                "budget_tokens": thinking_budget
+            });
+        }
 
         if let Some(sys) = system {
             // System prompt as array with cache_control breakpoint.
@@ -230,7 +256,7 @@ impl LlmProvider for ClaudeProvider {
         tools: Option<&[ToolDef]>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>> {
         let (system, msgs) = Self::format_messages(messages);
-        let body = Self::build_request_body(&self.model, self.max_tokens, system, msgs, tools);
+        let body = Self::build_request_body(&self.model, self.max_tokens, self.thinking_budget, system, msgs, tools);
 
         let url = normalize_claude_base_url(&self.base_url);
         // Local Claude-compatible servers (e.g. oMLX) sometimes authenticate via
@@ -304,7 +330,7 @@ impl LlmProvider for ClaudeProvider {
 
                 while let Some(pos) = buffer.find('\n') {
                     let line = buffer[..pos].trim().to_string();
-                    buffer = buffer[pos + 1..].to_string();
+                    buffer.drain(..=pos);
 
                     if !line.starts_with("data: ") {
                         continue;
@@ -336,6 +362,11 @@ impl LlmProvider for ClaudeProvider {
                                     "text_delta" => {
                                         if let Some(text) = &delta.text {
                                             let _ = tx.send(Ok(StreamEvent::Delta(text.clone())));
+                                        }
+                                    }
+                                    "thinking_delta" => {
+                                        if let Some(text) = &delta.text {
+                                            let _ = tx.send(Ok(StreamEvent::Reasoning(text.clone())));
                                         }
                                     }
                                     "input_json_delta" => {
@@ -474,6 +505,7 @@ mod tests {
         let body = ClaudeProvider::build_request_body(
             "claude-sonnet-4-20250514",
             8192,
+            0,
             Some("You are a helpful assistant.".to_string()),
             vec![json!({"role": "user", "content": "hello"})],
             None,
@@ -497,6 +529,7 @@ mod tests {
         let body = ClaudeProvider::build_request_body(
             "claude-sonnet-4-20250514",
             8192,
+            0,
             Some("sys".to_string()),
             vec![],
             Some(&tools),
@@ -525,6 +558,7 @@ mod tests {
         let body = ClaudeProvider::build_request_body(
             "model",
             8192,
+            0,
             None,
             vec![],
             Some(&tools),
@@ -539,7 +573,7 @@ mod tests {
     fn test_empty_tools_no_tools_field() {
         let tools: Vec<ToolDef> = vec![];
         let body = ClaudeProvider::build_request_body(
-            "model", 8192, None, vec![], Some(&tools),
+            "model", 8192, 0, None, vec![], Some(&tools),
         );
         assert!(body.get("tools").is_none(), "Empty tools should not add tools field");
     }
@@ -547,7 +581,7 @@ mod tests {
     #[test]
     fn test_no_system_no_system_field() {
         let body = ClaudeProvider::build_request_body(
-            "model", 8192, None, vec![], None,
+            "model", 8192, 0, None, vec![], None,
         );
         assert!(body.get("system").is_none(), "No system prompt should not add system field");
     }

@@ -157,6 +157,18 @@ impl OpenAiProvider {
                         }
                         Some(obj)
                     }
+                    MessageContent::UserWithImages { text, images } => {
+                        let mut parts = vec![json!({"type": "text", "text": text})];
+                        for img in images {
+                            parts.push(json!({
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": format!("data:{};base64,{}", img.media_type, img.data)
+                                }
+                            }));
+                        }
+                        Some(json!({"role": "user", "content": parts}))
+                    }
                     MessageContent::AssistantWithToolCalls { text, tool_calls, reasoning_content } => {
                         if tool_calls.is_empty() {
                             // No tool calls — send as plain assistant text
@@ -428,7 +440,7 @@ impl LlmProvider for OpenAiProvider {
 
                 while let Some(pos) = buffer.find('\n') {
                     let line = buffer[..pos].trim().to_string();
-                    buffer = buffer[pos + 1..].to_string();
+                    buffer.drain(..=pos);
 
                     if line.starts_with("data:") {
                         saw_data_line = true;
@@ -810,6 +822,7 @@ mod tests {
             thinking_type: None,
             thinking_keep: None,
             reasoning_history: Some("exclude".into()),
+            thinking_budget: 0,
             ephemeral: false,
         };
         let p = OpenAiProvider::new(&cfg).expect("provider builds");
@@ -845,6 +858,7 @@ mod tests {
             thinking_type: None,
             thinking_keep: None,
             reasoning_history: Some("always".into()),
+            thinking_budget: 0,
             ephemeral: false,
         };
         let err = match OpenAiProvider::new(&cfg) {
