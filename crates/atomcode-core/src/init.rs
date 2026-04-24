@@ -84,7 +84,7 @@ fn detect_project(dir: &Path) -> (Vec<String>, Vec<String>) {
         cmds.push("pip install -e .".to_string());
         cmds.push("pytest".to_string());
     }
-    if dir.join("requirements.txt").exists() && !stack.contains(&"Python".to_string()) {
+    if dir.join("requirements.txt").exists() && !stack.iter().any(|s| s == "Python") {
         stack.push("Python".to_string());
         cmds.push("pip install -r requirements.txt".to_string());
         cmds.push("pytest".to_string());

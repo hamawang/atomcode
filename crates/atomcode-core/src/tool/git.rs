@@ -85,6 +85,11 @@ impl Tool for GitTool {
         }
     }
 
+    /// Two-layer safety model:
+    /// 1. approval() — read-only subcommands auto-approve; modifying ones
+    ///    require user confirmation (with explicit DESTRUCTIVE label for --force).
+    /// 2. execute() — whitelist-only subcommands + DANGEROUS_ARGS block (including
+    ///    combined short flags like -ckey=val). This runs BEFORE the subprocess.
     fn approval(&self, args: &str) -> ApprovalRequirement {
         let parsed: std::result::Result<GitArgs, _> = serde_json::from_str(args);
         match parsed {
