@@ -134,9 +134,9 @@ fn should_try_sync_upgrade() -> bool {
         return false;
     }
     if args.iter().skip(1).any(|a| matches!(a.as_str(),
-        "login" | "logout" | "status" | "upgrade" | "rollback" | "--version" | "-V" | "--help" | "-h")) {
-        return false;
-    }
+            "login" | "logout" | "status" | "upgrade" | "rollback" | "acp" | "--version" | "-V" | "--help" | "-h")) {
+            return false;
+        }
 
     // Load just enough of the config to honor `auto_update = false`.
     // Failure to load = assume default (true) — fresh installs benefit.
@@ -1207,43 +1207,7 @@ fn run_rollback_cli() -> Result<()> {
 /// and returns the rendered human-readable report — the caller decides
 /// whether to print it to stdout or stash it for the TUI to surface.
 fn run_codingplan_core() -> Result<String> {
-    let path = Config::default_path();
-    // Missing config is legitimate on first install — start from defaults
-    // so the flow can still add AtomGit providers to a fresh config.toml.
-    let mut config = match Config::load(&path) {
-        Ok(c) => c,
-        Err(_) => Config {
-            default_provider: String::new(),
-            default_workdir: None,
-            providers: std::collections::HashMap::new(),
-            datalog: Default::default(),
-            auto_update: true,
-            reflection_cadence: 7,
-            notifications: Default::default(),
-        },
-    };
-
-    let report = atomcode_core::coding_plan::run(&mut config)?;
-
-    if report.should_persist_config() {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Err(e) = config.save(&path) {
-            eprintln!("  ⚠ Failed to save config to {}: {:#}", path.display(), e);
-        }
-        // Stamp the sync marker alongside the config write. The drift
-        // monitor on the TUI side reads this to decide whether to warn
-        // about stale provider lists (> 24h + server drift). A failed
-        // marker write is non-fatal — the config already landed; only
-        // the 24h hint would be miscounted, which self-corrects on the
-        // next successful run.
-        if let Err(e) = atomcode_core::coding_plan::write_last_sync_now() {
-            eprintln!("  ⚠ Failed to write codingplan sync marker: {:#}", e);
-        }
-    }
-
-    Ok(report.render())
+    atomcode_core::coding_plan::run_cli_sync_flow()
 }
 
 /// `atomcode codingplan` entry point for the CLI-exit path — runs the
