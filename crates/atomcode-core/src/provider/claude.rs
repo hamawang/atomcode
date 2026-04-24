@@ -19,7 +19,9 @@ pub struct ClaudeProvider {
     client: Client,
     api_key: String,
     model: String,
+    base_url: String,
     max_tokens: usize,
+    thinking_budget: usize,
 }
 
 impl ClaudeProvider {
@@ -32,7 +34,12 @@ impl ClaudeProvider {
             client: super::build_http_client(config.user_agent.as_deref()),
             api_key,
             model: config.model.clone(),
+            base_url: config
+                .base_url
+                .clone()
+                .unwrap_or_else(|| "https://api.anthropic.com".to_string()),
             max_tokens: config.max_tokens.unwrap_or((config.context_window / 4).clamp(8_000, 16_384)),
+            thinking_budget: config.thinking_budget,
         })
     }
 
@@ -52,6 +59,20 @@ impl ClaudeProvider {
                 Role::User => {
                     let content = match &m.content {
                         MessageContent::Text(s) => json!(s),
+                        MessageContent::UserWithImages { text, images } => {
+                            let mut parts = vec![json!({"type": "text", "text": text})];
+                            for img in images {
+                                parts.push(json!({
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": img.media_type,
+                                        "data": img.data,
+                                    }
+                                }));
+                            }
+                            json!(parts)
+                        }
                         _ => json!(""),
                     };
                     msgs.push(json!({"role": "user", "content": content}));
@@ -64,7 +85,7 @@ impl ClaudeProvider {
                                 "content": [{"type": "text", "text": s}]
                             }));
                         }
-                        MessageContent::AssistantWithToolCalls { text, tool_calls } => {
+                        MessageContent::AssistantWithToolCalls { text, tool_calls, .. } => {
                             let mut parts: Vec<serde_json::Value> = Vec::new();
                             if let Some(t) = text {
                                 if !t.is_empty() {
@@ -83,7 +104,8 @@ impl ClaudeProvider {
                             }
                             msgs.push(json!({"role": "assistant", "content": parts}));
                         }
-                        MessageContent::ToolResult(_) | MessageContent::ToolResultRef(_) => {
+                        MessageContent::ToolResult(_) | MessageContent::ToolResultRef(_)
+                        | MessageContent::UserWithImages { .. } => {
                             // Should not appear on assistant role; skip.
                         }
                     }
@@ -167,6 +189,7 @@ impl ClaudeProvider {
     fn build_request_body(
         model: &str,
         max_tokens: usize,
+        thinking_budget: usize,
         system: Option<String>,
         msgs: Vec<serde_json::Value>,
         tools: Option<&[ToolDef]>,
@@ -177,6 +200,14 @@ impl ClaudeProvider {
             "max_tokens": max_tokens,
             "stream": true,
         });
+
+        // Extended thinking: Claude's native reasoning mode
+        if thinking_budget > 0 {
+            body["thinking"] = json!({
+                "type": "enabled",
+                "budget_tokens": thinking_budget
+            });
+        }
 
         if let Some(sys) = system {
             // System prompt as array with cache_control breakpoint.
@@ -225,22 +256,28 @@ impl LlmProvider for ClaudeProvider {
         tools: Option<&[ToolDef]>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>> {
         let (system, msgs) = Self::format_messages(messages);
-        let body = Self::build_request_body(&self.model, self.max_tokens, system, msgs, tools);
+        let body = Self::build_request_body(&self.model, self.max_tokens, self.thinking_budget, system, msgs, tools);
 
+        let url = normalize_claude_base_url(&self.base_url);
+        // Local Claude-compatible servers (e.g. oMLX) sometimes authenticate via
+        // the OpenAI-style `Authorization: Bearer` header instead of `x-api-key`.
+        // Anthropic's official endpoint ignores unknown headers, so sending both
+        // is safe and unblocks local deployments without a separate provider type.
         let request = self
             .client
-            .post("https://api.anthropic.com/v1/messages")
+            .post(&url)
             .header("x-api-key", &self.api_key)
+            .header("authorization", format!("Bearer {}", self.api_key))
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
             .json(&body);
 
-        let response_future = request.send();
+        let policy = crate::provider::retry::RetryPolicy::default_policy();
 
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
 
         tokio::spawn(async move {
-            let response = match response_future.await {
+            let response = match crate::provider::retry::send_with_retry(request, &policy).await {
                 Ok(resp) => resp,
                 Err(e) => {
                     let _ = tx.send(Ok(StreamEvent::Error(format!("Connection failed: {}", e))));
@@ -293,7 +330,7 @@ impl LlmProvider for ClaudeProvider {
 
                 while let Some(pos) = buffer.find('\n') {
                     let line = buffer[..pos].trim().to_string();
-                    buffer = buffer[pos + 1..].to_string();
+                    buffer.drain(..=pos);
 
                     if !line.starts_with("data: ") {
                         continue;
@@ -325,6 +362,11 @@ impl LlmProvider for ClaudeProvider {
                                     "text_delta" => {
                                         if let Some(text) = &delta.text {
                                             let _ = tx.send(Ok(StreamEvent::Delta(text.clone())));
+                                        }
+                                    }
+                                    "thinking_delta" => {
+                                        if let Some(text) = &delta.text {
+                                            let _ = tx.send(Ok(StreamEvent::Reasoning(text.clone())));
                                         }
                                     }
                                     "input_json_delta" => {
@@ -397,16 +439,73 @@ impl LlmProvider for ClaudeProvider {
     }
 }
 
+/// Normalize a user-provided base_url to always end with `/v1/messages`.
+///
+/// Handles the same three cases as the OpenAI equivalent:
+///   - Already complete: `http://host/v1/messages` → kept as-is
+///   - Has `/v1`: `http://host/v1` or `http://host/v1/` → `http://host/v1/messages`
+///   - Bare host: `http://host:8000` → `http://host:8000/v1/messages`
+///
+/// This lets local Claude-compatible servers (e.g. oMLX) work without forcing
+/// the user to type the full path in the config.
+fn normalize_claude_base_url(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    if base.ends_with("/v1/messages") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
+        format!("{}/messages", base)
+    } else {
+        format!("{}/v1/messages", base)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
     #[test]
+    fn normalize_claude_base_url_bare_host() {
+        assert_eq!(
+            normalize_claude_base_url("http://127.0.0.1:8000"),
+            "http://127.0.0.1:8000/v1/messages"
+        );
+    }
+
+    #[test]
+    fn normalize_claude_base_url_v1_suffix() {
+        assert_eq!(
+            normalize_claude_base_url("http://127.0.0.1:8000/v1"),
+            "http://127.0.0.1:8000/v1/messages"
+        );
+        assert_eq!(
+            normalize_claude_base_url("http://127.0.0.1:8000/v1/"),
+            "http://127.0.0.1:8000/v1/messages"
+        );
+    }
+
+    #[test]
+    fn normalize_claude_base_url_full_path_preserved() {
+        assert_eq!(
+            normalize_claude_base_url("https://api.anthropic.com/v1/messages"),
+            "https://api.anthropic.com/v1/messages"
+        );
+    }
+
+    #[test]
+    fn normalize_claude_base_url_official_default() {
+        assert_eq!(
+            normalize_claude_base_url("https://api.anthropic.com"),
+            "https://api.anthropic.com/v1/messages"
+        );
+    }
+
+    #[test]
     fn test_system_prompt_has_cache_control() {
         let body = ClaudeProvider::build_request_body(
             "claude-sonnet-4-20250514",
             8192,
+            0,
             Some("You are a helpful assistant.".to_string()),
             vec![json!({"role": "user", "content": "hello"})],
             None,
@@ -430,6 +529,7 @@ mod tests {
         let body = ClaudeProvider::build_request_body(
             "claude-sonnet-4-20250514",
             8192,
+            0,
             Some("sys".to_string()),
             vec![],
             Some(&tools),
@@ -458,6 +558,7 @@ mod tests {
         let body = ClaudeProvider::build_request_body(
             "model",
             8192,
+            0,
             None,
             vec![],
             Some(&tools),
@@ -472,7 +573,7 @@ mod tests {
     fn test_empty_tools_no_tools_field() {
         let tools: Vec<ToolDef> = vec![];
         let body = ClaudeProvider::build_request_body(
-            "model", 8192, None, vec![], Some(&tools),
+            "model", 8192, 0, None, vec![], Some(&tools),
         );
         assert!(body.get("tools").is_none(), "Empty tools should not add tools field");
     }
@@ -480,7 +581,7 @@ mod tests {
     #[test]
     fn test_no_system_no_system_field() {
         let body = ClaudeProvider::build_request_body(
-            "model", 8192, None, vec![], None,
+            "model", 8192, 0, None, vec![], None,
         );
         assert!(body.get("system").is_none(), "No system prompt should not add system field");
     }
