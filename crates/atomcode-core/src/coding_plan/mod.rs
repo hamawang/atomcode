@@ -2,9 +2,9 @@
 //
 // CodingPlan integration: claim the free plan, fetch the eligible model
 // list, set up matching provider entries, and pull plan status. Drives
-// `atomcode codingplan` (CLI), `/codingplan` (TUI), and ACP
-// `session/set_mode` (modeId `codingplan`); they share the orchestrator in
-// `setup` and differ only in how the returned `SetupReport` is rendered.
+// both `atomcode codingplan` (CLI subcommand) and `/codingplan` (TUI
+// slash command); they share the orchestrator in `setup` and differ only
+// in how the returned `SetupReport` is rendered.
 //
 // All three REST endpoints live on `api.gitcode.com` (distinct host from
 // `atomgit.com` where the OAuth flow runs; same backend — the token
