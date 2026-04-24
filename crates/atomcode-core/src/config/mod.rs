@@ -45,8 +45,8 @@ pub fn platform_rules() -> &'static str {
 }
 
 /// Configuration for an MCP (Model Context Protocol) server.
-/// Validation happens at runtime in McpManager::start() which rejects empty commands
-/// and warns on sensitive env vars. Command is spawned via Command::new() (no shell).
+/// Command is spawned via Command::new() (no shell), so only the binary
+/// path matters — shell metacharacters are not interpreted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerConfig {
     /// Command to spawn the MCP server process.
@@ -57,6 +57,18 @@ pub struct McpServerConfig {
     /// Environment variables passed to the subprocess.
     #[serde(default)]
     pub env: HashMap<String, String>,
+}
+
+impl McpServerConfig {
+    /// Basic validation: reject empty or whitespace-only commands early
+    /// so callers get a clear error at config load time instead of a
+    /// confusing "spawn failed" at runtime.
+    pub fn validate(&self, name: &str) -> Result<()> {
+        if self.command.trim().is_empty() {
+            anyhow::bail!("MCP server '{}': command must not be empty", name);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +235,9 @@ impl Config {
             .with_context(|| format!("Failed to read config: {}", path.display()))?;
         let config: Config = toml::from_str(&content)
             .with_context(|| format!("Failed to parse config: {}", path.display()))?;
+        for (name, mcp) in &config.mcp_servers {
+            mcp.validate(name)?;
+        }
         Ok(config)
     }
 
