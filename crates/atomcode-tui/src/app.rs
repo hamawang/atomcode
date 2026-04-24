@@ -304,119 +304,113 @@ impl App {
         let mut conversation = Conversation::new();
         conversation.messages = current_session.messages.clone();
 
-        // Load skills for slash menu and manual invocation
-        let mut skill_registry = atomcode_core::skill::SkillRegistry::new();
-        skill_registry.reload(&working_dir);
-        let command_list = build_command_list(&skill_registry);
-        Self {
-            mode: if config.providers.is_empty() {
-                AppMode::Welcome
-            } else {
-                AppMode::Normal
-            },
-            conversation,
-            input: InputState::new(),
-            scroll_offset: 0,
-            at_bottom: true,
-            confirm_quit: false,
-            last_key_time: Instant::now(),
-            rapid_streak: 0,
-            rapid_buf: String::new(),
-            pending_appends: Vec::new(),
-            pending_editor: None,
-            pending_login: false,
-            pending_wecom_login: false,
-            attached_files: Vec::new(),
-            pasted_blocks: Vec::new(),
-            slash_menu: SlashMenu::new(),
-            provider_mgr: None,
-            welcome_state: WelcomeState::new(),
-            pending_oauth_name: None,
-            model_list: Vec::new(),
-            model_selected: 0,
-            skill_registry,
-            command_list,
-            last_ctrl_c: None,
-            tick_count: 0,
-            project_context_cache: None,
-            current_step_count: 0,
-            current_tool_call_count: 0,
-            executing_tool_info: String::new(),
-            streaming_tool_name: None,
-            streaming_tools: Vec::new(),
-            streaming_tool_hint: String::new(),
-            turn_start: None,
-            first_token_ms: None,
-            llm_call_start: None,
-            last_completed_tool: String::new(),
-            tool_start: None,
-            last_turn_duration: None,
-            tool_context,
-            previous_working_dir: None,
-            recent_dirs: {
-                let mut dirs = load_recent_dirs();
-                // Add current dir to recent list on startup
-                dirs.retain(|d| d != &working_dir);
-                dirs.insert(0, working_dir.clone());
-                dirs.truncate(5);
-                save_recent_dirs(&dirs);
-                dirs
-            },
-            dir_selector: None,
-            working_dir,
-            input_history,
-            history_index: None,
-            history_stash: None,
-            total_tokens: 0,
-            turn_tokens: 0,
-            ctx_used_tokens: 0,
-            context_window: config.default_context_window(),
-            render_cache: Vec::new(),
-            render_cache_msg_count: 0,
-            selection: TextSelection::new(),
-            last_rendered_scroll: 0,
-            last_viewport_height: 0,
-            last_total_lines: 0,
-            // Keep a dummy provider for rebuild_provider path (legacy). The real LLM
-            // work is now handled by AgentLoop. This avoids removing all provider refs at once.
-            provider: {
-                use atomcode_core::config::provider::ProviderConfig;
-                use atomcode_core::provider::create_provider;
-                // Create a no-op placeholder; rebuild_provider will set the real one on /provider changes.
-                create_provider(&ProviderConfig {
-                    provider_type: "openai".to_string(),
-                    api_key: Some("placeholder".to_string()),
-                    model: model_name.clone(),
-                    base_url: Some("http://localhost:1".to_string()),
-                    system_prompt: None,
-                    user_agent: None,
-                    context_window: atomcode_core::config::provider::default_context_window_for(
-                        "openai",
-                    ),
-                    max_tokens: None,
-                    thinking_type: None,
-                    thinking_keep: None,
-                    ephemeral: false,
-                })
-                .unwrap_or_else(|_| {
-                    // Fallback: should never reach production path since AgentLoop handles LLM
-                    panic!("Failed to create placeholder provider")
-                })
-            },
-            config,
-            cancel_token: tokio_util::sync::CancellationToken::new(),
-            agent_handle,
-            model_name,
-            last_checkpoint: None,
-            session_manager,
-            current_session,
-            session_selector: None,
-            session_selector_query: String::new(),
-            session_selector_cursor: 0,
-            last_sent_input: None,
-            plan_mode: false,
-        }
-    }
+       // Load skills for slash menu and manual invocation
+       let mut skill_registry = atomcode_core::skill::SkillRegistry::new();
+       skill_registry.reload(&working_dir);
+       let command_list = build_command_list(&skill_registry);
+       Self {
+           mode: if config.providers.is_empty() { AppMode::Welcome } else { AppMode::Normal },
+           conversation,
+           input: InputState::new(),
+           scroll_offset: 0,
+           at_bottom: true,
+           confirm_quit: false,
+           last_key_time: Instant::now(),
+           rapid_streak: 0,
+           rapid_buf: String::new(),
+           pending_appends: Vec::new(),
+           pending_editor: None,
+           pending_login: false,
+           pending_wecom_login: false,
+           attached_files: Vec::new(),
+           pasted_blocks: Vec::new(),
+           slash_menu: SlashMenu::new(),
+           provider_mgr: None,
+           welcome_state: WelcomeState::new(),
+           pending_oauth_name: None,
+           model_list: Vec::new(),
+           model_selected: 0,
+           skill_registry,
+           command_list,
+           last_ctrl_c: None,
+           tick_count: 0,
+           project_context_cache: None,
+           current_step_count: 0,
+           current_tool_call_count: 0,
+           executing_tool_info: String::new(),
+           streaming_tool_name: None,
+           streaming_tools: Vec::new(),
+           streaming_tool_hint: String::new(),
+           turn_start: None,
+           first_token_ms: None,
+           llm_call_start: None,
+           last_completed_tool: String::new(),
+           tool_start: None,
+           last_turn_duration: None,
+           tool_context,
+           previous_working_dir: None,
+           recent_dirs: {
+               let mut dirs = load_recent_dirs();
+               // Add current dir to recent list on startup
+               dirs.retain(|d| d != &working_dir);
+               dirs.insert(0, working_dir.clone());
+               dirs.truncate(5);
+               save_recent_dirs(&dirs);
+               dirs
+           },
+           dir_selector: None,
+           working_dir,
+           input_history,
+           history_index: None,
+           history_stash: None,
+           total_tokens: 0,
+           turn_tokens: 0,
+           ctx_used_tokens: 0,
+           context_window: config.default_context_window(),
+           render_cache: Vec::new(),
+           render_cache_msg_count: 0,
+           selection: TextSelection::new(),
+           last_rendered_scroll: 0,
+           last_viewport_height: 0,
+           last_total_lines: 0,
+           // Keep a dummy provider for rebuild_provider path (legacy). The real LLM
+           // work is now handled by AgentLoop. This avoids removing all provider refs at once.
+           provider: {
+               use atomcode_core::provider::create_provider;
+               use atomcode_core::config::provider::ProviderConfig;
+               // Create a no-op placeholder; rebuild_provider will set the real one on /provider changes.
+               create_provider(&ProviderConfig {
+                   provider_type: "openai".to_string(),
+                   api_key: Some("placeholder".to_string()),
+                   model: model_name.clone(),
+                   base_url: Some("http://localhost:1".to_string()),
+                   system_prompt: None,
+                   user_agent: None,
+                   context_window: atomcode_core::config::provider::default_context_window_for("openai"),
+                   max_tokens: None,
+                   thinking_type: None,
+                   thinking_keep: None,
+            reasoning_history: None,
+                   ephemeral: false,
+               }).unwrap_or_else(|_| {
+                   // Fallback: should never reach production path since AgentLoop handles LLM
+                   panic!("Failed to create placeholder provider")
+               })
+           },
+               config,
+               cancel_token: tokio_util::sync::CancellationToken::new(),
+               agent_handle,
+               model_name,
+               last_checkpoint: None,
+                session_manager,
+                current_session,
+                session_selector: None,
+                             session_selector_query: String::new(),
+                             session_selector_cursor: 0,
+                             last_sent_input: None,
+                             plan_mode: false,
+                    }
+                }
 
     /// Try to change working directory. Returns (success, message).
     fn try_change_dir(&mut self, path: &str) -> (bool, String) {

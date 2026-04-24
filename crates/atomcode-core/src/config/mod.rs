@@ -427,22 +427,20 @@ mod tests {
             reflection_cadence: 7,
             sessions_dir: None,
         };
-        cfg.providers.insert(
-            "p".to_string(),
-            ProviderConfig {
-                provider_type: "openai".to_string(),
-                api_key: Some("k".to_string()),
-                model: "m".to_string(),
-                base_url: None,
-                system_prompt: None,
-                user_agent: None,
-                context_window: 16000,
-                max_tokens: None,
-                thinking_type: None,
-                thinking_keep: None,
-                ephemeral: false,
-            },
-        );
+        cfg.providers.insert("p".to_string(), ProviderConfig {
+            provider_type: "openai".to_string(),
+            api_key: Some("k".to_string()),
+            model: "m".to_string(),
+            base_url: None,
+            system_prompt: None,
+            user_agent: None,
+            context_window: 16000,
+            max_tokens: None,
+            thinking_type: None,
+            thinking_keep: None,
+            reasoning_history: None,
+            ephemeral: false,
+        });
         cfg.save(&tmp).unwrap();
         let text = std::fs::read_to_string(&tmp).unwrap();
         assert!(text.contains("[datalog]"));
