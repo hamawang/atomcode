@@ -48,6 +48,8 @@ pub struct AtomCodeAcpAgent {
     /// Map key: `SessionId` string form
     sessions: Arc<RwLock<HashMap<String, Arc<Mutex<AcpSession>>>>>,
     cancel_tokens: Arc<RwLock<HashMap<String, CancellationToken>>>,
+    /// Per-session lock to serialize CodingPlan sync and avoid TOCTOU races.
+    codingplan_sync_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl AtomCodeAcpAgent {
@@ -71,7 +73,23 @@ impl AtomCodeAcpAgent {
             config,
             sessions: Arc::new(RwLock::new(HashMap::new())),
             cancel_tokens: Arc::new(RwLock::new(HashMap::new())),
+            codingplan_sync_locks: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    async fn codingplan_lock_for_session(&self, sid: &str) -> Arc<Mutex<()>> {
+        {
+            let locks = self.codingplan_sync_locks.read().await;
+            if let Some(lock) = locks.get(sid) {
+                return lock.clone();
+            }
+        }
+
+        let mut locks = self.codingplan_sync_locks.write().await;
+        locks
+            .entry(sid.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     async fn send_update(
@@ -856,6 +874,9 @@ impl AtomCodeAcpAgent {
     }
 
     async fn run_codingplan_mode(&self, sid: &str) -> acp::Result<()> {
+        let sync_lock = self.codingplan_lock_for_session(sid).await;
+        let _sync_guard = sync_lock.lock().await;
+
         {
             let sessions = self.sessions.read().await;
             if !sessions.contains_key(sid) {
@@ -1051,6 +1072,7 @@ impl AtomCodeAcpAgent {
             t.cancel();
         }
         self.sessions.write().await.remove(&key);
+        self.codingplan_sync_locks.write().await.remove(&key);
         Ok(acp::schema::CloseSessionResponse::new())
     }
 }
