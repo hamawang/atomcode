@@ -1,0 +1,40 @@
+name: Upload Release Asset
+
+on:
+  workflow_call:
+    inputs:
+      tag_name:
+        required: true
+        type: string
+      file_name:
+        required: true
+        type: string
+      file_path:
+        required: true
+        type: string
+      python_version:
+        required: false
+        type: string
+        default: "3.x"
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name }}
+
+      - name: Upload to release
+        run: |
+          python3 .github/workflows/create_tag_release.py \
+            --tag-name=${{ inputs.tag_name }} \
+            --file-name=${{ inputs.file_name }} \
+            --file-path=${{ inputs.file_path }} \
+            --access-token=${{ secrets.GITCODE_TOKEN }}

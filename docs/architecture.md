@@ -1,18 +1,18 @@
 # AtomCode Architecture — Module Map
 
-> 32,734 lines Rust (src) | 5 crates | 165+ source files | 2026-04-25 updated
+> 33,100 lines Rust (src) | 5 crates | 167+ source files | 2026-04-26 updated
 
 ## Crate Overview
 
 | Crate | Lines (src) | Lines (total) | Role |
 |-------|:-----:|:-----:|------|
-| **atomcode-core** | 32,734 | 36,253 | Agent 引擎 — 工具、上下文、语义分析、LLM 通信 |
+| **atomcode-core** | 33,100 | 36,619 | Agent 引擎 — 工具、上下文、语义分析、LLM 通信 |
 | **atomcode-tuix** | 15,059 | 15,059 | 扩展终端 UI — 渲染、事件循环、模态对话框 |
 | **atomcode-tui** | 9,929 | 9,929 | 终端 UI — 渲染、输入、主题、session 管理 |
 | **atomcode-daemon** | 1,891 | 1,891 | 后台服务 — HTTP API 服务（独立部署） |
 | **atomcode-cli** | 1,226 | 1,226 | CLI 入口 — 参数解析、OAuth 登录 |
 
-> **注**：2026-04 P0 重构已完成，`agent/mod.rs` 从 2549 行拆分为 5 个子模块，核心代码总量从 ~26,019 行增长至 ~32,734 行（src），功能持续扩展中。
+> **注**：2026-04 P0 重构已完成，`agent/mod.rs` 从 2549 行拆分为 5 个子模块，核心代码总量从 ~26,019 行增长至 ~33,100 行（src）。2026-04-26 跨平台优化完成，新增 `shell.rs` 和 `path_utils.rs` 模块。
 
 ---
 
@@ -48,12 +48,14 @@
 | 模块 | 行数 | 职责 |
 |------|:----:|------|
 | `tool/mod.rs` | 372 | **工具注册表** — Tool trait、ToolContext、ToolRegistry、权限系统（RequireApproval 不可被 session grant 绕过） |
+| `tool/shell.rs` | ~120 | **Shell 抽象层** — `ShellExecutor` trait、平台特定实现（`BashShell` for Unix, `CmdShell` for Windows），统一命令执行接口 |
+| `tool/path_utils.rs` | ~100 | **统一路径工具库** — 跨平台路径规范化、比较、敏感路径检测（含 Windows UNC 路径处理、大小写不敏感匹配） |
 | `tool/edit.rs` | 952 | **编辑文件** — text-match / line-number / symbol-scoped / fuzzy 四种模式，edit 后附 surrounding context（recency bias），空 old_string 拒绝 |
-| `tool/bash.rs` | 380 | **执行命令** — 超时管理、nohup 包装（devserver 自动检测）、破坏性命令拦截（18 种模式）、30s idle 检测、输出附 [cwd:] |
+| `tool/bash.rs` | 380 | **执行命令** — 超时管理、nohup 包装（devserver 自动检测）、破坏性命令拦截（18 种模式）、30s idle 检测、输出附 [cwd:]，双平台测试支持 |
 | `tool/read.rs` | ~150 | **读文件** — 大文件截断 1500 行 + tree-sitter skeleton |
 | `tool/write.rs` | ~150 | **写文件** — 新文件创建、file_history 备份 |
 | `tool/grep.rs` | ~230 | **搜索内容** — regex + smart-case + 自动 literal 降级 + tree-sitter 函数标注 + 3 行默认上下文 |
-| `tool/glob.rs` | ~90 | **搜索文件名** — 通配符匹配 |
+| `tool/glob.rs` | ~150 | **搜索文件名** — 跨平台实现，使用 `ignore` crate 替代 Unix `find` 命令，支持 .gitignore 模式 |
 | `tool/search_replace.rs` | ~170 | **跨文件替换** — 正则批量替换 + file_history 备份 |
 | `tool/find_references.rs` | 155 | **查找引用** — ripgrep + tree-sitter 分类（定义 vs 调用） |
 | `tool/list_symbols.rs` | ~60 | **列出符号** — tree-sitter 提取函数/类签名 |
@@ -66,6 +68,8 @@
 | `tool/cd.rs` | ~50 | **切换目录** |
 | `tool/list_dir.rs` | ~50 | **列出目录** |
 | `tool/devserver/` | ~600 | **Dev Server 检测** — java/javascript/python/rust 四个语言模块，检测服务命令 + nohup 包装 + 端口探测 + 编译错误增强 |
+
+> **跨平台优化备注**：2026-04-26 完成跨平台优化，新增 `shell.rs`（Shell 抽象层）和 `path_utils.rs`（统一路径工具库）模块。`glob.rs` 重构为使用 `ignore` crate 实现跨平台文件搜索。`bash.rs` 支持 Unix 和 Windows 双平台测试。
 
 ### 上下文层 — 对话与预算
 

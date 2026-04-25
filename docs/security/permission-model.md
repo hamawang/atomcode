@@ -91,6 +91,8 @@ A path is currently treated as sensitive if it matches one of the built-in prote
 
 Current built-in protected prefixes are:
 
+**Unix/Linux/macOS 系统路径**：
+
 - `/System`
 - `/bin`
 - `/sbin`
@@ -102,6 +104,15 @@ Current built-in protected prefixes are:
 - `/root`
 - `/var/root`
 - `/private/var/root`
+
+**Windows 系统路径**（2026-04-26 跨平台优化新增）：
+
+- `C:/Windows/System32`
+- `C:/Windows`
+- `C:/Program Files`
+- `C:/ProgramData`
+
+> **实现说明**：Windows 敏感路径检测在 `tool/path_utils.rs` 中的 `is_sensitive_path()` 函数实现。路径比较在 Windows 上大小写不敏感，且支持 UNC 路径前缀（`\\?\`）剥离。
 
 ### Built-in Exceptions
 
@@ -334,6 +345,13 @@ The current model also has tradeoffs:
 - platform-specific filesystem behavior can cause edge cases
 - users may still see some cases as inconsistent when shell commands are parsed but interpreter code is not
 
+**跨平台边界案例**（2026-04-26 补充）：
+
+- Windows UNC 路径（`\\server\share\...`）的敏感路径检测逻辑仍在完善中
+- Windows 网络驱动器映射可能导致路径判断差异
+- WSL 环境下的路径转换（`/mnt/c/...`）需要特殊处理
+- 某些 Windows 符号链接行为可能与 Unix 符号链接不同
+
 ## Recommended Evolution
 
 The recommended direction is to refine the current model rather than replace it.
@@ -358,6 +376,7 @@ The recommended direction is to refine the current model rather than replace it.
 - configurable sensitive globs
 - configurable exceptions
 - clearer user-facing documentation for what is and is not covered
+- cross-platform unified path utilities integration（跨平台统一路径工具集成，2026-04-26 已实现基础模块 `path_utils.rs`）
 
 ## Summary
 

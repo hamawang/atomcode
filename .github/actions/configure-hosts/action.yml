@@ -1,0 +1,30 @@
+name: 'Configure Hosts'
+description: 'Configure system hosts entries for CI'
+
+inputs:
+  hosts_entries:
+    description: 'Comma-separated list of "ip domain" entries'
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Configure hosts (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        IFS=',' read -ra ENTRIES <<< "${{ inputs.hosts_entries }}"
+        for entry in "${ENTRIES[@]}"; do
+          IFS=' ' read -r ip domain <<< "$entry"
+          echo "$ip $domain" | sudo tee -a /etc/hosts
+        done
+
+    - name: Configure hosts (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $entries = "${{ inputs.hosts_entries }}".Split(',')
+        foreach ($entry in $entries) {
+          $parts = $entry.Trim().Split(' ', 2)
+          Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "$($parts[0]) $($parts[1])"
+        }

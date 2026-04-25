@@ -1,0 +1,25 @@
+name: 'Setup Rust'
+description: 'Install Rust toolchain with specified targets'
+
+inputs:
+  toolchain:
+    description: 'Rust toolchain version'
+    required: true
+    default: 'stable'
+  targets:
+    description: 'Comma-separated list of targets to install'
+    required: true
+  components:
+    description: 'Comma-separated list of components (clippy, rustfmt, etc.)'
+    required: false
+    default: ''
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        targets: ${{ inputs.targets }}
+        components: ${{ inputs.components }}

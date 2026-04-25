@@ -1,261 +1,225 @@
 name: build
 
+# 安全说明：
+# - 本工作流使用 `${{ secrets.GITCODE_TOKEN }}` 访问 GitCode API 进行发布
+# - HOSTS_ENTRIES 环境变量集中管理，避免硬编码 IP 地址
+# - 如需修改 hosts 配置，请更新 env 部分即可
+
 on:
   push:
     tags:
       - "atomcode-v*"
   workflow_dispatch:
 
+# 集中配置可复用常量，避免硬编码
+env:
+  # Hosts 条目配置 - 集中管理，避免在多个位置重复
+  HOSTS_ENTRIES: "159.138.147.37 api.atomgit.com,159.138.147.37 file.atomgit.com,159.138.147.37 api.gitcode.com,159.138.147.37 file.gitcode.com"
+
+  # Python 版本
+  PYTHON_VERSION: "3.x"
+
+  # Rust toolchain
+  RUST_TOOLCHAIN: stable
+
 jobs:
+  # ── macOS 构建 ──
   build-macos:
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    env:
+      BINARY_NAME: atomcode
+      PLATFORM_NAME: macos
+      ARTIFACT_EXT: ""
 
     steps:
-      # 1️⃣ 拉代码
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Add hosts
+      - name: Configure hosts
         run: |
-          echo "159.138.147.37 api.atomgit.com" | sudo tee -a /etc/hosts
-          echo "159.138.147.37 file.atomgit.com" | sudo tee -a /etc/hosts
-          echo "159.138.147.37 api.gitcode.com" | sudo tee -a /etc/hosts
-          echo "159.138.147.37 file.gitcode.com" | sudo tee -a /etc/hosts
+          IFS=',' read -ra ENTRIES <<< "${{ env.HOSTS_ENTRIES }}"
+          for entry in "${ENTRIES[@]}"; do
+            IFS=' ' read -r ip domain <<< "$entry"
+            echo "$ip $domain" | sudo tee -a /etc/hosts
+          done
 
-      # 2️⃣ 安装 Rust
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
 
-      # 3️⃣ 添加 macOS 双架构 target
-      - name: Add macOS targets
-        run: |
-          rustup target add aarch64-apple-darwin
-          rustup target add x86_64-apple-darwin
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
 
-      # 4️⃣ 编译 ARM64
-      - name: Build ARM64
-        run: cargo build --release --target aarch64-apple-darwin
-
-      # 5️⃣ 编译 x86_64
-      - name: Build x86_64
-        run: cargo build --release --target x86_64-apple-darwin
-
-      # 6️⃣ 生成带版本号的二进制
-      - name: Prepare binaries
+      - name: Prepare binary
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
-
           mkdir -p dist
-
-          cp target/aarch64-apple-darwin/release/atomcode dist/${TAG_NAME}-macos-arm64
-          cp target/x86_64-apple-darwin/release/atomcode dist/${TAG_NAME}-macos-x86_64
-
+          cp target/${{ matrix.target }}/release/${{ env.BINARY_NAME }} \
+            dist/${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }}
           chmod +x dist/*
 
-      # 7️⃣ 可选：减小体积（推荐）
-      - name: Strip binaries
+      - name: Strip binary
         run: |
-          strip dist/* || true
+          TAG_NAME=${GITHUB_REF#refs/tags/}
+          strip dist/${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }} || true
 
-      # 8️⃣ 安装 Python（GitHub 已自带，但显式写更稳）
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.x"
+          python-version: ${{ env.PYTHON_VERSION }}
 
-      # 9️⃣ 如果你的脚本有依赖，在这里装（按需开启）
-      # - name: Install Python deps
-      #   run: pip install requests
-
-      # 🔟 上传 ARM64
-      - name: Upload ARM64
+      - name: Upload to release
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
-
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-macos-arm64 \
-            --file-path=dist/${TAG_NAME}-macos-arm64 \
-            --access-token=${{ secrets.ACCESS_TOKEN }}
+            --file-name=${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }} \
+            --file-path=dist/${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }} \
+            --access-token=${{ secrets.GITCODE_TOKEN }}
 
-      # 1️⃣1️⃣ 上传 x86_64
-      - name: Upload x86_64
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          TAG_NAME=${GITHUB_REF#refs/tags/}
-
-          python3 .github/workflows/create_tag_release.py \
-            --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-macos-x86_64 \
-            --file-path=dist/${TAG_NAME}-macos-x86_64 \
-            --access-token=${{ secrets.ACCESS_TOKEN }}
-
+  # ── Linux 构建 ──
   build-linux:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            cc: ""
+            linker: ""
+          - target: aarch64-unknown-linux-gnu
+            cc: aarch64-linux-gnu-gcc
+            linker: aarch64-linux-gnu-gcc
+
+    env:
+      BINARY_NAME: atomcode
+      PLATFORM_NAME: linux
+      ARTIFACT_EXT: ""
 
     steps:
-      # 1️⃣ 拉代码
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Add hosts
+      - name: Configure hosts
         run: |
-          echo "159.138.147.37 api.atomgit.com" | sudo tee -a /etc/hosts
-          echo "159.138.147.37 file.atomgit.com" | sudo tee -a /etc/hosts
-          echo "159.138.147.37 api.gitcode.com" | sudo tee -a /etc/hosts
-          echo "159.138.147.37 file.gitcode.com" | sudo tee -a /etc/hosts
+          IFS=',' read -ra ENTRIES <<< "${{ env.HOSTS_ENTRIES }}"
+          for entry in "${ENTRIES[@]}"; do
+            IFS=' ' read -r ip domain <<< "$entry"
+            echo "$ip $domain" | sudo tee -a /etc/hosts
+          done
 
-      # 2️⃣ 安装 Rust
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      # 3️⃣ 安装交叉编译工具链
       - name: Install cross-compilation tools
+        if: matrix.cc != ''
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
+          sudo apt-get install -y ${{ matrix.cc }}
 
-      # 4️⃣ 添加 Linux 双架构 target
-      - name: Add Linux targets
-        run: |
-          rustup target add x86_64-unknown-linux-gnu
-          rustup target add aarch64-unknown-linux-gnu
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
 
-      # 5️⃣ 编译 x86_64
-      - name: Build x86_64
-        run: cargo build --release --target x86_64-unknown-linux-gnu
-
-      # 6️⃣ 编译 ARM64
-      - name: Build ARM64
-        run: cargo build --release --target aarch64-unknown-linux-gnu
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
         env:
-          CC_aarch64-unknown-linux-gnu: aarch64-linux-gnu-gcc
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_${{ matrix.target }}: ${{ matrix.cc }}
+          CARGO_TARGET_${{ matrix.target }}_LINKER: ${{ matrix.linker }}
 
-      # 7️⃣ 生成带版本号的二进制
-      - name: Prepare binaries
+      - name: Prepare binary
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
-
           mkdir -p dist
-
-          cp target/x86_64-unknown-linux-gnu/release/atomcode dist/${TAG_NAME}-linux-x86_64
-          cp target/aarch64-unknown-linux-gnu/release/atomcode dist/${TAG_NAME}-linux-arm64
-
+          cp target/${{ matrix.target }}/release/${{ env.BINARY_NAME }} \
+            dist/${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }}
           chmod +x dist/*
 
-      # 8️⃣ 减小体积
-      - name: Strip binaries
+      - name: Strip binary
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
-          strip dist/${TAG_NAME}-linux-x86_64 || true
-          aarch64-linux-gnu-strip dist/${TAG_NAME}-linux-arm64 || true
+          if [[ "${{ matrix.target }}" == *"linux-gnu" ]]; then
+            if [[ "${{ matrix.target }}" == "aarch64"* ]]; then
+              aarch64-linux-gnu-strip dist/${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }} || true
+            else
+              strip dist/${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }} || true
+            fi
+          fi
 
-      # 9️⃣ 安装 Python
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.x"
+          python-version: ${{ env.PYTHON_VERSION }}
 
-      # 🔟 上传 x86_64
-      - name: Upload x86_64
+      - name: Upload to release
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
-
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-linux-x86_64 \
-            --file-path=dist/${TAG_NAME}-linux-x86_64 \
-            --access-token=${{ secrets.ACCESS_TOKEN }}
+            --file-name=${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }} \
+            --file-path=dist/${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }} \
+            --access-token=${{ secrets.GITCODE_TOKEN }}
 
-      # 1️⃣1️⃣ 上传 ARM64
-      - name: Upload ARM64
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          TAG_NAME=${GITHUB_REF#refs/tags/}
-
-          python3 .github/workflows/create_tag_release.py \
-            --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-linux-arm64 \
-            --file-path=dist/${TAG_NAME}-linux-arm64 \
-            --access-token=${{ secrets.ACCESS_TOKEN }}
-
+  # ── Windows 构建 ──
   build-windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-pc-windows-msvc, x86_64-pc-windows-msvc]
+    env:
+      BINARY_NAME: atomcode.exe
+      PLATFORM_NAME: windows
+      ARTIFACT_EXT: .exe
 
     steps:
-      # 1️⃣ 拉代码
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Add hosts
+      - name: Configure hosts
         run: |
-          Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "159.138.147.37 api.atomgit.com"
-          Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "159.138.147.37 file.atomgit.com"
-          Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "159.138.147.37 api.gitcode.com"
-          Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "159.138.147.37 file.gitcode.com"
+          $entries = "${{ env.HOSTS_ENTRIES }}".Split(',')
+          foreach ($entry in $entries) {
+            $parts = $entry.Trim().Split(' ', 2)
+            Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "$($parts[0]) $($parts[1])"
+          }
 
-      # 2️⃣ 安装 Rust
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
 
-      # 3️⃣ 添加 Windows targets
-      - name: Add Windows targets
-        run: |
-          rustup target add aarch64-pc-windows-msvc
-          # x86_64 is usually available by default on windows-latest, but keep
-          # it explicit so the release matrix is self-documenting and stable.
-          rustup target add x86_64-pc-windows-msvc
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
 
-      # 4️⃣ 编译 ARM64
-      - name: Build ARM64
-        run: cargo build --release --target aarch64-pc-windows-msvc
-
-      # 5️⃣ 编译 x86_64
-      - name: Build x86_64
-        run: cargo build --release --target x86_64-pc-windows-msvc
-
-      # 6️⃣ 生成带版本号的二进制
-      - name: Prepare binaries
+      - name: Prepare binary
         shell: bash
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
-
           mkdir -p dist
+          cp target/${{ matrix.target }}/release/${{ env.BINARY_NAME }} \
+            dist/${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }}
 
-          cp target/aarch64-pc-windows-msvc/release/atomcode.exe dist/${TAG_NAME}-windows-arm64.exe
-          cp target/x86_64-pc-windows-msvc/release/atomcode.exe dist/${TAG_NAME}-windows-x86_64.exe
-
-      # 7️⃣ 安装 Python
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.x"
+          python-version: ${{ env.PYTHON_VERSION }}
 
-      # 8️⃣ 上传 ARM64
-      - name: Upload ARM64
+      - name: Upload to release
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
-
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-windows-arm64.exe \
-            --file-path=dist/${TAG_NAME}-windows-arm64.exe \
-            --access-token=${{ secrets.ACCESS_TOKEN }}
-
-      # 9️⃣ 上传 x86_64
-      - name: Upload x86_64
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        run: |
-          TAG_NAME=${GITHUB_REF#refs/tags/}
-
-          python3 .github/workflows/create_tag_release.py \
-            --tag-name=${TAG_NAME} \
-            --file-name=${TAG_NAME}-windows-x86_64.exe \
-            --file-path=dist/${TAG_NAME}-windows-x86_64.exe \
-            --access-token=${{ secrets.ACCESS_TOKEN }}
+            --file-name=${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }} \
+            --file-path=dist/${TAG_NAME}-${{ env.PLATFORM_NAME }}-${{ matrix.target }}${{ env.ARTIFACT_EXT }} \
+            --access-token=${{ secrets.GITCODE_TOKEN }}
