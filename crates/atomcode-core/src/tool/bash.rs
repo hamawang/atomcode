@@ -1107,10 +1107,12 @@ mod exit_code_tests {
             .status()
             .await
             .unwrap();
-        let cmd = format!(
-            r#"{{"command":"sed -i '' 's/active/is-active/' {}"}}"#,
-            path.display()
-        );
+        let sed_cmd = if cfg!(target_os = "macos") {
+            format!("sed -i '' 's/active/is-active/' {}", path.display())
+        } else {
+            format!("sed -i 's/active/is-active/' {}", path.display())
+        };
+        let cmd = format!(r#"{{"command":"{}"}}"#, sed_cmd);
         let r = BashTool.execute(&cmd, &ctx).await.unwrap();
         assert!(
             r.output.contains("workspace modified via bash"),

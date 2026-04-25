@@ -11,29 +11,52 @@ use atomcode_core::agent::subtask_driver::SubtaskDriver;
 fn unified_prompt_has_all_sections() {
     let prompt = build_rules();
     assert!(prompt.contains("WORKFLOW"), "Must have workflow section");
-    assert!(prompt.contains("RULES"), "Must have rules section");
     assert!(prompt.contains("TOOLS"), "Must have tool guide");
-    assert!(prompt.contains("SCOPE"), "Must have scope discipline");
-    assert!(prompt.contains("VERIFY"), "Must have verify step");
-    assert!(prompt.contains("edit_file"), "Must mention edit_file");
-    assert!(prompt.contains("create_file"), "Must mention write_file");
+    assert!(prompt.contains("DOING TASKS"), "Must have task discipline");
+    assert!(
+        prompt.contains("WHEN COMMANDS FAIL"),
+        "Must have command failure guidance"
+    );
+    assert!(prompt.contains("RISKY ACTIONS"), "Must have risky action guidance");
+    assert!(prompt.contains("OUTPUT"), "Must have output guidance");
+    assert!(prompt.contains("CONTEXT"), "Must have context guidance");
+    assert!(prompt.contains("read_file"), "Must mention read_file");
+    assert!(prompt.contains("write_file"), "Must mention write_file");
 }
 
 #[test]
 fn unified_prompt_has_key_guidance() {
     let prompt = build_rules();
-    assert!(prompt.contains("### File:"), "Must guide EXECUTE mode format");
-    assert!(prompt.contains("old_string/new_string"), "Must guide text-match editing");
-    assert!(prompt.contains("NEVER write_file on existing"), "Must ban write_file on existing files");
+    assert!(
+        prompt.contains("REPRODUCE (run the failing command first)"),
+        "Must guide bug-report workflow"
+    );
+    assert!(
+        prompt.contains("run a fast check (`cargo check`, `tsc --noEmit`, or equivalent)"),
+        "Must guide lightweight verification"
+    );
+    assert!(
+        prompt.contains("Do not propose changes to code you haven't read"),
+        "Must require reading code before editing"
+    );
+    assert!(
+        prompt.contains("Do NOT retry the same command hoping for a different result"),
+        "Must guide failure handling"
+    );
 }
 
 #[test]
 fn unified_prompt_size_reasonable() {
     let prompt = build_rules();
     let tokens = prompt.len() / 4;
-    // After "Less is More" refactor: ~80-200 tokens. Keep it minimal.
-    assert!(tokens > 50, "Too short: {} tokens — rules may be missing", tokens);
-    assert!(tokens < 500, "Too long: {} tokens — violates Less is More principle", tokens);
+    // Keep the prompt compact enough to fit comfortably in system context,
+    // while allowing the current unified guidance block.
+    assert!(tokens > 200, "Too short: {} tokens — rules may be missing", tokens);
+    assert!(
+        tokens < 1500,
+        "Too long: {} tokens — unified prompt has grown unexpectedly",
+        tokens
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════
