@@ -414,6 +414,7 @@ fn macos_terminal_bundle_id(app: Option<TerminalApp>) -> Option<&'static str> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn find_executable_on_path(name: &str) -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {

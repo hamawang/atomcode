@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -7,18 +7,10 @@ use tokio::sync::mpsc;
 
 use crate::config::Config;
 use crate::conversation::Conversation;
-use crate::conversation::message::Message;
-use crate::ctx::{CtxBuilder, EnvSnapshot};
-use crate::provider::LlmProvider;
 use crate::skill::SkillRegistry;
-use crate::stream::TokenUsage;
-use crate::tool::use_skill::UseSkillTool;
-use crate::tool::{PermissionDecision, PermissionStore, ToolCall, ToolContext, ToolRegistry};
+use crate::tool::{PermissionDecision, PermissionStore, ToolCall, ToolRegistry};
 use crate::turn::datalog::DatalogWriter;
-use crate::turn::event::TurnEvent;
-use crate::turn::permission::ApprovalRequest;
 use crate::turn::runner::TurnRunner;
-use crate::turn::event::TurnResult;
 
 use super::subtask_driver::SubtaskDriver;
 

@@ -1,5 +1,3 @@
-use super::*;
-
 /// Recursively search for a file by name under the given directory.
 /// Returns the first match. Skips hidden dirs, node_modules, target, etc.
 pub(crate) fn find_file_recursive(dir: &std::path::Path, file_name: &str) -> Option<std::path::PathBuf> {

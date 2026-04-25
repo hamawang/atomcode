@@ -16,6 +16,7 @@ mod discipline;
 pub mod execute;
 pub(crate) mod helpers;
 mod loop_impl;
+mod turn_loop;
 mod prompt;
 mod services;
 mod tool_dispatch;

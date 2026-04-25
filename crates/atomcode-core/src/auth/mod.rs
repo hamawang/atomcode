@@ -1,5 +1,9 @@
+use std::path::Path;
+
+#[cfg(unix)]
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
