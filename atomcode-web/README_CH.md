@@ -125,6 +125,42 @@ npm run lint
 npx tsc
 ```
 
+## 优化路线图
+
+通过代码审查识别出以下待优化项，计划在后续版本中逐步实施：
+
+### P0 - 严重（安全相关）
+
+| # | 项目 | 说明 |
+|---|------|------|
+| 1 | API Key 暴露 | GET `/config` 接口返回完整 `api_key` 明文；应脱敏处理（如 `sk-***abc`） |
+| 2 | CORS 配置过宽 | daemon 中 `allow_origin(Any)` 允许任意来源访问；应限制为 `localhost` / 前端域名 |
+
+### P1 - 重要（安全 & 类型安全）
+
+| # | 项目 | 说明 |
+|---|------|------|
+| 3 | `/cd` 路径穿越风险 | 未验证目标路径是否在工作目录范围内，可能导致任意目录访问 |
+| 4 | TypeScript `any` 类型 | `ChatInterface.tsx`、`SessionList.tsx` 等文件约 20 处 `any`；需替换为具体类型 |
+| 5 | 联合类型不够严格 | `MessageInfo.role` 为 `string` → 应为 `'user' \| 'assistant' \| 'system'`；`ChatEvent.type` → 可辨识联合类型 |
+| 6 | ModelConfig 数值处理 Bug | `value \|\| undefined` 会将 `0` 错误转为 `undefined`；`parseInt` 缺少 NaN 校验 |
+
+### P2 - 增强（健壮性 & API 设计）
+
+| # | 项目 | 说明 |
+|---|------|------|
+| 7 | 缺少 ErrorBoundary | React 组件无错误边界；任一组件异常会导致整个应用白屏 |
+| 8 | API 响应格式不一致 | 错误格式不统一；非 RESTful 路由（`/cd` → `/project/working-directory`）；DELETE 返回 200 而非 204 |
+| 9 | 会话列表静默截断 | `list_all_sessions` 限制 50 条无分页参数；前端无感知 |
+
+### P3 - 远期（架构级）
+
+| # | 项目 | 说明 |
+|---|------|------|
+| 10 | 无认证机制 | 所有 daemon 端点无需认证即可访问；需要设计认证方案 |
+| 11 | 硬编码 OAuth 密钥 | `atomcode-tui/src/lib.rs` 包含硬编码的 OAuth client secret；应外部化至配置文件 |
+| 12 | BypassAll 权限模式 | 所有工具调用使用 `BypassAll` 模式；应支持审批通道 |
+
 ## 许可证
 
 MIT许可证。详见主AtomCode LICENSE文件。
