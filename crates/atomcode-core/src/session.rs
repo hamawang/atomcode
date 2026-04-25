@@ -412,6 +412,7 @@ mod tests {
             "Backslashes and trailing slash should both be normalized");
     }
 
+    #[cfg(unix)]
     #[test]
     fn hash_path_matches_legacy_path_hash_on_unix() {
         // Regression guard: the pre-normalization implementation just did
@@ -429,5 +430,29 @@ mod tests {
         p.hash(&mut expected);
         let legacy = format!("{:016x}", expected.finish());
         assert_eq!(hash_path(p), legacy);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hash_path_windows_case_insensitive_consistency() {
+        // Windows paths are case-insensitive: C:\Foo and c:\foo should
+        // produce the same hash.
+        use std::path::PathBuf;
+
+        let p1 = Path::new("C:\\Users\\test\\project");
+        let p2 = Path::new("c:\\users\\test\\Project");
+        assert_eq!(
+            hash_path(p1),
+            hash_path(p2),
+            "Windows hash should be case-insensitive"
+        );
+
+        // Also verify that forward and backslashes produce the same hash
+        let p3: PathBuf = p1.to_string_lossy().replace('\\', "/").into();
+        assert_eq!(
+            hash_path(p1),
+            hash_path(&p3),
+            "Forward and backslashes should normalize to the same hash"
+        );
     }
 }

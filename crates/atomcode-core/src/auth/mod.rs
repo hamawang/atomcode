@@ -108,11 +108,10 @@ fn temp_auth_path(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[cfg(unix)]
     #[test]
     fn write_auth_file_secure_sets_private_permissions() {
+        use super::{ensure_private_dir, write_auth_file_secure};
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -138,6 +137,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn write_auth_file_secure_tightens_existing_file_permissions() {
+        use super::ensure_private_dir;
+        use super::write_auth_file_secure;
         use std::fs::OpenOptions;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 

@@ -975,7 +975,12 @@ fn sanitize_terminal_output(s: &str) -> String {
         .collect()
 }
 
-#[cfg(test)]
+// ───────────────────────────────────────────────────────────────────
+// Unix-only tests: bash-specific syntax (exit codes, &&, >&2, pipes,
+// sed -i, etc.) that doesn't translate to cmd.exe.
+// ───────────────────────────────────────────────────────────────────
+
+#[cfg(all(test, not(target_os = "windows")))]
 mod exit_code_tests {
     use super::*;
     use crate::tool::ToolContext;
@@ -1084,6 +1089,7 @@ mod exit_code_tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn bash_sed_in_place_detected_via_effect() {
         // The sed -i case old pattern-hardcode targeted — still caught, but
@@ -1107,10 +1113,11 @@ mod exit_code_tests {
             .status()
             .await
             .unwrap();
-        let cmd = format!(
-            r#"{{"command":"sed -i '' 's/active/is-active/' {}"}}"#,
-            path.display()
-        );
+        // Use JSON serialization to properly escape the path for all platforms
+        let path_str = path.to_string_lossy();
+        let cmd = serde_json::json!({
+            "command": format!("sed -i '' 's/active/is-active/' {}", path_str)
+        }).to_string();
         let r = BashTool.execute(&cmd, &ctx).await.unwrap();
         assert!(
             r.output.contains("workspace modified via bash"),
@@ -1371,10 +1378,333 @@ error: could not compile `hermes-tauri` (bin \"hermes-tauri\") due to 1 previous
     }
 }
 
+// ───────────────────────────────────────────────────────────────────
+// Windows-only tests: cmd.exe equivalents of the Unix bash tests above.
+// Uses cmd.exe syntax: `cmd /c exit /B 7`, `echo boom 1>&2`, etc.
+// ───────────────────────────────────────────────────────────────────
+
+#[cfg(all(test, target_os = "windows"))]
+mod exit_code_tests {
+    use super::*;
+    use crate::tool::ToolContext;
+    use tempfile::TempDir;
+
+    fn ctx() -> (TempDir, ToolContext) {
+        let dir = TempDir::new().unwrap();
+        let ctx = ToolContext::new(dir.path().to_path_buf());
+        (dir, ctx)
+    }
+
+    #[tokio::test]
+    async fn success_marker_includes_exit_zero() {
+        let (_d, ctx) = ctx();
+        let r = BashTool.execute(r#"{"command":"cmd /c exit /B 0"}"#, &ctx).await.unwrap();
+        assert!(r.success);
+        assert!(r.output.contains("exit: 0"), "output was: {}", r.output);
+    }
+
+    #[tokio::test]
+    async fn failure_marker_includes_specific_exit_code() {
+        let (_d, ctx) = ctx();
+        let r = BashTool.execute(r#"{"command":"cmd /c exit /B 7"}"#, &ctx).await.unwrap();
+        assert!(!r.success);
+        assert!(r.output.contains("exit: 7"),
+            "failure with code 7 must be visible, got: {}", r.output);
+    }
+
+    #[tokio::test]
+    async fn empty_output_failure_has_diagnostic_hint() {
+        let (_d, ctx) = ctx();
+        let r = BashTool.execute(r#"{"command":"cmd /c exit /B 3"}"#, &ctx).await.unwrap();
+        assert!(!r.success);
+        assert!(r.output.contains("exit: 3"), "exit code missing: {}", r.output);
+        assert!(r.output.contains("no stdout or stderr"),
+            "empty-output hint missing: {}", r.output);
+    }
+
+    #[tokio::test]
+    async fn stderr_survives_with_exit_code() {
+        let (_d, ctx) = ctx();
+        let r = BashTool
+            .execute(r#"{"command":"echo boom 1>&2 && cmd /c exit /B 2"}"#, &ctx)
+            .await
+            .unwrap();
+        assert!(!r.success);
+        assert!(r.output.contains("boom"), "stderr dropped: {}", r.output);
+        assert!(r.output.contains("exit: 2"), "exit code missing: {}", r.output);
+        assert!(r.output.contains("IMPORTANT"), "failure nudge missing: {}", r.output);
+    }
+
+    async fn git_ctx() -> (TempDir, ToolContext) {
+        let dir = TempDir::new().unwrap();
+        let status = tokio::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(dir.path())
+            .status()
+            .await
+            .expect("git init");
+        assert!(status.success(), "git init failed");
+        let ctx = ToolContext::new(dir.path().to_path_buf());
+        (dir, ctx)
+    }
+
+    #[tokio::test]
+    async fn bash_shell_redirect_triggers_workspace_note() {
+        let (_d, ctx) = git_ctx().await;
+        let r = BashTool
+            .execute(r#"{"command":"echo hello > src_new.rs"}"#, &ctx)
+            .await
+            .unwrap();
+        assert!(
+            r.output.contains("workspace modified via bash"),
+            "missing workspace note: {}",
+            r.output
+        );
+        assert!(r.output.contains("src_new.rs"), "filename must be listed: {}", r.output);
+        assert!(r.output.contains("edit_file"), "nudge must point at edit_file: {}", r.output);
+    }
+
+    #[tokio::test]
+    async fn bash_readonly_command_no_workspace_note() {
+        let (dir, ctx) = git_ctx().await;
+        std::fs::write(dir.path().join("existing.txt"), "hi").unwrap();
+        let r = BashTool.execute(r#"{"command":"dir"}"#, &ctx).await.unwrap();
+        assert!(
+            !r.output.contains("workspace modified via bash"),
+            "read-only command must not trigger nudge: {}",
+            r.output
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn bash_sed_in_place_detected_via_effect() {
+        let (dir, ctx) = git_ctx().await;
+        let path = dir.path().join("app.vue");
+        std::fs::write(&path, "class=\"active\"\r\n").unwrap();
+        tokio::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t", "add", "."])
+            .current_dir(dir.path())
+            .status()
+            .await
+            .unwrap();
+        tokio::process::Command::new("git")
+            .args([
+                "-c", "user.email=t@t", "-c", "user.name=t",
+                "commit", "--quiet", "-m", "init",
+            ])
+            .current_dir(dir.path())
+            .status()
+            .await
+            .unwrap();
+        // Use cmd.exe echo to overwrite file (simpler than powershell)
+        let path_str = path.to_string_lossy().replace('\\', "/");
+        let cmd = format!(r#"{{"command":"cmd /c echo class=\"is-active\" > {}"}}"#, path_str);
+        let r = BashTool.execute(&cmd, &ctx).await.unwrap();
+        assert!(
+            r.output.contains("workspace modified via bash"),
+            "file write effect must be flagged: {}",
+            r.output
+        );
+    }
+
+    #[tokio::test]
+    async fn bash_non_git_directory_silently_skips() {
+        let dir = TempDir::new().unwrap();
+        let ctx = ToolContext::new(dir.path().to_path_buf());
+        let r = BashTool
+            .execute(r#"{"command":"echo hello > marker.txt"}"#, &ctx)
+            .await
+            .unwrap();
+        assert!(
+            !r.output.contains("workspace modified via bash"),
+            "non-git dir must skip detection: {}",
+            r.output
+        );
+    }
+
+    #[tokio::test]
+    async fn bash_gitignored_write_is_ignored() {
+        let (dir, ctx) = git_ctx().await;
+        std::fs::write(dir.path().join(".gitignore"), "target/\r\n").unwrap();
+        tokio::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t", "add", "."])
+            .current_dir(dir.path())
+            .status()
+            .await
+            .unwrap();
+        tokio::process::Command::new("git")
+            .args([
+                "-c", "user.email=t@t", "-c", "user.name=t",
+                "commit", "--quiet", "-m", "ignore",
+            ])
+            .current_dir(dir.path())
+            .status()
+            .await
+            .unwrap();
+        std::fs::create_dir_all(dir.path().join("target")).unwrap();
+        let r = BashTool
+            .execute(r#"{"command":"echo built > target\\out.o"}"#, &ctx)
+            .await
+            .unwrap();
+        assert!(
+            !r.output.contains("workspace modified via bash"),
+            "gitignored path must not trigger nudge: {}",
+            r.output
+        );
+    }
+
+    #[tokio::test]
+    async fn resolved_error_nudge_fires_after_fix() {
+        let (_d, ctx) = ctx();
+        let r1 = BashTool
+            .execute(r#"{"command":"echo distinctive_compile_error_xyz 1>&2 && cmd /c exit /B 1"}"#, &ctx)
+            .await
+            .unwrap();
+        assert!(!r1.success);
+        assert!(r1.output.contains("distinctive_compile_error_xyz"));
+        assert!(!r1.output.contains("key diagnostic lines"), "own failure must not self-nudge: {}", r1.output);
+
+        let r2 = BashTool.execute(r#"{"command":"echo all good"}"#, &ctx).await.unwrap();
+        assert!(r2.success);
+        assert!(
+            r2.output.contains("key diagnostic lines"),
+            "resolved nudge must fire when sig no longer appears: {}",
+            r2.output
+        );
+        assert!(!r2.output.contains("summarize and stop"), "nudge must not command stop: {}", r2.output);
+        assert!(r2.output.contains("remaining steps"));
+    }
+
+    #[tokio::test]
+    async fn resolved_nudge_suppressed_when_sig_still_present() {
+        let (_d, ctx) = ctx();
+        let _ = BashTool
+            .execute(r#"{"command":"echo compile_error_KEEP_ME 1>&2 && cmd /c exit /B 1"}"#, &ctx)
+            .await
+            .unwrap();
+
+        let r = BashTool
+            .execute(r#"{"command":"echo still seeing: compile_error_KEEP_ME"}"#, &ctx)
+            .await
+            .unwrap();
+        assert!(r.success, "command succeeded: {}", r.output);
+        assert!(
+            !r.output.contains("key diagnostic lines"),
+            "nudge must not fire while sig still appears: {}",
+            r.output
+        );
+    }
+
+    #[tokio::test]
+    async fn no_nudge_without_prior_failure() {
+        let (_d, ctx) = ctx();
+        let r = BashTool.execute(r#"{"command":"echo hello"}"#, &ctx).await.unwrap();
+        assert!(r.success);
+        assert!(!r.output.contains("key diagnostic lines"));
+    }
+
+    #[tokio::test]
+    async fn signature_ignores_framework_markers() {
+        let fake = "[elapsed: 1.2s, exit: 1]\n[cwd: /tmp]\nfatal: something very specific went wrong here and this is a very long diagnostic line";
+        let sigs = super::super::extract_error_signatures(fake);
+        assert!(!sigs.is_empty());
+        assert!(sigs[0].contains("fatal"), "longest must be picked: {:?}", sigs);
+        assert!(!sigs.iter().any(|s| s.contains("elapsed")));
+        assert!(!sigs.iter().any(|s| s.contains("cwd")));
+    }
+
+    #[tokio::test]
+    async fn signature_ranks_by_length_not_order() {
+        let cargo_like = "\
+[elapsed: 1.7s, exit: 101]
+Blocking waiting for file lock on build directory
+    Checking hermes-tauri v0.1.0 (/workspace/hermes-tauri/src-tauri)
+error[E0425]: cannot find function `undefined_marker_abc123` in this scope and it spans here
+error: could not compile `hermes-tauri` (bin \"hermes-tauri\") due to 1 previous error";
+        let sigs = super::super::extract_error_signatures(cargo_like);
+        assert!(sigs.len() >= 3);
+        assert!(
+            sigs[0].len() > 60,
+            "longest sig should be ≥60 chars, got len={}: {}",
+            sigs[0].len(),
+            sigs[0]
+        );
+        assert!(
+            sigs.iter().any(|s| s.contains("undefined_marker_abc123")),
+            "the specific error marker must be captured: {:?}",
+            sigs,
+        );
+    }
+
+    #[test]
+    fn ampersand_and_is_not_background() {
+        assert!(!has_background_ampersand("cd foo && cargo check"));
+        assert!(!has_background_ampersand("a && b && c"));
+    }
+
+    #[test]
+    fn bare_trailing_ampersand_is_background() {
+        assert!(has_background_ampersand("timeout /t 10 &"));
+        assert!(has_background_ampersand("npm run dev &"));
+    }
+
+    #[test]
+    fn ampersand_before_chain_operator_is_background() {
+        assert!(has_background_ampersand("job & ; wait"));
+        assert!(has_background_ampersand("job & | tee log"));
+    }
+
+    #[test]
+    fn no_ampersand_is_not_background() {
+        assert!(!has_background_ampersand("echo hi"));
+        assert!(!has_background_ampersand("findstr pattern file"));
+    }
+
+    #[tokio::test]
+    async fn chained_command_failure_reports_failure_not_background() {
+        let (_d, ctx) = ctx();
+        let r = BashTool
+            .execute(r#"{"command":"cmd /c exit /B 0 && cmd /c exit /B 42"}"#, &ctx)
+            .await
+            .unwrap();
+        assert!(!r.success, "chained tail exit 42 must report failure, got: {}", r.output);
+        assert!(r.output.contains("exit: 42"));
+    }
+
+    #[tokio::test]
+    async fn resolved_nudge_fires_on_real_cargo_failure_then_success() {
+        let (_d, ctx) = ctx();
+        let failing = r#"{"command":"echo Blocking waiting for file lock on build directory && echo     Checking demo v0.1.0 (/path/foo) && echo error[E0425]: cannot find function xyz_specific in this scope && echo error: could not compile demo (bin demo) due to 1 previous error 1>&2 && cmd /c exit /B 101"}"#;
+        let r1 = BashTool.execute(failing, &ctx).await.unwrap();
+        assert!(!r1.success, "test setup: first run must fail");
+
+        let passing = r#"{"command":"echo Blocking waiting for file lock on build directory && echo     Checking demo v0.1.0 (/path/foo) && echo     Finished dev profile in 0.5s"}"#;
+        let r2 = BashTool.execute(passing, &ctx).await.unwrap();
+        assert!(r2.success);
+        assert!(
+            r2.output.contains("key diagnostic lines"),
+            "majority-absent rule must fire: {}",
+            r2.output
+        );
+    }
+
+    #[tokio::test]
+    async fn findstr_no_match_is_visible_exit_1() {
+        let (_d, ctx) = ctx();
+        let r = BashTool
+            .execute(r#"{"command":"echo hello | findstr xyz"}"#, &ctx)
+            .await
+            .unwrap();
+        assert!(!r.success);
+        assert!(r.output.contains("exit: 1"), "findstr no-match must show exit:1, got: {}", r.output);
+    }
+}
+
 #[cfg(test)]
 mod sanitize_tests {
-    use super::{approval_for_command_paths, check_destructive_command, sanitize_terminal_output, BashTool};
-    use crate::tool::{ApprovalRequirement, Tool, ToolContext};
+    use super::{approval_for_command_paths, check_destructive_command, sanitize_terminal_output};
+    use crate::tool::ApprovalRequirement;
 
     #[test]
     fn strips_csi_color_sequences() {
@@ -1443,8 +1773,16 @@ mod sanitize_tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "windows"))]
     fn destructive_check_flags_chown() {
         assert!(check_destructive_command("chown root:wheel /tmp/file").is_some());
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn destructive_check_allows_plain_download_and_plain_nc() {
+        assert!(check_destructive_command("curl -L https://example.com/archive.tar.gz -o /tmp/archive.tar.gz").is_none());
+        assert!(check_destructive_command("nc localhost 5432").is_none());
     }
 
     #[test]
@@ -1502,14 +1840,17 @@ mod sanitize_tests {
         let target = outside.path().join("notes.txt");
         std::fs::write(&target, "secret").unwrap();
 
+        // Normalize path to forward slashes for cross-platform compatibility
+        let normalized_path = target.to_string_lossy().replace('\\', "/");
         let approval = approval_for_command_paths(
-            &format!("cat {}", target.display()),
+            &format!("cat {}", normalized_path),
             workspace.path(),
         );
 
         assert!(matches!(approval, Some(ApprovalRequirement::RequireApproval(_))));
     }
 
+    #[cfg(unix)]
     #[test]
     fn bash_path_guard_requires_always_for_sensitive_reads() {
         let workspace = tempfile::tempdir().unwrap();
@@ -1519,6 +1860,7 @@ mod sanitize_tests {
         assert!(matches!(approval, Some(ApprovalRequirement::RequireApprovalAlways(_))));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn bash_tool_sensitive_paths_are_not_bypassed_by_session_allow() {
         let workspace = tempfile::tempdir().unwrap();
@@ -1539,14 +1881,17 @@ mod sanitize_tests {
         let target = outside.path().join("notes.txt");
         std::fs::write(&target, "secret").unwrap();
 
+        // Normalize path to forward slashes for cross-platform compatibility
+        let normalized_path = target.to_string_lossy().replace('\\', "/");
         let approval = approval_for_command_paths(
-            &format!("bash -lc \"cat {}\"", target.display()),
+            &format!("bash -lc \"cat {}\"", normalized_path),
             workspace.path(),
         );
 
         assert!(matches!(approval, Some(ApprovalRequirement::RequireApproval(_))));
     }
 
+    #[cfg(unix)]
     #[test]
     fn bash_path_guard_ignores_python_embedded_file_reads() {
         let workspace = tempfile::tempdir().unwrap();
@@ -1643,14 +1988,22 @@ fn approval_for_command_paths(
                 let rest = rest.strip_prefix('/').unwrap_or(rest);
                 h.join(rest)
             })
-        } else if arg.starts_with('/') {
-            // Absolute path
+        } else if arg.starts_with('/') || is_windows_absolute_path(arg) {
+            // Absolute path (Unix or Windows)
             Some(PathBuf::from(arg))
         } else {
             // Relative path - resolve against working directory
             Some(working_dir.join(arg))
         };
         expanded.and_then(|p| p.canonicalize().ok().or(Some(p)))
+    }
+
+    fn is_windows_absolute_path(arg: &str) -> bool {
+        // Check for Windows drive letter pattern: X:\ or X:/
+        arg.len() >= 3
+            && arg.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && arg.chars().nth(1) == Some(':')
+            && matches!(arg.chars().nth(2), Some('\\') | Some('/'))
     }
 
     fn strongest(
@@ -1677,6 +2030,7 @@ fn approval_for_command_paths(
     fn shell_words(raw: &str) -> Vec<String> {
         raw.split_whitespace()
             .map(|token| {
+                // Don't strip backslashes as they're part of Windows paths
                 token.trim_matches(|c| {
                     matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ',')
                 })
@@ -1686,12 +2040,28 @@ fn approval_for_command_paths(
             .collect()
     }
 
+    fn is_windows_drive_path(token: &str) -> bool {
+        // Check for Windows drive letter pattern: C:\ or C:/ or just C:
+        let chars: Vec<char> = token.chars().collect();
+        if chars.len() < 2 {
+            return false;
+        }
+        chars[0].is_ascii_alphabetic() && chars[1] == ':'
+    }
+
     fn is_path_like(token: &str) -> bool {
-        token.starts_with('~')
+        let has_path_pattern = token.starts_with('~')
             || token.starts_with('/')
             || token.starts_with("./")
             || token.starts_with("../")
             || token.contains('/')
+            || token.contains('\\');
+        
+        // Check Windows drive patterns separately to avoid issues with raw string parsing
+        let is_win_drive = is_windows_drive_path(token) 
+            || is_windows_absolute_path(token);
+        
+        has_path_pattern || is_win_drive
     }
 
     fn extract_path_candidates(token: &str) -> Vec<String> {
@@ -1715,7 +2085,17 @@ fn approval_for_command_paths(
                 || (chars[i] == '.'
                     && i + 2 < chars.len()
                     && chars[i + 1] == '.'
-                    && chars[i + 2] == '/');
+                    && chars[i + 2] == '/')
+                || (chars[i] == '\\'
+                    && (i == 0
+                        || matches!(
+                            chars[i - 1],
+                            '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '<' | '>' | '|'
+                        )))
+                || (i + 2 < chars.len()
+                    && chars[i].is_ascii_alphabetic()
+                    && chars[i + 1] == ':'
+                    && matches!(chars[i + 2], '\\' | '/'));
 
             if !starts_path {
                 i += 1;
@@ -1747,7 +2127,7 @@ fn approval_for_command_paths(
         let read_cmds = [
             "cat", "head", "tail", "less", "more", "bat", "hexdump", "xxd", "strings",
             "file", "stat", "grep", "sed", "awk", "cut", "sort", "uniq", "wc", "diff",
-            "patch", "tar", "unzip", "gunzip", "source", ".",
+            "patch", "tar", "unzip", "gunzip", "source", ".", "type",
         ];
         let enumerate_cmds = ["ls", "dir", "tree", "find"];
         let write_cmds = [
@@ -1776,6 +2156,18 @@ fn approval_for_command_paths(
 
         if matches!(command_name, "bash" | "sh" | "zsh" | "dash" | "ash" | "ksh") {
             if let Some(idx) = tokens.iter().position(|t| t == "-c" || t == "-lc") {
+                if idx + 1 < tokens.len() {
+                    let inner = tokens[idx + 1..].join(" ");
+                    if let Some(next) = approval_for_command_paths(&inner, working_dir) {
+                        approval = strongest(approval, next);
+                    }
+                }
+            }
+        }
+
+        // Handle cmd.exe wrapper on Windows: "cmd /c type C:\path"
+        if command_name.to_lowercase() == "cmd" {
+            if let Some(idx) = tokens.iter().position(|t| t.to_lowercase() == "/c" || t.to_lowercase() == "/k") {
                 if idx + 1 < tokens.len() {
                     let inner = tokens[idx + 1..].join(" ");
                     if let Some(next) = approval_for_command_paths(&inner, working_dir) {
@@ -1849,4 +2241,115 @@ fn approval_for_command_paths(
     }
 
     analyze_tokens(&shell_words(command), working_dir)
+}
+
+// ───────────────────────────────────────────────────────────────────
+// Windows-only tests: equivalent path-based tests using Windows paths.
+// ───────────────────────────────────────────────────────────────────
+
+#[cfg(all(test, target_os = "windows"))]
+mod sanitize_windows_tests {
+    use super::{approval_for_command_paths, check_destructive_command, BashTool};
+    use crate::tool::{ApprovalRequirement, Tool, ToolContext};
+
+    #[test]
+    fn destructive_check_allows_plain_download_windows() {
+        assert!(check_destructive_command("curl -L https://example.com/archive.tar.gz -o C:\\temp\\archive.tar.gz").is_none());
+    }
+
+    #[test]
+    fn bash_path_guard_requires_always_for_sensitive_reads_windows() {
+        let workspace = tempfile::tempdir().unwrap();
+        
+        let approval = approval_for_command_paths(
+            r#"type C:\Windows\System32\drivers\etc\hosts"#,
+            workspace.path(),
+        );
+
+        assert!(matches!(approval, Some(ApprovalRequirement::RequireApprovalAlways(_))));
+    }
+
+    #[tokio::test]
+    async fn bash_tool_sensitive_paths_are_not_bypassed_by_session_allow_windows() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(workspace.path().to_path_buf());
+        let tool = BashTool;
+        // Properly escape backslashes for JSON (\\ in raw string = \ in actual string)
+        let args = r#"{"command":"type C:\\Windows\\System32\\drivers\\etc\\hosts"}"#;
+
+        assert!(matches!(
+            tool.approval_with_context(args, &ctx),
+            ApprovalRequirement::RequireApprovalAlways(_)
+        ));
+    }
+
+    #[test]
+    fn bash_path_guard_follows_cmd_wrapper_windows() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("notes.txt");
+        std::fs::write(&target, "secret").unwrap();
+
+        let approval = approval_for_command_paths(
+            &format!("cmd /c type {}", target.display()),
+            workspace.path(),
+        );
+
+        assert!(matches!(approval, Some(ApprovalRequirement::RequireApproval(_))));
+    }
+
+    #[test]
+    fn bash_path_guard_ignores_powershell_embedded_file_reads_windows() {
+        let workspace = tempfile::tempdir().unwrap();
+
+        let approval = approval_for_command_paths(
+            r#"powershell -Command "Get-Content C:\Windows\System32\drivers\etc\hosts""#,
+            workspace.path(),
+        );
+
+        assert!(approval.is_none());
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod exec_windows_tests {
+    use super::bash_execute;
+    use crate::tool::ToolContext;
+
+    #[tokio::test]
+    async fn fast_exit_command_reports_success_windows() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = ToolContext::new(tmp.path().to_path_buf());
+        let args = r#"{"command": "echo hello-fast"}"#;
+        let result = bash_execute(args, &ctx).await.expect("bash_execute");
+
+        assert!(result.success, "fast echo must report success=true");
+        assert!(result.output.contains("hello-fast"),
+            "output must contain the actual stdout, got: {}", result.output);
+        assert!(!result.output.contains("killed"),
+            "output must NOT claim kill on a successful fast command, got: {}", result.output);
+    }
+
+    #[tokio::test]
+    async fn silent_fast_exit_reports_success_windows() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = ToolContext::new(tmp.path().to_path_buf());
+        let args = r#"{"command": "cmd /c exit /B 0"}"#;
+        let result = bash_execute(args, &ctx).await.expect("bash_execute");
+
+        assert!(result.success, "exit 0 must report success=true");
+        assert!(!result.output.contains("killed"),
+            "output must NOT claim kill, got: {}", result.output);
+    }
+
+    #[tokio::test]
+    async fn failing_command_reports_failure_windows() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = ToolContext::new(tmp.path().to_path_buf());
+        let args = r#"{"command": "cmd /c exit /B 1"}"#;
+        let result = bash_execute(args, &ctx).await.expect("bash_execute");
+
+        assert!(!result.success,
+            "`exit /B 1` must report success=false, got output: {}", result.output);
+    }
 }

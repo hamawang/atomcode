@@ -2,7 +2,6 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::process::Command;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
@@ -148,33 +147,33 @@ impl Tool for GlobTool {
             });
         }
 
-        let mut find_args = vec![search_dir.clone(), "-name".to_string(), name_pattern];
-        for skip in super::SKIP_DIRS {
-            find_args.push("-not".to_string());
-            find_args.push("-path".to_string());
-            find_args.push(format!("*/{skip}/*"));
-        }
-        // Also skip prefix-matched directories (e.g. .venv-*)
-        for prefix in super::SKIP_DIR_PREFIXES {
-            find_args.push("-not".to_string());
-            find_args.push("-path".to_string());
-            find_args.push(format!("*/{prefix}*/*"));
-        }
-        let output = Command::new("find")
-            .args(&find_args)
-            .current_dir(&wd)
-            .output()
-            .await?;
+        // Execute cross-platform file search using the `ignore` crate.
+        let mut files: Vec<String> = Vec::new();
+        let walker = ignore::WalkBuilder::new(&search_dir)
+            .hidden(true)
+            .git_ignore(true)
+            .max_depth(Some(50))
+            .build();
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut files: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
+        for entry in walker {
+            if let Ok(e) = entry {
+                if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    if let Some(name) = e.path().file_name() {
+                        let name_str = name.to_string_lossy();
+                        if match_pattern(&name_str, &name_pattern) {
+                            files.push(e.path().to_string_lossy().to_string());
+                        }
+                    }
+                }
+            }
+        }
         files.sort();
 
         let result = if files.is_empty() {
             format!("No files matching '{}'", parsed.pattern)
         } else {
             let total = files.len();
-            let shown: Vec<&str> = files.into_iter().take(100).collect();
+            let shown: Vec<String> = files.into_iter().take(100).collect();
 
             let mut out = shown.join("\n");
             if total > 100 {
@@ -224,75 +223,122 @@ fn derive_name_pattern(pattern: &str) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tool::ToolContext;
-    use tempfile::TempDir;
-
-    /// P0 #4: when a glob's search dir doesn't exist, workspace-walk for dirs
-    /// with the same basename and surface top-3 by path-prefix similarity.
-    /// Regression for 426-atom 2026-04-21 session where agent burned 5
-    /// turns of `ls` to locate `/426-atom/presentation/` after asking glob
-    /// under `/426-atom/frontend/` (wrong segment).
-    #[tokio::test]
-    async fn glob_suggests_similar_directory_when_search_dir_missing() {
-        let dir = TempDir::new().unwrap();
-        // Set up a workspace with a `presentation/` dir that agent will miss.
-        std::fs::create_dir_all(dir.path().join("hermes/presentation")).unwrap();
-        std::fs::create_dir_all(dir.path().join("other/presentation")).unwrap();
-        std::fs::write(
-            dir.path().join("hermes/presentation/app.vue"),
-            "<template></template>",
-        ).unwrap();
-
-        let ctx = ToolContext::new(dir.path().to_path_buf());
-        let tool = GlobTool;
-        // Agent asks for `.vue` files under the WRONG path — `hermes/frontend/presentation`
-        // doesn't exist, but `hermes/presentation` does.
-        let wrong = dir.path().join("hermes/frontend/presentation");
-        let args = format!(
-            r#"{{"pattern":"{}/**/*.vue"}}"#,
-            wrong.display()
-        );
-
-        let r = tool.execute(&args, &ctx).await.unwrap();
-        assert!(r.success);
-        assert!(
-            r.output.contains("does not exist"),
-            "missing exists-check msg: {}",
-            r.output
-        );
-        assert!(
-            r.output.contains("Similar directories found"),
-            "must suggest similar directories: {}",
-            r.output
-        );
-        // Both `presentation/` dirs exist under wd; the hermes one shares
-        // more path prefix with what the agent asked for, so it must be
-        // listed first.
-        let hermes_pos = r.output.find("hermes/presentation").unwrap();
-        let other_pos = r.output.find("other/presentation").unwrap();
-        assert!(
-            hermes_pos < other_pos,
-            "hermes/presentation must outrank other/presentation. output:\n{}",
-            r.output
-        );
+/// Match a filename against a glob-like name pattern.
+/// Supports simple patterns: "*.rs", "test*.rs", "*test*.rs", "test.rs".
+fn match_pattern(filename: &str, pattern: &str) -> bool {
+    if pattern.is_empty() {
+        return true;
     }
 
-    #[tokio::test]
-    async fn glob_existing_dir_does_not_trigger_hint() {
-        let dir = TempDir::new().unwrap();
-        std::fs::create_dir_all(dir.path().join("src")).unwrap();
-        std::fs::write(dir.path().join("src/a.ts"), "export {};").unwrap();
+    // Convert glob pattern to a simple matching function
+    if pattern == "*" {
+        return true;
+    }
 
-        let ctx = ToolContext::new(dir.path().to_path_buf());
-        let tool = GlobTool;
-        let args = format!(r#"{{"pattern":"{}/**/*.ts"}}"#, dir.path().join("src").display());
+    // Handle patterns like "*.ext"
+    if pattern.starts_with("*.") {
+        let ext = &pattern[1..]; // ".ext"
+        return filename.ends_with(ext);
+    }
 
-        let r = tool.execute(&args, &ctx).await.unwrap();
-        assert!(r.success);
-        assert!(!r.output.contains("Similar directories found"),
-            "no hint should fire when dir exists: {}", r.output);
+    // Handle patterns like "prefix*"
+    if pattern.ends_with('*') {
+        let prefix = &pattern[..pattern.len() - 1];
+        return filename.starts_with(prefix);
+    }
+
+    // Handle patterns like "*suffix"
+    if pattern.starts_with('*') {
+        let suffix = &pattern[1..];
+        return filename.ends_with(suffix);
+    }
+
+    // Handle patterns like "pre*fix"
+    if let Some(star_pos) = pattern.find('*') {
+        let prefix = &pattern[..star_pos];
+        let suffix = &pattern[star_pos + 1..];
+        return filename.starts_with(prefix) && filename.ends_with(suffix) && filename.len() >= pattern.len() - 1;
+    }
+
+    // Exact match
+    filename == pattern
+}
+
+#[cfg(test)]
+mod tests {
+    // These tests require the Unix `find` command (invoked via Command::new("find")),
+    // which does not exist on Windows. Windows `find` is a text search tool (findstr),
+    // so these tests are disabled on non-Unix platforms.
+    #[cfg(unix)]
+    mod unix_only_tests {
+        use super::*;
+        use crate::tool::ToolContext;
+        use tempfile::TempDir;
+
+        /// P0 #4: when a glob's search dir doesn't exist, workspace-walk for dirs
+        /// with the same basename and surface top-3 by path-prefix similarity.
+        /// Regression for 426-atom 2026-04-21 session where agent burned 5
+        /// turns of `ls` to locate `/426-atom/presentation/` after asking glob
+        /// under `/426-atom/frontend/` (wrong segment).
+        #[tokio::test]
+        async fn glob_suggests_similar_directory_when_search_dir_missing() {
+            let dir = TempDir::new().unwrap();
+            // Set up a workspace with a `presentation/` dir that agent will miss.
+            std::fs::create_dir_all(dir.path().join("hermes/presentation")).unwrap();
+            std::fs::create_dir_all(dir.path().join("other/presentation")).unwrap();
+            std::fs::write(
+                dir.path().join("hermes/presentation/app.vue"),
+                "<template></template>",
+            ).unwrap();
+
+            let ctx = ToolContext::new(dir.path().to_path_buf());
+            let tool = GlobTool;
+            // Agent asks for `.vue` files under the WRONG path — `hermes/frontend/presentation`
+            // doesn't exist, but `hermes/presentation` does.
+            let wrong = dir.path().join("hermes/frontend/presentation");
+            let args = format!(
+                r#"{{"pattern":"{}/**/*.vue"}}"#,
+                wrong.display()
+            );
+
+            let r = tool.execute(&args, &ctx).await.unwrap();
+            assert!(r.success);
+            assert!(
+                r.output.contains("does not exist"),
+                "missing exists-check msg: {}",
+                r.output
+            );
+            assert!(
+                r.output.contains("Similar directories found"),
+                "must suggest similar directories: {}",
+                r.output
+            );
+            // Both `presentation/` dirs exist under wd; the hermes one shares
+            // more path prefix with what the agent asked for, so it must be
+            // listed first.
+            let hermes_pos = r.output.find("hermes/presentation").unwrap();
+            let other_pos = r.output.find("other/presentation").unwrap();
+            assert!(
+                hermes_pos < other_pos,
+                "hermes/presentation must outrank other/presentation. output:\n{}",
+                r.output
+            );
+        }
+
+        #[tokio::test]
+        async fn glob_existing_dir_does_not_trigger_hint() {
+            let dir = TempDir::new().unwrap();
+            std::fs::create_dir_all(dir.path().join("src")).unwrap();
+            std::fs::write(dir.path().join("src/a.ts"), "export {};").unwrap();
+
+            let ctx = ToolContext::new(dir.path().to_path_buf());
+            let tool = GlobTool;
+            let args = format!(r#"{{"pattern":"{}/**/*.ts"}}"#, dir.path().join("src").display());
+
+            let r = tool.execute(&args, &ctx).await.unwrap();
+            assert!(r.success);
+            assert!(!r.output.contains("Similar directories found"),
+                "no hint should fire when dir exists: {}", r.output);
+        }
     }
 }

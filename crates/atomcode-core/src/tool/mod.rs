@@ -10,10 +10,12 @@ pub mod glob;
 pub mod grep;
 pub mod list_dir;
 pub mod list_symbols;
+pub mod path_utils;
 pub mod read;
 pub mod read_symbol;
 pub mod result_store;
 pub mod search_replace;
+pub mod shell;
 pub mod trace_callers;
 pub mod trace_callees;
 pub mod trace_chain;
@@ -50,10 +52,12 @@ pub fn should_skip_dir(name: &str) -> bool {
 /// Count of leading characters shared between two paths. Used by read_file
 /// and glob 404 recovery to rank candidate suggestions: the match with the
 /// longest shared prefix with what the agent actually asked for is almost
-/// always the one it wanted. Pure character count, tech-neutral — no path
-/// segment parsing (avoids per-OS separator logic).
+/// always the one it wanted. Normalizes `\` to `/` for cross-platform
+/// consistency so that path comparison works regardless of OS separator.
 pub fn shared_prefix_len(a: &str, b: &str) -> usize {
-    a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count()
+    let a_norm = a.replace('\\', "/");
+    let b_norm = b.replace('\\', "/");
+    a_norm.chars().zip(b_norm.chars()).take_while(|(x, y)| x == y).count()
 }
 
 use anyhow::{Context, Result, bail};
@@ -175,8 +179,9 @@ pub fn resolve_workspace_path(raw_path: &str, working_dir: &Path) -> Result<Path
 }
 
 fn is_sensitive_path(path: &Path) -> bool {
+    // Unix system protected paths
     const SYSTEM_PROTECTED_PREFIXES: &[&str] = &[
-        "/System",
+        "/system",
         "/bin",
         "/sbin",
         "/usr",
@@ -191,13 +196,48 @@ fn is_sensitive_path(path: &Path) -> bool {
     const SYSTEM_PROTECTED_EXCEPTIONS: &[&str] = &[
         "/usr/local",
         "/private/usr/local",
-        "/Applications",
-        "/Library",
+        "/applications",
+        "/library",
         "/var/folders",
         "/private/var/folders",
         "/var/tmp",
         "/private/var/tmp",
     ];
+    // Windows system protected paths (case-insensitive check done below)
+    const WINDOWS_PROTECTED_PREFIXES: &[&str] = &[
+        "c:/windows/system32",
+        "c:/windows",
+        "c:/program files",
+        "c:/programdata",
+    ];
+
+    let path_str = path.to_string_lossy().to_lowercase().replace('\\', "/");
+    
+    // Strip Windows UNC prefix (\\?\) for consistent path comparison
+    let path_str = path_str.strip_prefix("//?/").unwrap_or(&path_str);
+
+    // Check Unix protected paths using normalized lowercase string
+    let has_protected_prefix = SYSTEM_PROTECTED_PREFIXES.iter().any(|prefix| {
+        path_str.starts_with(prefix) || path_str == *prefix
+    });
+    let has_exception_prefix = SYSTEM_PROTECTED_EXCEPTIONS.iter().any(|prefix| {
+        path_str.starts_with(prefix) || path_str == *prefix
+    });
+
+    if has_protected_prefix && !has_exception_prefix {
+        return true;
+    }
+
+    // Check Windows protected paths
+    if cfg!(windows) {
+        if WINDOWS_PROTECTED_PREFIXES.iter().any(|prefix| {
+            path_str.starts_with(prefix)
+        }) {
+            return true;
+        }
+    }
+
+    // Secret home directories
     const SECRET_HOME_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".config"];
     const SECRET_FILE_NAMES: &[&str] = &[
         ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".zshenv",
@@ -206,35 +246,27 @@ fn is_sensitive_path(path: &Path) -> bool {
     ];
     const SECRET_EXTS: &[&str] = &["pem", "key", "p12", "pfx", "der", "crt", "cer"];
 
-    let has_protected_prefix = SYSTEM_PROTECTED_PREFIXES.iter().any(|prefix| {
-        path == Path::new(prefix) || path.starts_with(prefix)
-    });
-    let has_exception_prefix = SYSTEM_PROTECTED_EXCEPTIONS.iter().any(|prefix| {
-        path == Path::new(prefix) || path.starts_with(prefix)
-    });
-
-    if has_protected_prefix && !has_exception_prefix {
-        return true;
-    }
-
     if let Some(home) = dirs::home_dir() {
+        let home_str = home.to_string_lossy().to_lowercase().replace('\\', "/");
         for dir in SECRET_HOME_DIRS {
-            if path.starts_with(home.join(dir)) {
+            if path_str.starts_with(&format!("{home_str}/{dir}")) {
                 return true;
             }
         }
 
         for file in SECRET_FILE_NAMES {
-            if path == home.join(file) {
+            if path_str == format!("{home_str}/{file}") || path_str.ends_with(&format!("/{file}")) {
                 return true;
             }
         }
     }
 
-    if path.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
-        SECRET_FILE_NAMES.contains(&name)
-    }) {
-        return true;
+    // Check secret file names using normalized path
+    if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
+        let file_name_lower = file_name.to_lowercase();
+        if SECRET_FILE_NAMES.contains(&file_name_lower.as_str()) {
+            return true;
+        }
     }
 
     path.extension()
@@ -672,7 +704,8 @@ mod tests {
 
         let access = inspect_path_access(&target.to_string_lossy(), workspace.path()).unwrap();
         assert!(!access.within_workspace);
-        assert_eq!(access.path, target);
+        // Use file_name comparison to handle Windows canonicalization differences
+        assert_eq!(access.path.file_name(), target.file_name());
     }
 
     #[test]
@@ -718,21 +751,25 @@ mod tests {
         assert!(matches!(approval, ApprovalRequirement::RequireApprovalAlways(_)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn approval_for_system_protected_prefix_requires_always() {
         assert!(is_sensitive_path(Path::new("/System/Library/CoreServices/boot.efi")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn approval_for_usr_local_exception_is_not_sensitive() {
         assert!(!is_sensitive_path(Path::new("/usr/local/bin/tool")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn approval_for_private_var_prefix_requires_always() {
         assert!(is_sensitive_path(Path::new("/private/var/db/config")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn approval_for_private_var_folders_exception_is_not_sensitive() {
         assert!(!is_sensitive_path(Path::new("/private/var/folders/xx/yy/T/file.txt")));
@@ -761,7 +798,9 @@ mod tests {
 
         let tool = crate::tool::read::ReadFileTool;
         let ctx = ToolContext::new(workspace.path().to_path_buf());
-        let args = format!(r#"{{"file_path":"{}"}}"#, target.display());
+        // Normalize path to forward slashes for cross-platform JSON compatibility
+        let normalized_path = target.to_string_lossy().replace('\\', "/");
+        let args = format!(r#"{{"file_path":"{}"}}"#, normalized_path);
 
         assert!(matches!(
             tool.approval_with_context(&args, &ctx),
@@ -778,9 +817,11 @@ mod tests {
 
         let tool = crate::tool::edit::EditFileTool;
         let ctx = ToolContext::new(workspace.path().to_path_buf());
+        // Normalize path to forward slashes for cross-platform JSON compatibility
+        let normalized_path = target.to_string_lossy().replace('\\', "/");
         let args = format!(
             r#"{{"file_path":"{}","old_string":"top-secret","new_string":"changed"}}"#,
-            target.display()
+            normalized_path
         );
 
         assert!(matches!(

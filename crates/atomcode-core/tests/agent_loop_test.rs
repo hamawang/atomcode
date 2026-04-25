@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use futures::{Stream, StreamExt};
+use futures::Stream;
 
 use atomcode_core::agent::{AgentCommand, AgentEvent, AgentHandle, AgentLoop, AgentPhase};
 use atomcode_core::config::{Config, DatalogConfig, NotificationConfig};

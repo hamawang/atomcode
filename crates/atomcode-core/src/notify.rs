@@ -684,6 +684,7 @@ mod tests {
         assert_eq!(macos_terminal_bundle_id(Some(TerminalApp::Kitty)), Some("net.kovidgoyal.kitty"));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn missing_executable_lookup_returns_none() {
         assert!(find_executable_on_path("__atomcode_missing_notifier__").is_none());

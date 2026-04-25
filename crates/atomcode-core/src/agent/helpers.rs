@@ -352,11 +352,20 @@ mod tests {
 
     #[test]
     fn stream_timeout_is_summarized() {
+        let old = std::env::var("ATOMCODE_SHOW_RAW_API_ERROR").ok();
+        std::env::set_var("ATOMCODE_SHOW_RAW_API_ERROR", "0");
+
         assert_eq!(
             public_error_reason("Stream timeout: no event for 300s"),
             "模型响应超时"
         );
         assert!(public_error_message("Stream timeout: no event for 300s").contains("超时"));
+
+        if let Some(v) = old {
+            std::env::set_var("ATOMCODE_SHOW_RAW_API_ERROR", v);
+        } else {
+            std::env::remove_var("ATOMCODE_SHOW_RAW_API_ERROR");
+        }
     }
 
     #[test]
