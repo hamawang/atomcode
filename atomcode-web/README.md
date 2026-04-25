@@ -125,6 +125,42 @@ npm run lint
 npx tsc
 ```
 
+## Optimization Roadmap
+
+The following items have been identified through code review and are planned for future optimization:
+
+### P0 - Critical (Security)
+
+| # | Item | Description |
+|---|------|-------------|
+| 1 | API Key exposure | GET `/config` returns full `api_key` in plaintext; should mask (e.g., `sk-***abc`) |
+| 2 | CORS too permissive | `allow_origin(Any)` in daemon allows any origin; restrict to `localhost` / frontend domain |
+
+### P1 - Important (Security & Type Safety)
+
+| # | Item | Description |
+|---|------|-------------|
+| 3 | Path traversal in `/cd` | No validation that target path is within working directory |
+| 4 | TypeScript `any` types | ~20 `any` usages across `ChatInterface.tsx`, `SessionList.tsx`, etc.; replace with proper types |
+| 5 | Weak union types | `MessageInfo.role` is `string` → should be `'user' \| 'assistant' \| 'system'`; `ChatEvent.type` → discriminated union |
+| 6 | ModelConfig numeric bug | `value \|\| undefined` converts `0` to `undefined`; `parseInt` lacks NaN check |
+
+### P2 - Enhancement (Robustness & API Design)
+
+| # | Item | Description |
+|---|------|-------------|
+| 7 | No Error Boundary | React components lack ErrorBoundary; single component crash causes full white screen |
+| 8 | Inconsistent API responses | Error format varies across endpoints; non-RESTful routes (`/cd` → `/project/working-directory`); DELETE returns 200 instead of 204 |
+| 9 | Silent session truncation | `list_all_sessions` caps at 50 results with no pagination; frontend unaware |
+
+### P3 - Future (Architecture)
+
+| # | Item | Description |
+|---|------|-------------|
+| 10 | No authentication | All daemon endpoints are unauthenticated; need auth mechanism |
+| 11 | Hardcoded OAuth secret | `atomcode-tui/src/lib.rs` contains hardcoded OAuth client secret; externalize to config |
+| 12 | BypassAll permission mode | All tool calls use `BypassAll`; should support approval channels |
+
 ## License
 
 MIT License. See the main AtomCode LICENSE for details.
