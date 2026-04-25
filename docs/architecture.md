@@ -1,15 +1,18 @@
 # AtomCode Architecture — Module Map
 
-> 26,019 lines Rust | 4 crates | 70+ source files
+> 32,734 lines Rust (src) | 5 crates | 165+ source files | 2026-04-25 updated
 
 ## Crate Overview
 
-| Crate | Lines | Role |
-|-------|:-----:|------|
-| **atomcode-core** | 16,843 | Agent 引擎 — 工具、上下文、语义分析、LLM 通信 |
-| **atomcode-tui** | 7,793 | 终端 UI — 渲染、输入、主题、session 管理 |
-| **atomcode-cli** | 736 | CLI 入口 — 参数解析、OAuth 登录 |
-| **atomcode-daemon** | 647 | 后台服务 — HTTP API 服务（独立部署） |
+| Crate | Lines (src) | Lines (total) | Role |
+|-------|:-----:|:-----:|------|
+| **atomcode-core** | 32,734 | 36,253 | Agent 引擎 — 工具、上下文、语义分析、LLM 通信 |
+| **atomcode-tuix** | 15,059 | 15,059 | 扩展终端 UI — 渲染、事件循环、模态对话框 |
+| **atomcode-tui** | 9,929 | 9,929 | 终端 UI — 渲染、输入、主题、session 管理 |
+| **atomcode-daemon** | 1,891 | 1,891 | 后台服务 — HTTP API 服务（独立部署） |
+| **atomcode-cli** | 1,226 | 1,226 | CLI 入口 — 参数解析、OAuth 登录 |
+
+> **注**：2026-04 P0 重构已完成，`agent/mod.rs` 从 2549 行拆分为 5 个子模块，核心代码总量从 ~26,019 行增长至 ~32,734 行（src），功能持续扩展中。
 
 ---
 
@@ -17,13 +20,28 @@
 
 ### Agent 层 — 决策与编排
 
+> **P0 重构状态**：✅ 已完成（2026-04-25）。原 `agent/mod.rs`（2549 行 God Module）已拆分为以下子模块，入口文件精简至 42 行。
+
 | 模块 | 行数 | 职责 |
 |------|:----:|------|
-| `agent/mod.rs` | 2549 | **核心主循环** — start_turn、run_turn_loop、auto_compile、auto_diagnose、system prompt 构建、纪律检查、步数限制。（待拆分） |
-| `agent/task_classifier.rs` | 197 | **意图分类** — 用户消息分类为 BugFix/FollowUp/FeatureDev/Question/Command/SingleFileEdit，驱动 read-only 限制和 Analyze 前缀 |
-| `agent/knowledge.rs` | 179 | **跨 session 知识持久化** — 从 tool result 自动提取端口/密码，"记住这个"手动记录，存入 .atomcode/knowledge.md |
-| `agent/git_checkpoint.rs` | 71 | **Git 检查点** — git stash create 创建轻量备份，/undo 恢复 |
-| `agent/subtask_driver.rs` | ~100 | **子任务驱动** — 将计划拆为文件级子任务，auto_compile 通过后推进下一步 |
+| `agent/mod.rs` | 42 | **模块入口** — 模块声明、pub use 重导出、`use super::*` 导入 |
+| `agent/types.rs` | 330 | **类型定义** — AgentCommand/TurnStopReason/AgentEvent/AgentPhase/DisciplineState 等核心类型 |
+| `agent/construction.rs` | 179 | **构造函数** — AgentLoop::new() 工具注册、权限设置、渠道建立 |
+| `agent/loop_impl.rs` | 387 | **主循环** — run() 事件循环、handle_send_message() 消息预处理 |
+| `agent/turn_loop.rs` | 1050 | **多轮对话** — run_turn_loop、上下文压缩、完成检测、子代理分发 |
+| `agent/tool_dispatch.rs` | 566 | **工具分发** — forward_turn_event、post_process_tool_results、结果存储 |
+| `agent/helpers.rs` | 438 | **辅助函数** — 错误分类、路径搜索、配置重载判断、压缩状态构建 + 测试用例 |
+| `agent/execute.rs` | 358 | **执行逻辑** — 工具执行和结果处理 |
+| `agent/discipline.rs` | 341 | **纪律检查** — 步数限制、循环检测、重读警告 |
+| `agent/diagnose.rs` | 306 | **自动诊断** — 错误日志扫描、异常提取、代码定位 |
+| `agent/sub_agent.rs` | 299 | **子代理** — 子代理管理和任务分发 |
+| `agent/subtask_driver.rs` | 298 | **子任务驱动** — 将计划拆为文件级子任务，auto_compile 通过后推进下一步 |
+| `agent/verify.rs` | 242 | **验证** — 编译检查、语法验证 |
+| `agent/task_classifier.rs` | 231 | **意图分类** — 用户消息分类为 BugFix/FollowUp/FeatureDev/Question/Command/SingleFileEdit |
+| `agent/services.rs` | 189 | **服务检测** — dev server 检测、目录切换 |
+| `agent/knowledge.rs` | 140 | **跨 session 知识持久化** — 从 tool result 自动提取端口/密码，存入 .atomcode/knowledge.md |
+| `agent/prompt.rs` | 119 | **System Prompt** — 构建系统提示词 |
+| `agent/git_checkpoint.rs` | 73 | **Git 检查点** — git stash create 创建轻量备份，/undo 恢复 |
 
 ### 工具层 — 执行与安全
 
@@ -87,9 +105,19 @@
 | `provider/openai.rs` | 401 | **OpenAI 兼容 Provider** — OpenRouter/硅基流动/本地 API 通信 |
 | `provider/claude.rs` | 325 | **Anthropic Provider** — Claude API 通信 |
 | `provider/ollama.rs` | ~150 | **Ollama Provider** — 本地模型通信 |
+| `provider/retry.rs` | ~100 | **重试机制** — LLM 调用重试、退避策略 |
 | `session.rs` | 280 | **会话管理** — 保存/加载/恢复对话历史 |
 | `skill.rs` | 599 | **技能系统** — Markdown 技能文件加载、参数展开 |
 | `stream/mod.rs` | ~80 | **SSE 流解析** — LLM 响应流处理 |
+| `notify.rs` | ~400 | **通知系统** — 终端通知、系统通知、焦点检测 |
+| `auth/mod.rs` | ~200 | **认证** — OAuth 2.0 登录、Token 安全存储 |
+| `auth/oauth.rs` | ~600 | **OAuth 实现** — AtomGit OAuth 2.0、SSO 登录 |
+| `atomgit/client.rs` | ~400 | **AtomGit API** — Issue 管理、仓库操作 |
+| `coding_plan/` | ~1280 | **编码计划** — CodingPlan 集成、同步标记 |
+| `graph/` | ~1090 | **代码图谱** — AST 索引、持久化、解析 |
+| `input_history.rs` | ~100 | **输入历史** — 命令历史持久化 |
+| `self_update.rs` | ~100 | **自更新** — 版本检查、自动下载 |
+| `version_check.rs` | ~100 | **版本检测** — 最新版本查询 |
 
 ---
 
@@ -97,24 +125,44 @@
 
 | 模块 | 行数 | 职责 |
 |------|:----:|------|
-| `app.rs` | 2486 | **应用状态** — AppMode、事件处理、AgentEvent 转发、消息管理、命令分发 |
-| `lib.rs` | 516 | **TUI 启动** — ratatui 初始化、主循环、OAuth 处理 |
+| `app.rs` | ~1200 | **应用状态** — AppMode、事件处理、AgentEvent 转发、消息管理、命令分发 |
+| `lib.rs` | ~500 | **TUI 启动** — ratatui 初始化、主循环、OAuth 处理 |
 | `ui/mod.rs` | ~100 | **布局编排** — 三区布局（status bar + chat + input） |
-| `ui/chat_panel.rs` | 821 | **聊天渲染** — 消息显示、工具图标、diff 高亮、工具展开/折叠、spinner |
-| `ui/markdown.rs` | 541 | **Markdown 渲染** — pulldown-cmark + syntect 语法高亮 + CJK 间距 |
+| `ui/chat_panel.rs` | ~800 | **聊天渲染** — 消息显示、工具图标、diff 高亮、工具展开/折叠、spinner |
+| `ui/markdown.rs` | ~550 | **Markdown 渲染** — pulldown-cmark + syntect 语法高亮 + CJK 间距 |
 | `ui/input_box.rs` | ~200 | **输入框** — 多行编辑、自动换行、粘贴检测 |
 | `ui/status_bar.rs` | ~140 | **状态栏** — build ID、目录、session 名、turn 数、耗时、ctx 用量、模型名 |
 | `ui/theme.rs` | ~200 | **主题** — Dark/Light 双主题 + $COLORFGBG 自动检测 |
-| `ui/welcome.rs` | 267 | **欢迎页** — 首次启动引导 |
-| `ui/provider_panel.rs` | 417 | **Provider 管理** — 添加/编辑/删除 provider |
+| `ui/welcome.rs` | ~270 | **欢迎页** — 首次启动引导 |
+| `ui/provider_panel.rs` | ~420 | **Provider 管理** — 添加/编辑/删除 provider |
 | `ui/model_selector.rs` | ~100 | **模型选择** — 运行时切换模型 |
 | `ui/session_selector.rs` | ~100 | **会话选择** — /resume 恢复历史会话 |
 | `ui/slash_menu.rs` | ~80 | **斜杠命令菜单** — /clear /model /cd 等 |
-| `turn_log.rs` | 408 | **Datalog 记录** — 每轮对话写 Markdown 到 datalog/ 目录 |
-| `provider_manager.rs` | 495 | **Provider 向导** — 添加 provider 的交互式步骤 |
+| `ui/issue_input.rs` | ~100 | **Issue 输入** — Issue 编号输入和验证 |
+| `provider_manager.rs` | ~500 | **Provider 向导** — 添加 provider 的交互式步骤 |
 | `command.rs` | ~80 | **命令定义** — 斜杠命令注册 |
 | `event.rs` | ~50 | **终端事件** — 键盘/鼠标/resize 事件封装 |
-| `file_attach.rs` | 264 | **文件附件** — 拖拽/粘贴文件到输入框 |
+| `file_attach.rs` | ~260 | **文件附件** — 拖拽/粘贴文件到输入框 |
+| `project_context.rs` | ~200 | **项目上下文 UI** — 项目信息展示 |
+| `wecom_login.rs` | ~200 | **企业微信登录** — 企业微信 OAuth 流程 |
+
+---
+
+## atomcode-tuix 模块（扩展终端 UI）
+
+| 模块 | 行数 | 职责 |
+|------|:----:|------|
+| `render/` | ~5900 | **渲染引擎** — 单元格渲染、屏幕缓冲、主题渲染、异步渲染工作线程 |
+| `event_loop/` | ~3700 | **事件循环** — 终端事件监控、命令处理、焦点状态跟踪 |
+| `lib.rs` | ~500 | **库入口** — 公共类型导出、终端初始化 |
+| `state.rs` | ~300 | **状态管理** — 应用状态机、页面导航 |
+| `terminal.rs` | ~200 | **终端抽象** — 跨平台终端操作 |
+| `modals/` | ~1700 | **模态对话框** — 目录选择、Issue 向导、模型选择、Provider 向导、Session 选择 |
+| `input/` | ~860 | **输入处理** — 键盘输入读取、历史管理、键位映射 |
+| `think.rs` | ~200 | **思考模式** — AI 思考状态展示 |
+| `sanitize.rs` | ~100 | **输入清理** — 特殊字符处理和过滤 |
+| `platform.rs` | ~100 | **平台适配** — Windows/macOS/Linux 平台差异处理 |
+| `test_term.rs` | ~200 | **测试终端** — 渲染测试的 mock 终端 |
 
 ---
 

@@ -450,6 +450,14 @@ cargo install --path crates/atomcode-cli
 - **改进 UI** —— 渲染相关代码在 `crates/atomcode-tui/src/ui/`
 - **修 Bug** —— 到 [Issues](https://atomgit.com/atomgit_atomcode/atomcode/issues) 上挑一个
 
+## 文档
+
+- [架构文档](docs/architecture.md) — 详细架构指南（2026-04-25 更新）
+- [权限模型](docs/security/permission-model.md) — 统一权限系统
+- [P0 重构报告](../../docs/P0_REFACTORING_REPORT.md) — 核心模块重构结果
+- [技术评审报告](../../docs/TECHNICAL_REVIEW_REPORT.md) — 完整项目评审
+- [Windows 测试问题](../../docs/WINDOWS_TEST_ISSUES.md) — 跨平台测试注意事项
+
 ## 许可证
 
 MIT License。详见 [LICENSE](LICENSE)。

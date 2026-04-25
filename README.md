@@ -453,6 +453,14 @@ Contributions are welcome! AtomCode is in active development.
 - **Improve the UI** — rendering lives in `crates/atomcode-tui/src/ui/`
 - **Fix bugs** — check [Issues](https://atomgit.com/atomgit_atomcode/atomcode/issues) for open bugs
 
+## Documentation
+
+- [Architecture](docs/architecture.md) — Detailed architecture guide (updated 2026-04-25)
+- [Permission Model](docs/security/permission-model.md) — Unified permission system
+- [P0 Refactoring Report](../../docs/P0_REFACTORING_REPORT.md) — Core module refactoring results
+- [Technical Review Report](../../docs/TECHNICAL_REVIEW_REPORT.md) — Full project review
+- [Windows Test Issues](../../docs/WINDOWS_TEST_ISSUES.md) — Cross-platform testing notes
+
 ## License
 
 MIT License. See [LICENSE](LICENSE) for details.
