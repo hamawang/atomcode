@@ -191,6 +191,7 @@ pub(crate) struct DisciplineState {
     pub last_known_files: usize,
     pub targeted_read_count: usize,
     pub last_targeted_reads: usize,
+    #[allow(dead_code)]
     pub verify_injected: bool,
     pub model_produced_text: bool,
     pub silent_tool_rounds: usize,
