@@ -228,6 +228,7 @@ mod tests {
                         name: "grep".into(),
                         arguments: "{\"pattern\":\"foo\"}".into(),
                     }],
+                    reasoning_content: None,
                 },
             },
             Message {
@@ -285,6 +286,7 @@ mod tests {
                     name: "read_file".into(),
                     arguments: "{\"path\":\"src/main.rs\"}".into(),
                 }],
+                reasoning_content: None,
             },
         }];
 

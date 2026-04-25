@@ -13,7 +13,7 @@ use crate::conversation::message::{Message, MessageContent, Role};
 use crate::stream::StreamEvent;
 use crate::tool::ToolDef;
 
-use super::LlmProvider;
+use super::{LlmProvider, ReasoningPolicy};
 
 pub struct OpenAiProvider {
     client: Client,
@@ -21,6 +21,15 @@ pub struct OpenAiProvider {
     model: String,
     base_url: String,
     max_tokens: usize,
+    /// Kimi-family thinking knob: `thinking.type` in the request body.
+    /// Only emitted when the user configures it so other gateways do not
+    /// see unexpected top-level fields.
+    thinking_type: Option<String>,
+    /// Kimi K2.6 preserved-thinking knob: `thinking.keep`.
+    thinking_keep: Option<String>,
+    /// Optional user override for whether historical `reasoning_content`
+    /// should be echoed back to the provider.
+    reasoning_history_override: Option<ReasoningPolicy>,
 }
 
 impl OpenAiProvider {
@@ -29,6 +38,19 @@ impl OpenAiProvider {
             .api_key
             .clone()
             .context("OpenAI provider requires an api_key")?;
+        let reasoning_history_override = match config.reasoning_history.as_deref() {
+            None => None,
+            Some(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "include" => Some(ReasoningPolicy::Include),
+                "exclude" => Some(ReasoningPolicy::Exclude),
+                other => anyhow::bail!(
+                    "Invalid `reasoning_history` value {:?} for provider type '{}' — \
+                     expected \"include\" or \"exclude\" (unset = use auto-detect)",
+                    other,
+                    config.provider_type,
+                ),
+            },
+        };
         Ok(Self {
             client: super::build_http_client(config.user_agent.as_deref()),
             api_key,
@@ -42,10 +64,53 @@ impl OpenAiProvider {
             max_tokens: config
                 .max_tokens
                 .unwrap_or((config.context_window / 4).clamp(8_000, 16_384)),
+            thinking_type: config.thinking_type.clone(),
+            thinking_keep: config.thinking_keep.clone(),
+            reasoning_history_override,
         })
     }
 
-    fn format_messages(messages: &[Message]) -> Vec<serde_json::Value> {
+    fn derive_reasoning_policy(model: &str, base_url: &str) -> ReasoningPolicy {
+        let model = model.to_ascii_lowercase();
+        let base_url = base_url.to_ascii_lowercase();
+        if model.contains("deepseek-reasoner") || model.contains("deepseek-r1") {
+            return ReasoningPolicy::Exclude;
+        }
+        if model.contains("deepseek-v4") {
+            return ReasoningPolicy::Include;
+        }
+        if model.starts_with("kimi-")
+            || model.starts_with("moonshot")
+            || base_url.contains("moonshot")
+            || base_url.contains("kimi")
+        {
+            return ReasoningPolicy::Include;
+        }
+        ReasoningPolicy::Exclude
+    }
+
+    fn thinking_body_value(
+        thinking_type: Option<&str>,
+        thinking_keep: Option<&str>,
+    ) -> Option<serde_json::Value> {
+        if thinking_type.is_none() && thinking_keep.is_none() {
+            return None;
+        }
+
+        let mut obj = serde_json::Map::new();
+        if let Some(t) = thinking_type {
+            obj.insert("type".into(), json!(t));
+        }
+        if let Some(k) = thinking_keep {
+            obj.insert("keep".into(), json!(k));
+        }
+        Some(serde_json::Value::Object(obj))
+    }
+
+    fn format_messages(
+        messages: &[Message],
+        reasoning_policy: ReasoningPolicy,
+    ) -> Vec<serde_json::Value> {
         messages
             .iter()
             .filter_map(|m| {
@@ -65,21 +130,46 @@ impl OpenAiProvider {
                         if s.trim().is_empty() {
                             return None;
                         }
-                        Some(json!({"role": role, "content": s}))
+                        let mut obj = json!({"role": role, "content": s});
+                        if matches!(m.role, Role::Assistant)
+                            && matches!(reasoning_policy, ReasoningPolicy::Include)
+                        {
+                            obj["reasoning_content"] = json!("(no reasoning recorded)");
+                        }
+                        Some(obj)
                     }
-                    MessageContent::AssistantWithToolCalls { text, tool_calls } => {
+                    MessageContent::AssistantWithToolCalls {
+                        text,
+                        tool_calls,
+                        reasoning_content,
+                    } => {
                         if tool_calls.is_empty() {
                             // No tool calls — send as plain assistant text
                             let t = text.as_deref().unwrap_or("");
                             if t.is_empty() {
                                 return None;
                             }
-                            return Some(json!({"role": "assistant", "content": t}));
+                            let mut obj = json!({"role": "assistant", "content": t});
+                            if matches!(reasoning_policy, ReasoningPolicy::Include) {
+                                let echo = reasoning_content
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("(no reasoning recorded)");
+                                obj["reasoning_content"] = json!(echo);
+                            }
+                            return Some(obj);
                         }
                         let mut msg = json!({"role": "assistant"});
                         // Always include content field — some APIs (DeepSeek/SiliconFlow)
                         // reject messages without it even when tool_calls is present.
                         msg["content"] = json!(text.as_deref().unwrap_or(""));
+                        if matches!(reasoning_policy, ReasoningPolicy::Include) {
+                            let echo = reasoning_content
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("(no reasoning recorded)");
+                            msg["reasoning_content"] = json!(echo);
+                        }
                         msg["tool_calls"] = json!(tool_calls
                             .iter()
                             .map(|tc| {
@@ -142,10 +232,11 @@ impl OpenAiProvider {
         max_tokens: usize,
         messages: &[Message],
         tools: Option<&[ToolDef]>,
+        reasoning_policy: ReasoningPolicy,
     ) -> serde_json::Value {
         let mut body = json!({
             "model": model,
-            "messages": Self::format_messages(messages),
+            "messages": Self::format_messages(messages, reasoning_policy),
             "stream": true,
             "stream_options": { "include_usage": true },
             "max_tokens": max_tokens,
@@ -228,6 +319,25 @@ struct DeltaFunction {
     arguments: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct ChatCompletionResponse {
+    #[serde(default)]
+    choices: Vec<ResponseChoice>,
+    usage: Option<ChunkUsage>,
+}
+
+#[derive(Deserialize)]
+struct ResponseChoice {
+    message: Option<ResponseMessage>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ResponseMessage {
+    content: Option<String>,
+    reasoning_content: Option<String>,
+}
+
 #[async_trait]
 impl LlmProvider for OpenAiProvider {
     fn chat_stream(
@@ -236,7 +346,19 @@ impl LlmProvider for OpenAiProvider {
         tools: Option<&[ToolDef]>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>> {
         let url = normalize_base_url(&self.base_url);
-        let body = Self::build_request_body(&self.model, self.max_tokens, messages, tools);
+        let mut body = Self::build_request_body(
+            &self.model,
+            self.max_tokens,
+            messages,
+            tools,
+            self.reasoning_history_policy(),
+        );
+
+        if let Some(thinking) =
+            Self::thinking_body_value(self.thinking_type.as_deref(), self.thinking_keep.as_deref())
+        {
+            body["thinking"] = thinking;
+        }
 
         let request = self
             .client
@@ -276,6 +398,9 @@ impl LlmProvider for OpenAiProvider {
             // Track the last usage report — some providers (DeepSeek) send cumulative
             // usage in every chunk, so we only emit the final value.
             let mut last_usage: Option<crate::stream::TokenUsage> = None;
+            let mut saw_data_line = false;
+            let mut saw_valid_chunk = false;
+            let mut invalid_chunk_samples: Vec<String> = Vec::new();
 
             loop {
                 // 120s idle timeout: if no data arrives for 2 minutes, treat as dead connection.
@@ -310,6 +435,7 @@ impl LlmProvider for OpenAiProvider {
                     buffer = buffer[pos + 1..].to_string();
 
                     if line.starts_with("data:") {
+                        saw_data_line = true;
                         let data = line.strip_prefix("data:").unwrap().trim();
                         if data == "[DONE]" {
                             if let Some(usage) = last_usage.take() {
@@ -319,6 +445,7 @@ impl LlmProvider for OpenAiProvider {
                             return;
                         }
                         if let Ok(chunk) = serde_json::from_str::<ChatChunk>(data) {
+                            saw_valid_chunk = true;
                             // Store usage — don't emit yet. Some providers send cumulative
                             // usage in multiple chunks; we only want the final value.
                             if let Some(usage) = &chunk.usage {
@@ -434,9 +561,42 @@ impl LlmProvider for OpenAiProvider {
                                     }
                                 }
                             }
+                        } else if invalid_chunk_samples.len() < 3 && !data.is_empty() {
+                            invalid_chunk_samples.push(sample_for_error(data));
                         }
                     }
                 }
+            }
+
+            let tail = buffer.trim();
+            if !tail.is_empty() {
+                if let Some(events) = parse_nonstream_response(tail) {
+                    for event in events {
+                        let _ = tx.send(Ok(event));
+                    }
+                    return;
+                }
+            }
+
+            if saw_data_line && !saw_valid_chunk {
+                let detail = if invalid_chunk_samples.is_empty() {
+                    "no chunk could be parsed".to_string()
+                } else {
+                    format!("samples: {}", invalid_chunk_samples.join(" | "))
+                };
+                let _ = tx.send(Ok(StreamEvent::Error(format!(
+                    "Provider returned an unparseable OpenAI-compatible stream ({})",
+                    detail
+                ))));
+                return;
+            }
+
+            if !tail.is_empty() {
+                let _ = tx.send(Ok(StreamEvent::Error(format!(
+                    "Provider returned a non-SSE response AtomCode could not parse: {}",
+                    sample_for_error(tail)
+                ))));
+                return;
             }
 
             let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
@@ -449,6 +609,13 @@ impl LlmProvider for OpenAiProvider {
 
     fn model_name(&self) -> &str {
         &self.model
+    }
+
+    fn reasoning_history_policy(&self) -> ReasoningPolicy {
+        if let Some(policy) = self.reasoning_history_override {
+            return policy;
+        }
+        Self::derive_reasoning_policy(&self.model, &self.base_url)
     }
 }
 
@@ -568,12 +735,110 @@ fn normalize_base_url(base: &str) -> String {
     }
 }
 
+fn parse_nonstream_response(body: &str) -> Option<Vec<StreamEvent>> {
+    let response: ChatCompletionResponse = serde_json::from_str(body).ok()?;
+    let mut events = Vec::new();
+
+    if let Some(usage) = response.usage {
+        let cached = usage
+            .prompt_cache_hit_tokens
+            .or(usage.cached_tokens)
+            .or_else(|| {
+                usage
+                    .prompt_tokens_details
+                    .as_ref()
+                    .and_then(|d| d.cached_tokens)
+            })
+            .unwrap_or(0);
+        events.push(StreamEvent::Usage(crate::stream::TokenUsage {
+            prompt_tokens: usage.prompt_tokens.unwrap_or(0),
+            completion_tokens: usage.completion_tokens.unwrap_or(0),
+            cached_tokens: cached,
+        }));
+    }
+
+    for choice in response.choices {
+        if let Some(message) = choice.message {
+            if let Some(content) = message.content {
+                if !content.is_empty() {
+                    events.push(StreamEvent::Delta(content));
+                }
+            }
+            if let Some(reasoning) = message.reasoning_content {
+                if !reasoning.is_empty() {
+                    events.push(StreamEvent::Reasoning(reasoning));
+                }
+            }
+        }
+
+        let truncated = matches!(
+            choice.finish_reason.as_deref(),
+            Some("length") | Some("max_tokens")
+        );
+        events.push(StreamEvent::Done { truncated });
+    }
+
+    if events.is_empty() {
+        None
+    } else {
+        Some(events)
+    }
+}
+
+fn sample_for_error(s: &str) -> String {
+    let compact = s.replace('\n', "\\n");
+    let mut sample: String = compact.chars().take(160).collect();
+    if compact.chars().count() > 160 {
+        sample.push_str("...");
+    }
+    sample
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tool::result_store::ToolResultRef;
     use crate::tool::{ToolCall, ToolResult};
     use serde_json::json;
+
+    #[test]
+    fn parses_nonstream_text_response() {
+        let body = r#"{
+          "choices": [
+            {
+              "message": { "content": "hello" },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": { "prompt_tokens": 11, "completion_tokens": 3 }
+        }"#;
+
+        let events = parse_nonstream_response(body).expect("should parse non-stream response");
+        assert!(matches!(events[0], StreamEvent::Usage(_)));
+        assert!(matches!(events[1], StreamEvent::Delta(ref s) if s == "hello"));
+        assert!(matches!(events[2], StreamEvent::Done { truncated: false }));
+    }
+
+    #[test]
+    fn parses_nonstream_reasoning_only_response() {
+        let body = r#"{
+          "choices": [
+            {
+              "message": { "reasoning_content": "thinking" },
+              "finish_reason": "length"
+            }
+          ]
+        }"#;
+
+        let events = parse_nonstream_response(body).expect("should parse non-stream response");
+        assert!(matches!(events[0], StreamEvent::Reasoning(ref s) if s == "thinking"));
+        assert!(matches!(events[1], StreamEvent::Done { truncated: true }));
+    }
+
+    #[test]
+    fn sample_for_error_flattens_newlines() {
+        assert_eq!(sample_for_error("a\nb"), "a\\nb");
+    }
 
     #[test]
     fn normalize_base_url_bare_host() {
@@ -650,17 +915,23 @@ mod tests {
 
     #[test]
     fn format_messages_skips_empty_text() {
-        let formatted = OpenAiProvider::format_messages(&[Message::new(Role::User, "   \n\t  ")]);
+        let formatted = OpenAiProvider::format_messages(
+            &[Message::new(Role::User, "   \n\t  ")],
+            ReasoningPolicy::Exclude,
+        );
 
         assert!(formatted.is_empty());
     }
 
     #[test]
     fn format_messages_skips_tool_with_plain_text() {
-        let formatted = OpenAiProvider::format_messages(&[Message {
-            role: Role::Tool,
-            content: MessageContent::Text("ignored".into()),
-        }]);
+        let formatted = OpenAiProvider::format_messages(
+            &[Message {
+                role: Role::Tool,
+                content: MessageContent::Text("ignored".into()),
+            }],
+            ReasoningPolicy::Exclude,
+        );
 
         assert!(formatted.is_empty());
     }
@@ -686,24 +957,31 @@ mod tests {
             }),
         };
 
-        let formatted = OpenAiProvider::format_messages(&[tool_result, tool_result_ref]);
+        let formatted = OpenAiProvider::format_messages(
+            &[tool_result, tool_result_ref],
+            ReasoningPolicy::Exclude,
+        );
 
         assert!(formatted.is_empty());
     }
 
     #[test]
     fn format_messages_assistant_with_tool_calls_text_none() {
-        let formatted = OpenAiProvider::format_messages(&[Message {
-            role: Role::Assistant,
-            content: MessageContent::AssistantWithToolCalls {
-                text: None,
-                tool_calls: vec![ToolCall {
-                    id: "call_1".into(),
-                    name: "read_file".into(),
-                    arguments: "{\"path\":\"src/main.rs\"}".into(),
-                }],
-            },
-        }]);
+        let formatted = OpenAiProvider::format_messages(
+            &[Message {
+                role: Role::Assistant,
+                content: MessageContent::AssistantWithToolCalls {
+                    text: None,
+                    tool_calls: vec![ToolCall {
+                        id: "call_1".into(),
+                        name: "read_file".into(),
+                        arguments: "{\"path\":\"src/main.rs\"}".into(),
+                    }],
+                    reasoning_content: None,
+                },
+            }],
+            ReasoningPolicy::Exclude,
+        );
 
         assert_eq!(formatted.len(), 1);
         assert_eq!(formatted[0]["role"], "assistant");
@@ -728,6 +1006,7 @@ mod tests {
                         name: "read_file".into(),
                         arguments: "```json\n{\"path\":\"src/main.rs\",}\n```".into(),
                     }],
+                    reasoning_content: None,
                 },
             },
             Message {
@@ -740,7 +1019,7 @@ mod tests {
             },
         ];
 
-        let formatted = OpenAiProvider::format_messages(&messages);
+        let formatted = OpenAiProvider::format_messages(&messages, ReasoningPolicy::Exclude);
 
         assert_eq!(formatted.len(), 4);
         assert_eq!(formatted[0], json!({"role": "system", "content": "system"}));
@@ -774,7 +1053,7 @@ mod tests {
             }),
         }];
 
-        let formatted = OpenAiProvider::format_messages(&messages);
+        let formatted = OpenAiProvider::format_messages(&messages, ReasoningPolicy::Exclude);
 
         assert_eq!(
             formatted,
@@ -787,6 +1066,250 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_policy_moonshot_kimi_routes_to_include() {
+        assert_eq!(
+            OpenAiProvider::derive_reasoning_policy(
+                "kimi-k2-thinking",
+                "https://api.moonshot.cn/v1"
+            ),
+            ReasoningPolicy::Include,
+        );
+        assert_eq!(
+            OpenAiProvider::derive_reasoning_policy("kimi-k2.6", "https://api.kimi.com/v1"),
+            ReasoningPolicy::Include,
+        );
+    }
+
+    #[test]
+    fn reasoning_policy_deepseek_reasoner_routes_to_exclude() {
+        assert_eq!(
+            OpenAiProvider::derive_reasoning_policy(
+                "deepseek-reasoner",
+                "https://api.deepseek.com/v1"
+            ),
+            ReasoningPolicy::Exclude,
+        );
+        assert_eq!(
+            OpenAiProvider::derive_reasoning_policy("deepseek-r1", "https://api.deepseek.com/v1"),
+            ReasoningPolicy::Exclude,
+        );
+    }
+
+    #[test]
+    fn reasoning_policy_deepseek_v4_routes_to_include() {
+        assert_eq!(
+            OpenAiProvider::derive_reasoning_policy("deepseek-v4-pro", "https://api.deepseek.com"),
+            ReasoningPolicy::Include,
+        );
+        assert_eq!(
+            OpenAiProvider::derive_reasoning_policy("deepseek-v4", "https://api.deepseek.com"),
+            ReasoningPolicy::Include,
+        );
+    }
+
+    #[test]
+    fn reasoning_history_config_override_wins_over_heuristic() {
+        let cfg = ProviderConfig {
+            provider_type: "openai".into(),
+            api_key: Some("sk-test".into()),
+            model: "deepseek-v4-pro".into(),
+            base_url: Some("https://api.deepseek.com".into()),
+            system_prompt: None,
+            user_agent: None,
+            context_window: 128_000,
+            max_tokens: None,
+            thinking_type: None,
+            thinking_keep: None,
+            reasoning_history: Some("exclude".into()),
+            ephemeral: false,
+        };
+        let p = OpenAiProvider::new(&cfg).expect("provider builds");
+        assert_eq!(p.reasoning_history_policy(), ReasoningPolicy::Exclude);
+
+        let cfg_inc = ProviderConfig {
+            model: "gpt-4o".into(),
+            base_url: Some("https://api.openai.com/v1".into()),
+            reasoning_history: Some("include".into()),
+            ..cfg
+        };
+        let p2 = OpenAiProvider::new(&cfg_inc).expect("provider builds");
+        assert_eq!(p2.reasoning_history_policy(), ReasoningPolicy::Include);
+    }
+
+    #[test]
+    fn reasoning_history_config_invalid_value_fails_fast() {
+        let cfg = ProviderConfig {
+            provider_type: "openai".into(),
+            api_key: Some("sk-test".into()),
+            model: "gpt-4o".into(),
+            base_url: Some("https://api.openai.com/v1".into()),
+            system_prompt: None,
+            user_agent: None,
+            context_window: 128_000,
+            max_tokens: None,
+            thinking_type: None,
+            thinking_keep: None,
+            reasoning_history: Some("always".into()),
+            ephemeral: false,
+        };
+        let err = match OpenAiProvider::new(&cfg) {
+            Err(e) => e,
+            Ok(_) => panic!("bad reasoning_history value must reject"),
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("reasoning_history") && msg.contains("always"),
+            "error must name the bad field and value, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn reasoning_policy_default_is_exclude() {
+        assert_eq!(
+            OpenAiProvider::derive_reasoning_policy("gpt-4o", "https://api.openai.com/v1"),
+            ReasoningPolicy::Exclude,
+        );
+        assert_eq!(
+            OpenAiProvider::derive_reasoning_policy("some-custom-model", "https://example.com/v1"),
+            ReasoningPolicy::Exclude,
+        );
+    }
+
+    fn atc_message(reasoning: Option<&str>) -> Message {
+        Message {
+            role: Role::Assistant,
+            content: MessageContent::AssistantWithToolCalls {
+                text: Some("ok".into()),
+                tool_calls: vec![ToolCall {
+                    id: "c1".into(),
+                    name: "bash".into(),
+                    arguments: "{}".into(),
+                }],
+                reasoning_content: reasoning.map(|s| s.to_string()),
+            },
+        }
+    }
+
+    #[test]
+    fn format_messages_include_with_some_reasoning_emits_field() {
+        let msgs = vec![atc_message(Some("thinking text"))];
+        let out = OpenAiProvider::format_messages(&msgs, ReasoningPolicy::Include);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["reasoning_content"], "thinking text");
+    }
+
+    #[test]
+    fn format_messages_include_with_none_reasoning_emits_placeholder() {
+        let msgs = vec![atc_message(None)];
+        let out = OpenAiProvider::format_messages(&msgs, ReasoningPolicy::Include);
+        let rc = out[0]["reasoning_content"].as_str().unwrap();
+        assert!(!rc.is_empty(), "placeholder must be non-empty");
+    }
+
+    #[test]
+    fn format_messages_include_with_empty_string_reasoning_emits_placeholder() {
+        let msgs = vec![atc_message(Some(""))];
+        let out = OpenAiProvider::format_messages(&msgs, ReasoningPolicy::Include);
+        let rc = out[0]["reasoning_content"].as_str().unwrap();
+        assert!(
+            !rc.is_empty(),
+            "placeholder must replace empty-string reasoning"
+        );
+    }
+
+    #[test]
+    fn format_messages_include_assistant_text_emits_reasoning_content() {
+        let msgs = vec![Message {
+            role: Role::Assistant,
+            content: MessageContent::Text("当前系统时间是 …".into()),
+        }];
+        let out = OpenAiProvider::format_messages(&msgs, ReasoningPolicy::Include);
+        assert_eq!(out.len(), 1);
+        let rc = out[0]["reasoning_content"].as_str();
+        assert!(
+            rc.map_or(false, |s| !s.is_empty()),
+            "assistant text under Include must carry reasoning_content, got: {}",
+            out[0]
+        );
+
+        let out_ex = OpenAiProvider::format_messages(&msgs, ReasoningPolicy::Exclude);
+        assert!(
+            out_ex[0]
+                .as_object()
+                .unwrap()
+                .get("reasoning_content")
+                .is_none(),
+            "Exclude must not add reasoning_content to assistant text, got: {}",
+            out_ex[0]
+        );
+    }
+
+    #[test]
+    fn format_messages_exclude_omits_reasoning_content_key() {
+        let msgs = vec![atc_message(Some("should be stripped"))];
+        let out = OpenAiProvider::format_messages(&msgs, ReasoningPolicy::Exclude);
+        assert!(
+            out[0]
+                .as_object()
+                .unwrap()
+                .get("reasoning_content")
+                .is_none(),
+            "reasoning_content key must be absent under Exclude, got: {}",
+            out[0]
+        );
+    }
+
+    #[test]
+    fn thinking_body_none_when_both_unset() {
+        assert!(OpenAiProvider::thinking_body_value(None, None).is_none());
+    }
+
+    #[test]
+    fn thinking_body_disabled_emits_type_only() {
+        let out = OpenAiProvider::thinking_body_value(Some("disabled"), None).unwrap();
+        assert_eq!(out, serde_json::json!({"type": "disabled"}));
+    }
+
+    #[test]
+    fn thinking_body_enabled_with_keep_all() {
+        let out = OpenAiProvider::thinking_body_value(Some("enabled"), Some("all")).unwrap();
+        assert_eq!(out, serde_json::json!({"type": "enabled", "keep": "all"}));
+    }
+
+    #[test]
+    fn thinking_fields_roundtrip_via_toml_provider_config() {
+        let toml = r#"
+            type = "openai"
+            model = "kimi-k2.6"
+            base_url = "https://api.moonshot.cn/v1"
+            api_key = "sk-x"
+            thinking_type = "enabled"
+            thinking_keep = "all"
+        "#;
+        let cfg: ProviderConfig = toml::from_str(toml).expect("TOML parse");
+        assert_eq!(cfg.thinking_type.as_deref(), Some("enabled"));
+        assert_eq!(cfg.thinking_keep.as_deref(), Some("all"));
+    }
+
+    #[test]
+    fn old_jsonl_without_reasoning_content_still_deserializes() {
+        let old = r#"{"AssistantWithToolCalls":{"text":"hi","tool_calls":[]}}"#;
+        let parsed: MessageContent = serde_json::from_str(old)
+            .expect("old-format AssistantWithToolCalls should deserialize");
+        match parsed {
+            MessageContent::AssistantWithToolCalls {
+                text,
+                reasoning_content,
+                ..
+            } => {
+                assert_eq!(text.as_deref(), Some("hi"));
+                assert!(reasoning_content.is_none());
+            }
+            other => panic!("unexpected variant: {:?}", other),
+        }
+    }
+
+    #[test]
     fn build_request_body_includes_tools_only_when_present() {
         let messages = vec![Message::new(Role::User, "hello")];
         let tools = vec![ToolDef {
@@ -795,9 +1318,20 @@ mod tests {
             parameters: json!({"type": "object"}),
         }];
 
-        let with_tools =
-            OpenAiProvider::build_request_body("gpt-4.1", 8192, &messages, Some(&tools));
-        let without_tools = OpenAiProvider::build_request_body("gpt-4.1", 8192, &messages, None);
+        let with_tools = OpenAiProvider::build_request_body(
+            "gpt-4.1",
+            8192,
+            &messages,
+            Some(&tools),
+            ReasoningPolicy::Exclude,
+        );
+        let without_tools = OpenAiProvider::build_request_body(
+            "gpt-4.1",
+            8192,
+            &messages,
+            None,
+            ReasoningPolicy::Exclude,
+        );
 
         assert_eq!(with_tools["model"], "gpt-4.1");
         assert_eq!(with_tools["max_tokens"], 8192);
@@ -813,7 +1347,13 @@ mod tests {
     #[test]
     fn build_request_body_includes_stream_options() {
         let messages = vec![Message::new(Role::User, "hello")];
-        let body = OpenAiProvider::build_request_body("gpt-4.1", 8192, &messages, None);
+        let body = OpenAiProvider::build_request_body(
+            "gpt-4.1",
+            8192,
+            &messages,
+            None,
+            ReasoningPolicy::Exclude,
+        );
 
         assert_eq!(body["stream"], true);
         assert_eq!(body["stream_options"]["include_usage"], true);
@@ -824,7 +1364,13 @@ mod tests {
         let messages = vec![Message::new(Role::User, "hello")];
         let tools: [ToolDef; 0] = [];
 
-        let body = OpenAiProvider::build_request_body("gpt-4.1", 8192, &messages, Some(&tools));
+        let body = OpenAiProvider::build_request_body(
+            "gpt-4.1",
+            8192,
+            &messages,
+            Some(&tools),
+            ReasoningPolicy::Exclude,
+        );
 
         assert!(body.get("tools").is_none());
     }
