@@ -3413,6 +3413,7 @@ fn handle_agent_event(
             }
         }
         AgentEvent::SubAgentProgress { .. } => {}
+        AgentEvent::ReasoningDelta(_) => {}
         AgentEvent::BackgroundComplete {
             summary,
             files_edited,

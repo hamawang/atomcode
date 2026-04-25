@@ -1500,6 +1500,7 @@ async fn run_headless(
                     eprintln!("[sub-agent] {} {}", file, status);
                 }
             }
+            AgentEvent::ReasoningDelta(_) => {}
             AgentEvent::BackgroundComplete {
                 summary,
                 files_edited,

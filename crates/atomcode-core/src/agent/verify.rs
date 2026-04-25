@@ -83,7 +83,7 @@ impl AgentLoop {
         );
         // Inject as assistant thought + will trigger another LLM call
         self.conversation.push_delta(&verify_msg);
-        self.conversation.finalize_stream();
+        self.conversation.finalize_stream(None);
     }
 
     /// Legacy auto-compile verification — DISABLED since Phase 4.2.

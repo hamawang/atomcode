@@ -294,6 +294,9 @@ pub struct MessageInfo {
     /// Artifacts detected in this message (code blocks, HTML files, etc.)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifacts: Option<Vec<ArtifactInfo>>,
+    /// Thinking/reasoning content from thinking models (DeepSeek-R1, Kimi K2, etc.)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
 }
 
 impl From<&atomcode_core::conversation::message::Message> for MessageInfo {
@@ -305,15 +308,15 @@ impl From<&atomcode_core::conversation::message::Message> for MessageInfo {
             atomcode_core::conversation::message::Role::Tool => "tool",
         };
 
-        let (content, tool_calls, tool_result, artifacts) = match &msg.content {
+        let (content, tool_calls, tool_result, artifacts, reasoning_content) = match &msg.content {
             atomcode_core::conversation::message::MessageContent::Text(s) => {
                 // No artifacts from plain text messages (code blocks not extracted)
-                (s.clone(), None, None, None)
+                (s.clone(), None, None, None, None)
             }
             atomcode_core::conversation::message::MessageContent::AssistantWithToolCalls {
                 text,
                 tool_calls,
-                ..
+                reasoning_content,
             } => {
                 let calls: Vec<ToolCallInfo> = tool_calls
                     .iter()
@@ -332,6 +335,7 @@ impl From<&atomcode_core::conversation::message::Message> for MessageInfo {
                     Some(calls),
                     None,
                     artifacts,
+                    reasoning_content.clone(),
                 )
             }
             atomcode_core::conversation::message::MessageContent::ToolResult(r) => {
@@ -351,20 +355,15 @@ impl From<&atomcode_core::conversation::message::Message> for MessageInfo {
                         line_count: lines,
                     }),
                     None,
+                    None,
                 )
             }
             atomcode_core::conversation::message::MessageContent::ToolResultRef(r) => {
-                (r.summary.clone(), None, None, None)
+                (r.summary.clone(), None, None, None, None)
             }
         };
 
-        Self {
-            role: role.to_string(),
-            content,
-            tool_calls,
-            tool_result,
-            artifacts,
-        }
+        Self { role: role.to_string(), content, tool_calls, tool_result, artifacts, reasoning_content }
     }
 }
 
@@ -857,10 +856,10 @@ fn list_all_sessions() -> std::io::Result<Vec<SessionMetaWithProject>> {
                     let file_size = session_file.metadata().map(|m| m.len()).unwrap_or(0);
                     if let Ok(json) = std::fs::read_to_string(&file_path) {
                         if let Ok(session) = serde_json::from_str::<Session>(&json) {
-                            // Skip empty sessions (no messages)
-                            if session.messages.is_empty() {
-                                continue;
-                            }
+                            // DON'T skip empty sessions - newly created sessions have no messages yet
+                            // if session.messages.is_empty() {
+                            //     continue;
+                            // }
                             let mut meta = SessionMeta::from(&session);
                             meta.file_size = file_size;
                             all_sessions.push(SessionMetaWithProject {
@@ -1076,46 +1075,66 @@ async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> impl IntoResponse {
+    println!("[create_session] Received request: {:?}", req);
+    
     // Determine working directory
     let working_dir = match req.working_dir {
-        Some(dir) => dir,
+        Some(dir) => {
+            println!("[create_session] Using working directory from request: {:?}", dir);
+            dir
+        }
         None => {
             // Use current project's working directory
             let project = state.project.read().await;
+            println!("[create_session] Using project working directory: {:?}", project.working_dir);
             project.working_dir.clone()
         }
     };
 
     // Ensure working directory exists
-    if !working_dir.exists() {
+    let working_dir = if !working_dir.exists() {
+        println!("[create_session] Working directory does not exist: {:?}", working_dir);
         // Create atomchat directory in user's home if default
         let home = atomcode_core::tool::real_home_dir().unwrap_or_else(|| PathBuf::from("."));
         let atomchat_dir = home.join("atomchat");
+        println!("[create_session] Trying fallback directory: {:?}", atomchat_dir);
         if atomchat_dir.exists() || std::fs::create_dir_all(&atomchat_dir).is_ok() {
-            // Use atomchat directory as working dir
+            println!("[create_session] Using fallback directory: {:?}", atomchat_dir);
+            atomchat_dir
         } else {
-            let msg = format!("Working directory does not exist: {:?}", working_dir);
+            let msg = format!("Working directory does not exist and failed to create fallback: {:?}", working_dir);
+            eprintln!("[create_session] Error: {}", msg);
             return (StatusCode::BAD_REQUEST, Json(msg)).into_response();
         }
-    }
-
+    } else {
+        println!("[create_session] Working directory exists: {:?}", working_dir);
+        working_dir
+    };
+    
     // Create session manager
+    println!("[create_session] Creating SessionManager for: {:?}", working_dir);
     let manager = SessionManager::new(&working_dir);
 
     // Create new session
+    println!("[create_session] Creating new session");
     let mut session = Session::new(working_dir.clone());
 
     // Set title if provided
-    if let Some(title) = req.title {
-        session.rename(title);
+    if let Some(title) = &req.title {
+        println!("[create_session] Setting session title: {}", title);
+        session.rename(title.clone());
     }
 
     // Save session
+    println!("[create_session] Saving session to disk");
     if let Err(e) = manager.save(&session) {
         let msg = format!("Failed to save session: {}", e);
+        eprintln!("[create_session] Error: {}", msg);
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(msg)).into_response();
     }
-
+    
+    println!("[create_session] Session created successfully: {} at {:?}", session.id, session.working_dir);
+    
     // Calculate project hash for response
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -1323,6 +1342,139 @@ async fn get_models() -> impl IntoResponse {
         .collect();
 
     (StatusCode::OK, Json(models)).into_response()
+}
+
+/// Provider config for API response/request
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ProviderConfigInfo {
+    #[serde(rename = "type")]
+    pub provider_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    #[serde(default = "default_context_window")]
+    pub context_window: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<usize>,
+}
+
+fn default_context_window() -> usize { 128000 }
+
+impl From<&atomcode_core::config::provider::ProviderConfig> for ProviderConfigInfo {
+    fn from(p: &atomcode_core::config::provider::ProviderConfig) -> Self {
+        Self {
+            provider_type: p.provider_type.clone(),
+            api_key: p.api_key.clone(),
+            model: p.model.clone(),
+            base_url: p.base_url.clone(),
+            system_prompt: p.system_prompt.clone(),
+            user_agent: p.user_agent.clone(),
+            context_window: p.context_window,
+            max_tokens: p.max_tokens,
+        }
+    }
+}
+
+impl From<ProviderConfigInfo> for atomcode_core::config::provider::ProviderConfig {
+    fn from(p: ProviderConfigInfo) -> Self {
+        Self {
+            provider_type: p.provider_type,
+            api_key: p.api_key,
+            model: p.model,
+            base_url: p.base_url,
+            system_prompt: p.system_prompt,
+            user_agent: p.user_agent,
+            context_window: p.context_window,
+            max_tokens: p.max_tokens,
+            thinking_type: None,
+            thinking_keep: None,
+            reasoning_history: None,
+            ephemeral: false,
+        }
+    }
+}
+
+/// Full config for API response/request
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConfigInfo {
+    pub default_provider: String,
+    pub providers: std::collections::HashMap<String, ProviderConfigInfo>,
+}
+
+/// GET /config - Get current configuration
+async fn get_config() -> impl IntoResponse {
+    let config_path = Config::default_path();
+    match Config::load(&config_path) {
+        Ok(config) => {
+            let info = ConfigInfo {
+                default_provider: config.default_provider.clone(),
+                providers: config.providers.iter()
+                    .filter(|(_, v)| !v.ephemeral)
+                    .map(|(k, v)| (k.clone(), ProviderConfigInfo::from(v)))
+                    .collect(),
+            };
+            (StatusCode::OK, Json(info)).into_response()
+        }
+        Err(e) => {
+            let msg = format!("Failed to load config: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(msg)).into_response()
+        }
+    }
+}
+
+/// PUT /config - Update configuration
+async fn update_config(Json(payload): Json<ConfigInfo>) -> impl IntoResponse {
+    let config_path = Config::default_path();
+    
+    // Load existing config to preserve datalog, notifications, etc.
+    let mut config = match Config::load(&config_path) {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = format!("Failed to load existing config: {}", e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(msg)).into_response();
+        }
+    };
+
+    // Update default_provider
+    config.default_provider = payload.default_provider;
+
+    // Update providers - preserve ephemeral ones
+    let ephemeral_providers: Vec<(String, atomcode_core::config::provider::ProviderConfig)> = 
+        config.providers.drain()
+            .filter(|(_, v)| v.ephemeral)
+            .collect();
+    
+    config.providers = payload.providers.into_iter()
+        .map(|(k, v)| (k, atomcode_core::config::provider::ProviderConfig::from(v)))
+        .collect();
+    
+    // Restore ephemeral providers
+    for (k, v) in ephemeral_providers {
+        config.providers.insert(k, v);
+    }
+
+    match config.save(&config_path) {
+        Ok(()) => {
+            let info = ConfigInfo {
+                default_provider: config.default_provider.clone(),
+                providers: config.providers.iter()
+                    .filter(|(_, v)| !v.ephemeral)
+                    .map(|(k, v)| (k.clone(), ProviderConfigInfo::from(v)))
+                    .collect(),
+            };
+            (StatusCode::OK, Json(info)).into_response()
+        }
+        Err(e) => {
+            let msg = format!("Failed to save config: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(msg)).into_response()
+        }
+    }
 }
 
 // ============== Streaming Chat API ==============
@@ -1668,24 +1820,44 @@ async fn chat_stream(
     let mcp_registry = state.mcp_registry.read().await.clone();
 
     // Spawn the chat processing task
-    tokio::spawn(async move {
+    let task_tx = tx.clone();
+    let handle = tokio::spawn(async move {
         if let Err(e) = process_chat_request(
             req,
-            tx.clone(),
+            task_tx.clone(),
             cancel_token,
             stopped_sessions.clone(),
             mcp_registry,
         )
         .await
         {
-            let _ = tx.send(ChatEvent::Error {
+            eprintln!("[chat_stream] Process error: {}", e);
+            let _ = task_tx.send(ChatEvent::Error {
                 message: e.to_string(),
             });
+            let _ = task_tx.send(ChatEvent::Done { tokens: 0, tool_calls: 0 });
+        }
         }
 
         // Cleanup: remove from chat_tasks
         if let Some(sid) = session_id {
             chat_tasks.write().await.remove(&sid);
+        }
+    });
+    
+    // Monitor the task for panics and send error event if it panics
+    let error_tx = tx;
+    tokio::spawn(async move {
+        if let Err(e) = handle.await {
+            if e.is_panic() {
+                eprintln!("[chat_stream] Task panicked!");
+                let _ = error_tx.send(ChatEvent::Error { message: "Internal server error: the chat task panicked. Check the daemon log for details.".to_string() });
+                let _ = error_tx.send(ChatEvent::Done { tokens: 0, tool_calls: 0 });
+            } else {
+                eprintln!("[chat_stream] Task cancelled");
+                let _ = error_tx.send(ChatEvent::Error { message: "Chat task was cancelled".to_string() });
+                let _ = error_tx.send(ChatEvent::Done { tokens: 0, tool_calls: 0 });
+            }
         }
     });
     let stream = UnboundedReceiverStream::new(rx).map(|event| {
@@ -1713,27 +1885,98 @@ async fn process_chat_request(
         read::ReadFileTool, search_replace::SearchReplaceTool, web_fetch::WebFetchTool,
         web_search::WebSearchTool, write::WriteFileTool,
     };
+    println!("[process_chat_request] Starting chat request: {:?}", req);
+    
     // Load config
     let config_path = Config::default_path();
-    let config = Config::load(&config_path)?;
-
+    let config = match Config::load(&config_path) {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = format!("Failed to load config from {:?}: {}. Please create ~/.atomcode/config.toml with a provider configuration.", config_path, e);
+            eprintln!("[process_chat_request] {}", msg);
+            return Err(anyhow::anyhow!("{}", msg));
+        }
+    };
+    println!("[process_chat_request] Config loaded, default provider: {}", config.default_provider);
+    
     // Determine provider
-    let provider_name = req
-        .provider
-        .unwrap_or_else(|| config.default_provider.clone());
-    let provider_config = config
-        .providers
-        .get(&provider_name)
-        .ok_or_else(|| anyhow::anyhow!("Provider '{}' not found", provider_name))?;
-
-    // Create provider instance
-    let provider = provider::create_provider(provider_config)?;
-
-    // Get working directory
-    let working_dir = req
-        .working_dir
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-
+    let provider_name = req.provider.unwrap_or_else(|| config.default_provider.clone());
+    let provider_config = match config.providers.get(&provider_name) {
+        Some(pc) => pc,
+        None => {
+            let msg = format!("Provider '{}' not found in config. Available providers: {:?}", provider_name, config.providers.keys().collect::<Vec<_>>());
+            eprintln!("[process_chat_request] {}", msg);
+            return Err(anyhow::anyhow!("{}", msg));
+        }
+    };
+    println!("[process_chat_request] Using provider: {} (type: {})", provider_name, provider_config.provider_type);
+    
+    // Create provider instance.
+    // NOTE: Do NOT check api_key manually before calling create_provider().
+    // For AtomGit providers, api_key is intentionally None in config.toml;
+    // create_provider() automatically loads the OAuth token from
+    // ~/.atomcode/auth.toml when api_key is None (same as the CLI).
+    let provider = match provider::create_provider(provider_config) {
+        Ok(p) => p,
+        Err(e) => {
+            let msg = format!("{:#}", e);
+            let is_auth_gap = msg.contains("Not logged in")
+                || msg.contains("Invalid auth.toml")
+                || msg.contains("Token expired")
+                || msg.contains("Token refresh failed");
+            if is_auth_gap {
+                let hint = format!(
+                    "Provider '{}' 凭证不可用：{}。请先在终端运行 atomcode login 或 atomcode codingplan 完成登录配置。",
+                    provider_name, msg
+                );
+                eprintln!("[process_chat_request] {}", hint);
+                return Err(anyhow::anyhow!("{}", hint));
+            }
+            let hint = format!("Failed to create provider '{}': {}", provider_name, msg);
+            eprintln!("[process_chat_request] {}", hint);
+            return Err(anyhow::anyhow!("{}", hint));
+        }
+    };
+    println!("[process_chat_request] Provider '{}' created successfully", provider_name);
+    
+    // Determine working directory:
+    // 1. If explicitly provided in request, use it
+    // 2. If session_id is provided, try to load session and use its working_dir
+    // 3. Fallback to current directory
+    let working_dir = if let Some(ref wd) = req.working_dir {
+        println!("[process_chat_request] Using working_dir from request: {:?}", wd);
+        wd.clone()
+    } else if let Some(ref session_id_str) = req.session_id {
+        // Try to find the session file across project directories to get its working_dir
+        let sessions_root = SessionManager::sessions_root_dir();
+        let mut found_dir: Option<PathBuf> = None;
+        if sessions_root.exists() {
+            if let Ok(entries) = std::fs::read_dir(&sessions_root) {
+                for entry in entries.flatten() {
+                    let project_dir = entry.path();
+                    if !project_dir.is_dir() { continue; }
+                    let session_file = project_dir.join(format!("{}.json", session_id_str));
+                    if session_file.exists() {
+                        // Read the session JSON to extract working_dir
+                        if let Ok(json) = std::fs::read_to_string(&session_file) {
+                            if let Ok(session_data) = serde_json::from_str::<Session>(&json) {
+                                found_dir = Some(session_data.working_dir.clone());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let dir = found_dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        println!("[process_chat_request] Using working_dir from session: {:?}", dir);
+        dir
+    } else {
+        let dir = std::env::current_dir().unwrap_or_default();
+        println!("[process_chat_request] Using current_dir as working_dir: {:?}", dir);
+        dir
+    };
+    
     // Create session manager for this working directory
     let session_manager = SessionManager::new(&working_dir);
 
@@ -2306,6 +2549,8 @@ async fn main() {
         .route("/projects/:hash/sessions/:id/rename", patch(rename_session))
         // Model API
         .route("/models", get(get_models))
+        // Config API
+        .route("/config", get(get_config).put(update_config))
         // Chat API
         .route("/chat", post(chat_stream))
         .route("/chat/stop", post(stop_chat))
@@ -2344,7 +2589,12 @@ async fn main() {
         // CodingPlan API (P0)
         .route("/codingplan/setup", post(api_codingplan::codingplan_setup))
         .with_state(state)
-        .layer(cors_layer());
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods(Any)
+                .allow_headers(Any)
+        );
 
     // Bind loopback-only by design. The daemon hosts chat / file-edit /
     // tool-execution endpoints that must NEVER be reachable from another

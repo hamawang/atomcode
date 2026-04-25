@@ -1,0 +1,199 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
+    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  @apply bg-dark text-light;
+}
+
+code {
+  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
+    monospace;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  @apply bg-dark;
+}
+
+::-webkit-scrollbar-thumb {
+  @apply bg-secondary rounded-full;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-primary;
+}
+
+/* Chat message styles */
+.message {
+  @apply mb-4 p-3 rounded-lg max-w-[80%];
+}
+
+.user-message {
+  @apply bg-primary/20 self-end;
+}
+
+.assistant-message {
+  @apply bg-secondary/20 self-start;
+}
+
+.tool-message {
+  @apply bg-warning/20 self-start text-sm;
+}
+
+/* Code block styles */
+.code-block {
+  @apply bg-gray-900 rounded-md p-4 overflow-x-auto my-2;
+}
+
+/* Tool call styles */
+.tool-call {
+  @apply bg-blue-900/30 p-3 rounded-md my-2;
+}
+
+.tool-result {
+  @apply bg-green-900/30 p-3 rounded-md my-2;
+}
+
+/* Input area styles */
+.input-area {
+  @apply border-t border-secondary/50 p-4 flex items-end gap-2;
+}
+
+.input-field {
+  @apply flex-1 bg-secondary/20 border border-secondary/40 rounded-lg p-3 min-h-[40px] max-h-[200px] overflow-y-auto resize-none focus:outline-none focus:ring-2 focus:ring-primary;
+}
+
+.send-button {
+  @apply bg-primary hover:bg-primary/80 text-white p-3 rounded-lg transition-colors;
+}
+
+/* Session list styles */
+.session-list {
+  @apply bg-dark/80 border-r border-secondary/50 w-80 p-4 overflow-y-auto;
+}
+
+.session-item {
+  @apply p-3 rounded-md hover:bg-secondary/20 cursor-pointer transition-colors mb-2;
+}
+
+.session-item.active {
+  @apply bg-primary/20;
+}
+
+/* Loading spinner */
+.spinner {
+  @apply animate-spin rounded-full h-5 w-5 border-t-2 border-b-2 border-primary;
+}
+
+/* Error message */
+.error-message {
+  @apply bg-danger/20 text-danger p-3 rounded-md my-2;
+}
+
+/* Status indicator */
+.status-online {
+  @apply bg-success h-2 w-2 rounded-full inline-block mr-2;
+}
+
+.status-offline {
+  @apply bg-danger h-2 w-2 rounded-full inline-block mr-2;
+}
+
+/* Message outline panel */
+.message-outline {
+  @apply bg-dark/80 border-l border-secondary/50 w-56 p-3 overflow-y-auto shrink-0;
+}
+
+/* Markdown styles within assistant messages */
+.assistant-message .markdown-h1 {
+  @apply text-xl font-bold mt-4 mb-2 pb-1 border-b border-secondary/30;
+}
+.assistant-message .markdown-h2 {
+  @apply text-lg font-bold mt-3 mb-2 pb-1 border-b border-secondary/20;
+}
+.assistant-message .markdown-h3 {
+  @apply text-base font-bold mt-3 mb-1;
+}
+.assistant-message .markdown-h4 {
+  @apply text-sm font-bold mt-2 mb-1;
+}
+.assistant-message .markdown-p {
+  @apply my-1.5 leading-relaxed;
+}
+.assistant-message .markdown-ul {
+  @apply list-disc pl-5 my-1.5 space-y-0.5;
+}
+.assistant-message .markdown-ol {
+  @apply list-decimal pl-5 my-1.5 space-y-0.5;
+}
+.assistant-message .markdown-li {
+  @apply leading-relaxed;
+}
+.assistant-message .markdown-li > .markdown-p {
+  @apply my-0;
+}
+.assistant-message .markdown-blockquote {
+  @apply border-l-4 border-primary/50 pl-3 my-2 italic text-secondary/80;
+}
+.assistant-message .markdown-hr {
+  @apply border-secondary/30 my-3;
+}
+.assistant-message .markdown-a {
+  @apply text-primary underline hover:text-primary/80;
+}
+.assistant-message .markdown-strong {
+  @apply font-bold text-light;
+}
+.assistant-message .markdown-em {
+  @apply italic;
+}
+
+/* Markdown table styles */
+.markdown-table {
+  @apply w-full border-collapse text-sm my-2;
+}
+.markdown-th {
+  @apply bg-secondary/20 border border-secondary/30 px-3 py-1.5 text-left font-semibold text-light;
+}
+.markdown-td {
+  @apply border border-secondary/30 px-3 py-1.5 text-secondary/90;
+}
+.markdown-table tr:hover .markdown-td {
+  @apply bg-secondary/10;
+}
+
+/* Thinking block markdown styles */
+.rounded-md .markdown-h1 {
+  @apply text-base font-bold mt-2 mb-1;
+}
+.rounded-md .markdown-h2 {
+  @apply text-sm font-bold mt-2 mb-1;
+}
+.rounded-md .markdown-h3 {
+  @apply text-sm font-bold mt-1 mb-0.5;
+}
+.rounded-md .markdown-p {
+  @apply my-1 leading-relaxed;
+}
+.rounded-md .markdown-ul {
+  @apply list-disc pl-4 my-1 space-y-0.5;
+}
+.rounded-md .markdown-ol {
+  @apply list-decimal pl-4 my-1 space-y-0.5;
+}
+.rounded-md .markdown-table {
+  @apply text-xs;
+}
+

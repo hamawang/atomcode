@@ -447,12 +447,12 @@ impl TurnRunner {
                             biased;
 
             _ = cancel.cancelled() => {
-                                conversation.finalize_stream();
+                                conversation.finalize_stream(None);
                                 tel_return!(TurnResult::Cancelled, 0u32);
                             }
 
                             _ = tokio::time::sleep(timeout) => {
-                                conversation.finalize_stream();
+                                conversation.finalize_stream(None);
                                 tel_return!(TurnResult::Failed(format!(
                                     "Stream timeout: no event for {:?}",
                                     timeout
@@ -648,25 +648,30 @@ impl TurnRunner {
                                                 reasoning,
                                             );
                                         } else {
-                                            conversation.finalize_stream();
+                                            let reasoning = if reasoning_buf.trim().is_empty() {
+                                                None
+                                            } else {
+                                                Some(reasoning_buf.as_str())
+                                            };
+                                            conversation.finalize_stream(reasoning);
                                         }
                                         was_truncated = is_truncated;
                                         break;
                                     }
 
                                     Some(Ok(StreamEvent::Error(e))) => {
-                                        conversation.finalize_stream();
+                                        conversation.finalize_stream(None);
                                         tel_return!(TurnResult::Failed(e), 0u32);
                                     }
 
                                     Some(Err(e)) => {
-                                        conversation.finalize_stream();
+                                        conversation.finalize_stream(None);
                                         tel_return!(TurnResult::Failed(e.to_string()), 0u32);
                                     }
 
                                     None => {
                                         // Stream ended without Done event
-                                        conversation.finalize_stream();
+                                        conversation.finalize_stream(None);
                                         break;
                                     }
                                 }
