@@ -239,12 +239,12 @@ impl TurnRunner {
                 biased;
 
 _ = cancel.cancelled() => {
-                    conversation.finalize_stream();
+                    conversation.finalize_stream(None);
                     return TurnResult::Cancelled;
                 }
 
                 _ = tokio::time::sleep(timeout) => {
-                    conversation.finalize_stream();
+                    conversation.finalize_stream(None);
                     return TurnResult::Failed(format!(
                         "Stream timeout: no event for {:?}",
                         timeout
@@ -265,11 +265,10 @@ _ = cancel.cancelled() => {
                         }
                         Some(Ok(StreamEvent::Reasoning(text))) => {
                             got_any_event = true;
-                            // Accumulate only. Don't push into conversation / emit
-                            // TextDelta here — default UX is to hide reasoning.
-                            // If `content` ends up empty, the `Done` arm below
-                            // promotes `reasoning_buf` to the answer.
+                            // Emit reasoning to UI so web/TUI can show thinking process.
+                            // Also accumulate for provider echo-back on tool-call messages.
                             reasoning_buf.push_str(&text);
+                            let _ = event_tx.send(TurnEvent::Reasoning(text));
                         }
                         Some(Ok(StreamEvent::ToolCallStart { id, name })) => {
                             got_any_event = true;
@@ -399,25 +398,30 @@ _ = cancel.cancelled() => {
                                     reasoning,
                                 );
                             } else {
-                                conversation.finalize_stream();
+                                let reasoning = if reasoning_buf.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(reasoning_buf.as_str())
+                                };
+                                conversation.finalize_stream(reasoning);
                             }
                             was_truncated = is_truncated;
                             break;
                         }
 
                         Some(Ok(StreamEvent::Error(e))) => {
-                            conversation.finalize_stream();
+                            conversation.finalize_stream(None);
                             return TurnResult::Failed(e);
                         }
 
                         Some(Err(e)) => {
-                            conversation.finalize_stream();
+                            conversation.finalize_stream(None);
                             return TurnResult::Failed(e.to_string());
                         }
 
                         None => {
                             // Stream ended without Done event
-                            conversation.finalize_stream();
+                            conversation.finalize_stream(None);
                             break;
                         }
                     }

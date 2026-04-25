@@ -1412,7 +1412,7 @@ mod tests {
             for i in 0..10 {
                 conv.add_user_message(&format!("prefix task {}", i));
                 conv.push_delta(&format!("prefix reply {}", i));
-                conv.finalize_stream();
+                conv.finalize_stream(None);
             }
             // After 10 text turns: 20 messages.
 
@@ -1438,7 +1438,7 @@ mod tests {
             for i in 0..9 {
                 conv.add_user_message(&format!("suffix task {}", i));
                 conv.push_delta(&format!("suffix reply {}", i));
-                conv.finalize_stream();
+                conv.finalize_stream(None);
             }
             // 23 + 18 = 41. Add one more user message.
             conv.add_user_message("final task");

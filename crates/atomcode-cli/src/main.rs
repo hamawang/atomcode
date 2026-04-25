@@ -1034,6 +1034,7 @@ AgentEvent::SubAgentProgress { file, status } => {
                     eprintln!("[sub-agent] {} {}", file, status);
                 }
             }
+            AgentEvent::Reasoning(_) => {}
         }
     }
 

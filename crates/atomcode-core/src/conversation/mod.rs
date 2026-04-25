@@ -143,7 +143,7 @@ impl Conversation {
         self.stream_buffer = None;
     }
 
-    pub fn finalize_stream(&mut self) {
+    pub fn finalize_stream(&mut self, reasoning: Option<&str>) {
         if let Some(content) = self.stream_buffer.take() {
             // Clean up model artifacts
             let content = content
@@ -159,7 +159,19 @@ impl Conversation {
             // slot in context without carrying information (common after <think> stripping).
             if content.trim().is_empty() { return; }
             let idx = self.messages.len();
-            self.messages.push(Message::new(Role::Assistant, content));
+            if reasoning.is_some() {
+                // Use AssistantWithToolCalls variant to preserve reasoning_content
+                self.messages.push(Message {
+                    role: Role::Assistant,
+                    content: MessageContent::AssistantWithToolCalls {
+                        text: Some(content),
+                        tool_calls: vec![],
+                        reasoning_content: reasoning.map(|s| s.to_string()),
+                    },
+                });
+            } else {
+                self.messages.push(Message::new(Role::Assistant, content));
+            }
             self.turn_tracker.on_message_added(idx);
         }
     }
@@ -463,7 +475,7 @@ mod tests {
     fn test_finalize_stream() {
         let mut conv = Conversation::new();
         conv.push_delta("Hello world");
-        conv.finalize_stream();
+        conv.finalize_stream(None);
         assert!(conv.stream_buffer.is_none());
         assert_eq!(conv.messages.len(), 1);
         assert!(matches!(conv.messages[0].role, Role::Assistant));
@@ -473,7 +485,7 @@ mod tests {
     #[test]
     fn test_finalize_empty_buffer_is_noop() {
         let mut conv = Conversation::new();
-        conv.finalize_stream();
+        conv.finalize_stream(None);
         assert!(conv.messages.is_empty());
     }
 
@@ -576,14 +588,14 @@ mod tests {
         conv.add_user_message("task 1");
         assert_eq!(conv.turn_tracker.turns.len(), 1);
         conv.push_delta("response 1");
-        conv.finalize_stream();
+        conv.finalize_stream(None);
         conv.turn_tracker.complete_current(); // Mark as completed
 
         // Turn 2: User + Assistant response
         conv.add_user_message("task 2");
         assert_eq!(conv.turn_tracker.turns.len(), 2);
         conv.push_delta("response 2");
-        conv.finalize_stream();
+        conv.finalize_stream(None);
         conv.turn_tracker.complete_current(); // Mark as completed
 
         // Verify state before compression
@@ -627,12 +639,12 @@ mod tests {
         // Turn 2: msg 2 (user), msg 3 (assistant), msg 4 (tool result)
         conv.add_user_message("task 1");
         conv.push_delta("response 1");
-        conv.finalize_stream();
+        conv.finalize_stream(None);
         conv.turn_tracker.complete_current();
 
         conv.add_user_message("task 2");
         conv.push_delta("response 2");
-        conv.finalize_stream();
+        conv.finalize_stream(None);
         use crate::tool::ToolResult;
         conv.add_tool_result(ToolResult {
             call_id: "call_1".to_string(),
@@ -679,7 +691,7 @@ mod tests {
         for i in 1..=3 {
             conv.add_user_message(&format!("task {}", i));
             conv.push_delta(&format!("response {}", i));
-            conv.finalize_stream();
+            conv.finalize_stream(None);
             conv.turn_tracker.complete_current();
         }
         assert_eq!(conv.messages.len(), 6);
@@ -710,7 +722,7 @@ mod tests {
 
         conv.add_user_message("hello");
         conv.push_delta("response");
-        conv.finalize_stream();
+        conv.finalize_stream(None);
 
         assert_eq!(conv.messages.len(), 2);
 

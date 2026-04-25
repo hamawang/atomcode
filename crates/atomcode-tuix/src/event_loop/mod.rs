@@ -2152,6 +2152,7 @@ fn handle_agent_event(
             );
         }
         AgentEvent::SubAgentProgress { .. } => {}
+        AgentEvent::Reasoning(_) => {}
     }
 }
 

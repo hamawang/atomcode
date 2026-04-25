@@ -484,7 +484,7 @@ impl App {
                     tree.text.lines().take(20).collect::<Vec<_>>().join("\n"),
                 );
                 self.conversation.push_delta(&summary);
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
             }
         } else {
             // Directory doesn't exist — create it, git init, and add ATOMCODE.md
@@ -502,7 +502,7 @@ impl App {
 
             if let Err(e) = std::fs::create_dir_all(&new_path) {
                 self.conversation.push_delta(&format!("Failed to create directory: {}", e));
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
                 return;
             }
 
@@ -541,7 +541,7 @@ impl App {
                     self.working_dir.display()
                 );
                 self.conversation.push_delta(&summary);
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
                 self.project_context_cache = None;
                 // Update session manager for new project directory
                 self.session_manager = SessionManager::new(&self.working_dir);
@@ -769,7 +769,7 @@ impl App {
                     }
                 }
                 // Finalize stream FIRST so auto-summary TextDelta becomes a message
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
                 // Final assistant text logging is handled by atomcode-core's DatalogWriter
                 // (see TurnResult::Responded in agent/mod.rs). TUI no longer writes datalog.
                 self.mode = AppMode::Normal;
@@ -852,7 +852,7 @@ impl App {
                 self.streaming_tools.clear();
                 self.executing_tool_info.clear();
                 self.conversation.push_delta(&format!("\n\n[Error: {}]", e));
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
                 self.mode = AppMode::Normal;
                 self.last_turn_duration = self.turn_start.map(|t| t.elapsed());
                 self.turn_start = None;
@@ -895,6 +895,9 @@ impl App {
                     ("\u{25b8}".to_string(), format!("\n  \u{25b8} {} \u{2014} {}", file, status))
                 };
                 self.conversation.push_delta(&line);
+            }
+            AgentEvent::Reasoning(text) => {
+                self.conversation.push_delta(&text);
             }
         }
     }
@@ -996,7 +999,7 @@ impl App {
                         self.conversation.push_delta(
                             "**Paste failed.** Install a clipboard tool: `sudo apt install xclip` (X11) or `sudo apt install wl-clipboard` (Wayland). Alternatively, use your terminal's paste (Ctrl+Shift+V)."
                         );
-                        self.conversation.finalize_stream();
+                        self.conversation.finalize_stream(None);
                     }
                     return;
                 }
@@ -1043,7 +1046,7 @@ impl App {
                         message
                     ));
                 }
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
                 // Ensure we switch to Normal mode after handling the event
                 self.mode = AppMode::Normal;
             }
@@ -1096,7 +1099,7 @@ impl App {
                     self.cancel_token.cancel();
                     self.conversation.stream_buffer = None;
                     self.conversation.tool_call_buffer = None;
-                    self.conversation.finalize_stream();
+                    self.conversation.finalize_stream(None);
                     self.mode = AppMode::Normal;
                     self.at_bottom = true;
                     self.last_turn_duration = self.turn_start.map(|t| t.elapsed());
@@ -1173,7 +1176,7 @@ impl App {
                         self.cancel_token.cancel();
                         self.conversation.stream_buffer = None;
                         self.conversation.tool_call_buffer = None;
-                        self.conversation.finalize_stream();
+                        self.conversation.finalize_stream(None);
                         self.mode = AppMode::Normal;
                         self.at_bottom = true;
                         self.last_turn_duration = self.turn_start.map(|t| t.elapsed());
@@ -2130,7 +2133,7 @@ impl App {
                         config_path.display()
                     ));
                 }
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
             }
             "/model" => {
                 // Enter model selector mode
@@ -2160,16 +2163,16 @@ impl App {
                     match copy_to_clipboard(&text) {
                         Ok(_) => {
                             self.conversation.push_delta("Copied to clipboard");
-                            self.conversation.finalize_stream();
+                            self.conversation.finalize_stream(None);
                         }
                         Err(e) => {
                             self.conversation.push_delta(&format!("Failed to copy: {}", e));
-                            self.conversation.finalize_stream();
+                            self.conversation.finalize_stream(None);
                         }
                     }
                 } else {
                     self.conversation.push_delta("No AI response to copy");
-                    self.conversation.finalize_stream();
+                    self.conversation.finalize_stream(None);
                 }
             }
             _ if cmd.starts_with("/cd ") || cmd == "/cd" => {
@@ -2180,7 +2183,7 @@ impl App {
                             "Working directory: `{}`\n\nNo recent projects. Use `/cd <path>` to switch.",
                             self.working_dir.display()
                         ));
-                        self.conversation.finalize_stream();
+                        self.conversation.finalize_stream(None);
                     } else {
                         // Open directory picker
                         self.dir_selector = Some(0);
@@ -2193,7 +2196,7 @@ impl App {
                         let _ = self.agent_handle.cmd_tx.send(AgentCommand::ChangeDir(prev_str));
                     } else {
                         self.conversation.push_delta("No previous directory");
-                        self.conversation.finalize_stream();
+                        self.conversation.finalize_stream(None);
                     }
                 } else {
                     self.change_working_dir(arg);
@@ -2208,7 +2211,7 @@ impl App {
                     let _ = self.agent_handle.cmd_tx.send(AgentCommand::SetPlanMode(self.plan_mode));
                     let status = if self.plan_mode { "**Plan mode ON** — read-only analysis, no edits." } else { "**Plan mode OFF** — full access restored." };
                     self.conversation.push_delta(status);
-                    self.conversation.finalize_stream();
+                    self.conversation.finalize_stream(None);
                 } else {
                     // One-shot plan mode: enable and send message directly
                     if !self.plan_mode {
@@ -2246,11 +2249,11 @@ impl App {
                         &self.working_dir, checkpoint,
                     );
                     self.conversation.push_delta(&msg);
-                    self.conversation.finalize_stream();
+                    self.conversation.finalize_stream(None);
                     if ok { self.last_checkpoint = None; }
                 } else {
                     self.conversation.push_delta("No checkpoint available. /undo works after the agent has made edits.");
-                    self.conversation.finalize_stream();
+                    self.conversation.finalize_stream(None);
                 }
                 return true;
             }
@@ -2272,7 +2275,7 @@ impl App {
                         self.conversation.push_delta(&format!("git diff failed: {}", e));
                     }
                 }
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
                 return true;
             }
             "/cost" => {
@@ -2285,7 +2288,7 @@ impl App {
                     "**Session token usage**\n- Total output tokens: {}\n- Current turn tokens: {}\n- {}",
                     self.total_tokens, self.turn_tokens, ctx_str,
                 ));
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
                 return true;
             }
             "/clear" => {
@@ -2305,7 +2308,7 @@ impl App {
                 // Clear the turn log (deletes the current log file)
                 // Add a placeholder message to indicate conversation was cleared
                 self.conversation.push_delta("(conversation cleared)");
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
                 return true;
             }
             "/resume" => {
@@ -2318,7 +2321,7 @@ impl App {
                             .collect();
                         if sessions.is_empty() {
                             self.conversation.push_delta("No previous sessions found. Start a conversation first.");
-                            self.conversation.finalize_stream();
+                            self.conversation.finalize_stream(None);
                         } else {
                             // selected = 0 is search row, 1+ is session items
                             // Default to first session (index 1) so user can press Enter immediately
@@ -2332,7 +2335,7 @@ impl App {
                     }
                     Err(e) => {
                         self.conversation.push_delta(&format!("Failed to list sessions: {}", e));
-                        self.conversation.finalize_stream();
+                        self.conversation.finalize_stream(None);
                     }
                 }
             }
@@ -2353,12 +2356,12 @@ impl App {
             "/login" => {
                 self.pending_login = true;
                 self.conversation.push_delta("Opening browser for AtomGit login...");
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
             }
             "/login-with-sso" => {
                 self.pending_wecom_login = true;
                 self.conversation.push_delta("Opening browser for SSO login...");
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
             }
             "/logout" => {
                 let mut logged_out = false;
@@ -2411,7 +2414,7 @@ impl App {
                 } else {
                     self.conversation.push_delta("Not logged in with AtomGit.");
                 }
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
             }
             "/issue" => {
                 // Check login status from auth.toml
@@ -2426,7 +2429,7 @@ impl App {
                     self.conversation.messages.pop(); // Remove the /issue user message
                 } else {
                     self.conversation.push_delta("**Not logged in.**\n\nPlease use `/login` to authenticate with AtomGit first.");
-                    self.conversation.finalize_stream();
+                    self.conversation.finalize_stream(None);
                 }
             }
             "/status" => {
@@ -2482,7 +2485,7 @@ impl App {
                 }
                 
                 self.conversation.push_delta(&status);
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
             }
             "/help" => {
                 let mut help = String::from("**Available commands:**\n\n");
@@ -2509,7 +2512,7 @@ impl App {
                 help.push_str("  `Drag` — Native text selection and copy\n");
                 help.push_str("  `Ctrl+Shift+C` — Copy current selection\n");
                 self.conversation.push_delta(&help);
-                self.conversation.finalize_stream();
+                self.conversation.finalize_stream(None);
             }
             _ => {
                 // Check if it's a skill invocation: /skill-name [args]
@@ -2526,7 +2529,7 @@ impl App {
                             "Skill `{}` has an empty template.",
                             skill_name
                         ));
-                        self.conversation.finalize_stream();
+                        self.conversation.finalize_stream(None);
                     } else {
                         // Replace the raw /skill-name message with the expanded prompt
                         self.conversation.messages.pop();
@@ -2698,7 +2701,7 @@ impl App {
                             "Working directory: `{}`\n\nNo recent projects. Use `cd <path>` to switch.",
                             self.working_dir.display()
                         ));
-                        self.conversation.finalize_stream();
+                        self.conversation.finalize_stream(None);
                     } else {
                         self.dir_selector = Some(0);
                     }
@@ -2711,7 +2714,7 @@ impl App {
                     } else {
                         self.conversation.add_user_message(trimmed);
                         self.conversation.push_delta("No previous directory");
-                        self.conversation.finalize_stream();
+                        self.conversation.finalize_stream(None);
                     }
                 } else {
                     self.conversation.add_user_message(trimmed);

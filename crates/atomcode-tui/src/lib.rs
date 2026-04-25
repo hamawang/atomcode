@@ -698,7 +698,7 @@ pub async fn run(
             event_loop.start();
             if let Some(msg) = spawn_error {
                 app.conversation.push_delta(&msg);
-                app.conversation.finalize_stream();
+                app.conversation.finalize_stream(None);
             }
             continue;
         }
@@ -761,13 +761,13 @@ pub async fn run(
                         "Login successful! Logged in as: **{}** (ID: {})\n\nProvider `{}` saved to config.\nModel: `{}`",
                         auth.user.username, auth.user.id, oauth_name, model_display
                     ));
-                    app.conversation.finalize_stream();
+                    app.conversation.finalize_stream(None);
                 }
                 Err(e) => {
                     println!("\n  Login failed: {}", e);
                     app.conversation.add_user_message("/login");
                     app.conversation.push_delta(&format!("Login failed: {}", e));
-                    app.conversation.finalize_stream();
+                    app.conversation.finalize_stream(None);
                 }
             }
 
@@ -832,19 +832,19 @@ app.conversation.add_user_message("/login-with-sso");
                         "Login successful! SSO user: **{}** ({}).\n\nProvider `{}` active (in-memory, not saved to config).\nModel: `{}`",
                         display_name, identity.userid, provider_name, model_display
                     ));
-                    app.conversation.finalize_stream();
+                    app.conversation.finalize_stream(None);
                 }
                 Ok((_identity, None)) => {
                     println!("\n  Broker returned no credentials; provider not registered.");
 app.conversation.add_user_message("/login-with-sso");
                     app.conversation.push_delta("Login completed, but broker returned no credentials. Contact the GitCode platform team.");
-                    app.conversation.finalize_stream();
+                    app.conversation.finalize_stream(None);
                 }
                 Err(e) => {
                     println!("\n  WeCom login failed: {}", e);
 app.conversation.add_user_message("/login-with-sso");
                     app.conversation.push_delta(&format!("Login failed: {}", e));
-                    app.conversation.finalize_stream();
+                    app.conversation.finalize_stream(None);
                 }
             }
 

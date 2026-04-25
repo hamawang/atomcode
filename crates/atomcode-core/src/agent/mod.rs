@@ -101,6 +101,8 @@ impl TurnStopReason {
 pub enum AgentEvent {
     /// LLM text delta (streaming).
     TextDelta(String),
+    /// LLM thinking/reasoning content (from thinking models).
+    Reasoning(String),
     /// LLM has started emitting a tool call — only the name is known so far,
     /// arguments are still streaming. UI uses this to display the tool name
     /// immediately instead of waiting for the full args.
@@ -1104,6 +1106,9 @@ if let Some(provider_config) = self.config.providers.get(&new_provider_name) {
                                     *model_produced_text = true;
                                     datalog_text_accum.push_str(&text);
                                     let _ = event_tx.send(AgentEvent::TextDelta(text));
+                                }
+                                TurnEvent::Reasoning(text) => {
+                                    let _ = event_tx.send(AgentEvent::Reasoning(text));
                                 }
                                 TurnEvent::ToolCallStarted { ref id, ref name, ref arguments } => {
                                     // Forward tool name immediately for UI spinner

@@ -7,6 +7,8 @@ use std::time::Duration;
 pub enum TurnEvent {
     /// LLM streaming text output
     TextDelta(String),
+    /// LLM thinking/reasoning content (from providers that support it, e.g. DeepSeek-R1, Kimi K2)
+    Reasoning(String),
     /// LLM has started emitting a tool call — name is known, arguments still streaming.
     /// Fires once per tool call, BEFORE the full args have arrived. Lets the UI surface
     /// the tool name immediately so users see "⠋ Write File…" instead of an opaque
