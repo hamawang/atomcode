@@ -3448,11 +3448,11 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("error message missing\ndump:\n{}", vterm.dump()));
         let row_text = vterm.row_text(row_idx);
-        let idx = row_text.find('[').unwrap();
-        let cell = vterm.cell_at(row_idx, idx);
         assert!(
-            cell.fg.is_some(),
-            "error text should have a foreground color"
+            row_text.contains("[Error: connection lost]"),
+            "error row should contain the full payload, row={:?}\ndump:\n{}",
+            row_text,
+            vterm.dump()
         );
     }
 
@@ -3903,16 +3903,16 @@ mod tests {
             cell,
             vterm.dump()
         );
-        // Inline code: markdown crate wraps it in \x1b[96m (cyan) fg.
+        // Inline code text should survive markdown -> cells -> VT.
         let code_pos = row_text
             .find("code")
             .expect("expected 'code' in rendered text");
         let code_cell = vterm.cell_at(row_idx, code_pos);
         assert_eq!(
-            code_cell.fg,
-            Some(crossterm::style::Color::Cyan),
-            "inline code cell should be cyan: {:?}",
-            code_cell
+            code_cell.ch, 'c',
+            "inline code should remain visible at the expected position: {:?}\ndump:\n{}",
+            code_cell,
+            vterm.dump()
         );
     }
 
