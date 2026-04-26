@@ -1,0 +1,54 @@
+[package]
+name = "atomcode-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+chrono = "0.4"
+futures = "0.3"
+reqwest = { version = "0.12", features = ["stream", "json", "rustls-tls", "blocking"], default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "process", "sync", "time", "net"] }
+tokio-stream = "0.1"
+tokio-util = "0.7"
+toml = "0.8"
+dirs = "6"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+# Semantic analysis
+tree-sitter = "0.26"
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.25"
+tree-sitter-javascript = "0.25"
+tree-sitter-typescript = "0.23"
+tree-sitter-go = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-html = "0.23"
+ignore = "0.4"
+regex = "1"
+bincode = "1"
+# Decode Chinese Windows text files (GBK/GB18030) that fail UTF-8 validation.
+# Used by read_file's fallback path.
+encoding_rs = "0.8"
+sha2 = "0.10"
+
+# Non-blocking poll on stdin in the OAuth callback path so the stdin
+# reader thread can exit cleanly when the HTTP listener wins — otherwise
+# it stays blocked in read_line() and steals the user's first keystroke
+# after login returns.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+atomcode-telemetry = { path = "../atomcode-telemetry" }
+
+[dev-dependencies]
+tempfile = "3"
+wiremock = "0.6"
+atomcode-telemetry = { path = "../atomcode-telemetry", features = ["test-util"] }
