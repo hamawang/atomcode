@@ -311,6 +311,13 @@ pub async fn run(
         dirs
     };
 
+    // Initialize Vim state machine when preset is "vim"; None for Emacs.
+    let vim_state = if config.keybindings.preset == "vim" {
+        Some(crate::input::vim::VimState::new())
+    } else {
+        None
+    };
+
     let ctx = LoopCtx {
         config,
         model_name,
@@ -342,6 +349,7 @@ pub async fn run(
         mcp_connect_rx,
         mcp_reload: None,
         telemetry,
+        vim_state,
     };
 
     // CodingPlan drift monitor — kick off a startup check if the current

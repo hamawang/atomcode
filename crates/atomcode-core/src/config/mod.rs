@@ -10,6 +10,29 @@ use serde::{Deserialize, Serialize};
 use atomcode_telemetry::TelemetryConfig;
 use provider::ProviderConfig;
 
+/// Keybinding preset + per-key overrides. Deserialized from the
+/// `[keybindings]` section of config.toml. The tuix crate has a
+/// parallel `keybinding::KeybindingConfig` that adds `Action`-aware
+/// helpers; the core struct stays provider-agnostic.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeybindingConfig {
+    #[serde(default = "default_emacs")]
+    pub preset: String,
+    #[serde(default)]
+    pub custom: HashMap<String, String>,
+}
+fn default_emacs() -> String {
+    "emacs".into()
+}
+impl Default for KeybindingConfig {
+    fn default() -> Self {
+        Self {
+            preset: default_emacs(),
+            custom: HashMap::new(),
+        }
+    }
+}
+
 // DEFAULT_SYSTEM_PROMPT removed — single source of truth is now
 // config/prompt_sections.rs::UNIFIED_PROMPT (~500 tok).
 // Do NOT add prompt rules here. Edit prompt_sections.rs instead.
@@ -85,6 +108,10 @@ pub struct Config {
     /// impl that matches the no-section-present semantics.
     #[serde(default, skip_serializing)]
     pub telemetry: TelemetryConfig,
+    /// Keybinding preset and per-key overrides. Defaults to Emacs preset.
+    /// Missing from older configs → defaults to `{ preset: "emacs", custom: {} }`.
+    #[serde(default)]
+    pub keybindings: KeybindingConfig,
 }
 
 /// Controls the per-turn markdown datalog writer.
@@ -428,6 +455,7 @@ mod tests {
             auto_update: true,
             reflection_cadence: 7,
             telemetry: Default::default(),
+            keybindings: Default::default(),
         };
         cfg.providers.insert(
             "p".to_string(),

@@ -31,6 +31,7 @@ use tokio::sync::mpsc;
 use crate::commands::{parse_slash_line, CommandRegistry};
 use crate::input::history::History;
 use crate::input::key_action::{classify, Action};
+use crate::input::vim::VimState;
 use crate::input::InputEvent;
 use crate::render::{Renderer, UiLine};
 use crate::state::{UiPhase, UiState};
@@ -146,6 +147,11 @@ pub struct LoopCtx {
     pub mcp_reload: Option<McpReloadProgress>,
     /// Telemetry handle — used to emit `UseCommand` at each slash dispatch.
     pub telemetry: std::sync::Arc<atomcode_telemetry::Telemetry>,
+    /// Vim modal state machine. `Some` when `config.keybindings.preset == "vim"`,
+    /// `None` for the default Emacs preset. The event loop routes keystrokes
+    /// through `VimState::classify` instead of the flat `key_action::classify`
+    /// when this is populated.
+    pub vim_state: Option<VimState>,
 }
 
 /// What the `/issue` wizard hands back to the event loop after the user
@@ -1690,7 +1696,11 @@ fn handle_idle_key(
         }
     }
 
-    let action = classify(code, modifiers);
+    let action = if let Some(ref mut vim) = ctx.vim_state {
+        vim.classify(code, modifiers)
+    } else {
+        classify(code, modifiers)
+    };
     let result = app.buf.apply(action, ctx.history.entries(), &ctx.commands);
     crate::tuix_trace!(
         "KEY",
@@ -2001,7 +2011,11 @@ fn handle_streaming_key(
         }
     }
 
-    let action = classify(code, modifiers);
+    let action = if let Some(ref mut vim) = ctx.vim_state {
+        vim.classify(code, modifiers)
+    } else {
+        classify(code, modifiers)
+    };
     match app.buf.apply(action, ctx.history.entries(), &ctx.commands) {
         BufferResult::NoOp => {}
         BufferResult::Redraw => {
@@ -2626,11 +2640,16 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
     // (empty string or "not-configured") — showing that raw in the status
     // line reads as a glitch. Replace with an explicit placeholder so the
     // user sees the state, not a rendering artifact.
-    let model = if no_provider {
+    let mut model = if no_provider {
         "(not configured)".to_string()
     } else {
         ctx.model_name.clone()
     };
+    // When Vim mode is active, prepend the mode indicator so the user
+    // always sees whether they're in NORMAL or INSERT.
+    if let Some(ref vim) = ctx.vim_state {
+        model = format!("-- {} -- {}", vim.mode.label(), model);
+    }
     crate::render::StatusLine {
         model,
         cwd,
