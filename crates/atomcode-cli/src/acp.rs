@@ -54,25 +54,25 @@ pub struct AtomCodeAcpAgent {
 impl AtomCodeAcpAgent {
     fn build_shared_tool_registry() -> Arc<tool::ToolRegistry> {
         let mut tool_registry = tool::ToolRegistry::new();
-        tool_registry.register(Box::new(tool::read::ReadFileTool));
-        tool_registry.register(Box::new(tool::write::WriteFileTool));
-        tool_registry.register(Box::new(tool::edit::EditFileTool));
-        tool_registry.register(Box::new(tool::search_replace::SearchReplaceTool));
-        tool_registry.register(Box::new(tool::list_dir::ListDirTool));
-        tool_registry.register(Box::new(tool::glob::GlobTool));
-        tool_registry.register(Box::new(tool::grep::GrepTool));
-        tool_registry.register(Box::new(tool::bash::BashTool));
-        tool_registry.register(Box::new(tool::web_search::WebSearchTool));
-        tool_registry.register(Box::new(tool::web_fetch::WebFetchTool));
+        tool_registry.register_sync(Box::new(tool::read::ReadFileTool));
+        tool_registry.register_sync(Box::new(tool::write::WriteFileTool));
+        tool_registry.register_sync(Box::new(tool::edit::EditFileTool));
+        tool_registry.register_sync(Box::new(tool::search_replace::SearchReplaceTool));
+        tool_registry.register_sync(Box::new(tool::list_dir::ListDirTool));
+        tool_registry.register_sync(Box::new(tool::glob::GlobTool));
+        tool_registry.register_sync(Box::new(tool::grep::GrepTool));
+        tool_registry.register_sync(Box::new(tool::bash::BashTool));
+        tool_registry.register_sync(Box::new(tool::web_search::WebSearchTool));
+        tool_registry.register_sync(Box::new(tool::web_fetch::WebFetchTool));
         // Graph/index-powered read/search tools.
-        tool_registry.register(Box::new(tool::list_symbols::ListSymbolsTool));
-        tool_registry.register(Box::new(tool::read_symbol::ReadSymbolTool));
-        tool_registry.register(Box::new(tool::find_references::FindReferencesTool));
-        tool_registry.register(Box::new(tool::file_deps::FileDependenciesTool));
-        tool_registry.register(Box::new(tool::blast_radius::BlastRadiusTool));
-        tool_registry.register(Box::new(tool::trace_callers::TraceCallersTool));
-        tool_registry.register(Box::new(tool::trace_callees::TraceCalleesTool));
-        tool_registry.register(Box::new(tool::trace_chain::TraceChainTool));
+        tool_registry.register_sync(Box::new(tool::list_symbols::ListSymbolsTool));
+        tool_registry.register_sync(Box::new(tool::read_symbol::ReadSymbolTool));
+        tool_registry.register_sync(Box::new(tool::find_references::FindReferencesTool));
+        tool_registry.register_sync(Box::new(tool::file_deps::FileDependenciesTool));
+        tool_registry.register_sync(Box::new(tool::blast_radius::BlastRadiusTool));
+        tool_registry.register_sync(Box::new(tool::trace_callers::TraceCallersTool));
+        tool_registry.register_sync(Box::new(tool::trace_callees::TraceCalleesTool));
+        tool_registry.register_sync(Box::new(tool::trace_chain::TraceChainTool));
         Arc::new(tool_registry)
     }
 
@@ -858,36 +858,6 @@ impl AtomCodeAcpAgent {
         .await?;
 
         Ok(acp::schema::SetSessionModelResponse::new())
-    }
-
-    async fn reload_config_from_disk(&self) -> acp::Result<()> {
-        let path = Config::default_path();
-        let new_cfg = Config::load(&path).map_err(|e| {
-            acp::Error::internal_error()
-                .data(format!("reload config from {}: {e:#}", path.display()))
-        })?;
-        *self.config.write().await = new_cfg;
-        Ok(())
-    }
-
-    async fn send_text_as_agent_chunks(&self, sid: &str, text: &str) -> acp::Result<()> {
-        const MAX_CHARS: usize = 16_384;
-        let mut iter = text.chars().peekable();
-        while iter.peek().is_some() {
-            let mut piece = String::new();
-            while piece.chars().count() < MAX_CHARS {
-                match iter.next() {
-                    Some(c) => piece.push(c),
-                    None => break,
-                }
-            }
-            let chunk = acp::schema::ContentChunk::new(acp::schema::ContentBlock::Text(
-                acp::schema::TextContent::new(piece),
-            ));
-            self.send_update(sid, acp::schema::SessionUpdate::AgentMessageChunk(chunk))
-                .await?;
-        }
-        Ok(())
     }
 
     async fn set_session_config_option(
