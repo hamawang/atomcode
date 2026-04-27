@@ -244,7 +244,8 @@ pub async fn run(
         .map(History::load)
         .unwrap_or_else(|| History::load(crate::platform::history_path()));
 
-    let session_manager = atomcode_core::session::SessionManager::new(&working_dir);
+    let custom_root = config.sessions_dir.as_deref().map(std::path::Path::new);
+    let session_manager = atomcode_core::session::SessionManager::new(&working_dir, custom_root);
     // Fresh session by default; `/resume` replaces this on load.
     let current_session = atomcode_core::session::Session::default_session(working_dir.clone());
 

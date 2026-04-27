@@ -136,6 +136,8 @@ pub struct AppState {
     pub chat_tasks: ChatTasksStore,
     /// Sessions that were stopped - their messages should not be saved
     pub stopped_sessions: StoppedSessionsStore,
+    /// Runtime configuration (including optional custom sessions directory)
+    pub config: Config,
 }
 
 /// Get default working directory
@@ -609,8 +611,8 @@ fn hash_path(path: &std::path::Path) -> String {
 }
 
 /// List all projects (scans sessions directory)
-fn list_projects() -> std::io::Result<Vec<ProjectInfo>> {
-    let sessions_root = SessionManager::sessions_root_dir();
+fn list_projects(custom_root: Option<&std::path::Path>) -> std::io::Result<Vec<ProjectInfo>> {
+    let sessions_root = SessionManager::resolve_sessions_root(custom_root);
     let mut projects = Vec::new();
 
     if !sessions_root.exists() {
@@ -688,8 +690,8 @@ pub struct SessionMetaWithProject {
 }
 
 /// List sessions for a project
-fn list_sessions(project_hash: &str) -> std::io::Result<Vec<SessionMeta>> {
-    let project_dir = SessionManager::sessions_root_dir().join(project_hash);
+fn list_sessions(project_hash: &str, custom_root: Option<&std::path::Path>) -> std::io::Result<Vec<SessionMeta>> {
+    let project_dir = SessionManager::resolve_sessions_root(custom_root).join(project_hash);
     if !project_dir.exists() {
         return Ok(Vec::new());
     }
@@ -722,8 +724,8 @@ fn list_sessions(project_hash: &str) -> std::io::Result<Vec<SessionMeta>> {
 }
 
 /// List all sessions across all projects
-fn list_all_sessions() -> std::io::Result<Vec<SessionMetaWithProject>> {
-    let sessions_root = SessionManager::sessions_root_dir();
+fn list_all_sessions(custom_root: Option<&std::path::Path>) -> std::io::Result<Vec<SessionMetaWithProject>> {
+    let sessions_root = SessionManager::resolve_sessions_root(custom_root);
     if !sessions_root.exists() {
         return Ok(Vec::new());
     }
@@ -770,8 +772,12 @@ fn list_all_sessions() -> std::io::Result<Vec<SessionMetaWithProject>> {
 }
 
 /// Load a specific session
-fn load_session(project_hash: &str, session_id: &str) -> std::io::Result<Session> {
-    let path = SessionManager::sessions_root_dir()
+fn load_session(
+    project_hash: &str,
+    session_id: &str,
+    custom_root: Option<&std::path::Path>,
+) -> std::io::Result<Session> {
+    let path = SessionManager::resolve_sessions_root(custom_root)
         .join(project_hash)
         .join(format!("{}.json", session_id));
 
@@ -905,8 +911,13 @@ async fn change_dir(
 }
 
 /// GET /projects - List all projects (historical, from sessions directory)
-async fn get_projects() -> impl IntoResponse {
-    match list_projects() {
+async fn get_projects(State(state): State<AppState>) -> impl IntoResponse {
+    let custom_root = state
+        .config
+        .sessions_dir
+        .as_deref()
+        .map(std::path::Path::new);
+    match list_projects(custom_root) {
         Ok(projects) => Json(projects).into_response(),
         Err(e) => {
             let msg = format!("Failed to list projects: {}", e);
@@ -916,8 +927,16 @@ async fn get_projects() -> impl IntoResponse {
 }
 
 /// GET /projects/:hash/sessions - List sessions for a project
-async fn get_project_sessions(Path(hash): Path<String>) -> impl IntoResponse {
-    match list_sessions(&hash) {
+async fn get_project_sessions(
+    State(state): State<AppState>,
+    Path(hash): Path<String>,
+) -> impl IntoResponse {
+    let custom_root = state
+        .config
+        .sessions_dir
+        .as_deref()
+        .map(std::path::Path::new);
+    match list_sessions(&hash, custom_root) {
         Ok(sessions) => Json(sessions).into_response(),
         Err(e) => {
             let msg = format!("Failed to list sessions: {}", e);
@@ -927,8 +946,16 @@ async fn get_project_sessions(Path(hash): Path<String>) -> impl IntoResponse {
 }
 
 /// GET /projects/:hash/sessions/:id - Get session detail
-async fn get_session_detail(Path((hash, id)): Path<(String, String)>) -> impl IntoResponse {
-    match load_session(&hash, &id) {
+async fn get_session_detail(
+    State(state): State<AppState>,
+    Path((hash, id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let custom_root = state
+        .config
+        .sessions_dir
+        .as_deref()
+        .map(std::path::Path::new);
+    match load_session(&hash, &id, custom_root) {
         Ok(session) => {
             let detail = SessionDetail {
                 id: session.id.to_string(),
@@ -949,8 +976,13 @@ async fn get_session_detail(Path((hash, id)): Path<(String, String)>) -> impl In
 }
 
 /// GET /sessions - List all sessions across all projects
-async fn get_all_sessions() -> impl IntoResponse {
-    match list_all_sessions() {
+async fn get_all_sessions(State(state): State<AppState>) -> impl IntoResponse {
+    let custom_root = state
+        .config
+        .sessions_dir
+        .as_deref()
+        .map(std::path::Path::new);
+    match list_all_sessions(custom_root) {
         Ok(sessions) => Json(sessions).into_response(),
         Err(e) => {
             let msg = format!("Failed to list sessions: {}", e);
@@ -988,7 +1020,12 @@ async fn create_session(
     }
 
     // Create session manager
-    let manager = SessionManager::new(&working_dir);
+    let custom_root = state
+        .config
+        .sessions_dir
+        .as_deref()
+        .map(std::path::Path::new);
+    let manager = SessionManager::new(&working_dir, custom_root);
 
     // Create new session
     let mut session = Session::new(working_dir.clone());
@@ -1023,8 +1060,11 @@ async fn create_session(
 }
 
 /// Search sessions by name across all projects
-fn search_sessions_by_name(keyword: &str) -> std::io::Result<Vec<SessionMetaWithProject>> {
-    let sessions_root = SessionManager::sessions_root_dir();
+fn search_sessions_by_name(
+    keyword: &str,
+    custom_root: Option<&std::path::Path>,
+) -> std::io::Result<Vec<SessionMetaWithProject>> {
+    let sessions_root = SessionManager::resolve_sessions_root(custom_root);
     if !sessions_root.exists() {
         return Ok(Vec::new());
     }
@@ -1073,7 +1113,10 @@ fn search_sessions_by_name(keyword: &str) -> std::io::Result<Vec<SessionMetaWith
 }
 
 /// GET /sessions/search?q=keyword - Search sessions by name
-async fn search_sessions(Query(query): Query<SearchQuery>) -> impl IntoResponse {
+async fn search_sessions(
+    State(state): State<AppState>,
+    Query(query): Query<SearchQuery>,
+) -> impl IntoResponse {
     if query.q.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -1082,7 +1125,12 @@ async fn search_sessions(Query(query): Query<SearchQuery>) -> impl IntoResponse 
             .into_response();
     }
 
-    match search_sessions_by_name(&query.q) {
+    let custom_root = state
+        .config
+        .sessions_dir
+        .as_deref()
+        .map(std::path::Path::new);
+    match search_sessions_by_name(&query.q, custom_root) {
         Ok(sessions) => Json(sessions).into_response(),
         Err(e) => {
             let msg = format!("Failed to search sessions: {}", e);
@@ -1092,8 +1140,12 @@ async fn search_sessions(Query(query): Query<SearchQuery>) -> impl IntoResponse 
 }
 
 /// Delete a session file
-fn delete_session_file(project_hash: &str, session_id: &str) -> std::io::Result<()> {
-    let path = SessionManager::sessions_root_dir()
+fn delete_session_file(
+    project_hash: &str,
+    session_id: &str,
+    custom_root: Option<&std::path::Path>,
+) -> std::io::Result<()> {
+    let path = SessionManager::resolve_sessions_root(custom_root)
         .join(project_hash)
         .join(format!("{}.json", session_id));
 
@@ -1108,8 +1160,16 @@ fn delete_session_file(project_hash: &str, session_id: &str) -> std::io::Result<
 }
 
 /// DELETE /projects/:hash/sessions/:id - Delete a session
-async fn delete_session(Path((hash, id)): Path<(String, String)>) -> impl IntoResponse {
-    match delete_session_file(&hash, &id) {
+async fn delete_session(
+    State(state): State<AppState>,
+    Path((hash, id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let custom_root = state
+        .config
+        .sessions_dir
+        .as_deref()
+        .map(std::path::Path::new);
+    match delete_session_file(&hash, &id, custom_root) {
         Ok(()) => {
             let msg = format!("Session {} deleted successfully", id);
             (StatusCode::OK, Json(msg)).into_response()
@@ -1132,8 +1192,9 @@ fn rename_session_file(
     project_hash: &str,
     session_id: &str,
     new_name: &str,
+    custom_root: Option<&std::path::Path>,
 ) -> std::io::Result<()> {
-    let path = SessionManager::sessions_root_dir()
+    let path = SessionManager::resolve_sessions_root(custom_root)
         .join(project_hash)
         .join(format!("{}.json", session_id));
 
@@ -1151,16 +1212,22 @@ fn rename_session_file(
 
     session.rename(new_name.to_string());
 
-    let manager = SessionManager::new(&PathBuf::from(&session.working_dir));
+    let manager = SessionManager::new(&PathBuf::from(&session.working_dir), custom_root);
     manager.save(&session)
 }
 
 /// PATCH /projects/:hash/sessions/:id/rename - Rename a session
 async fn rename_session(
+    State(state): State<AppState>,
     Path((hash, id)): Path<(String, String)>,
     Json(req): Json<RenameRequest>,
 ) -> impl IntoResponse {
-    match rename_session_file(&hash, &id, &req.name) {
+    let custom_root = state
+        .config
+        .sessions_dir
+        .as_deref()
+        .map(std::path::Path::new);
+    match rename_session_file(&hash, &id, &req.name, custom_root) {
         Ok(()) => {
             let msg = format!("Session {} renamed to '{}'", id, req.name);
             (StatusCode::OK, Json(msg)).into_response()
@@ -1186,18 +1253,8 @@ pub struct ModelInfo {
 }
 
 /// GET /models - List all available models from configured providers
-async fn get_models() -> impl IntoResponse {
-    let config_path = Config::default_path();
-    let config = match Config::load(&config_path) {
-        Ok(c) => c,
-        Err(_e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(Vec::<ModelInfo>::new()),
-            )
-                .into_response();
-        }
-    };
+async fn get_models(State(state): State<AppState>) -> impl IntoResponse {
+    let config = &state.config;
 
     let models: Vec<ModelInfo> = config
         .providers
@@ -1543,11 +1600,12 @@ async fn chat_stream(
     // Clone state for the spawned task
     let chat_tasks = state.chat_tasks.clone();
     let stopped_sessions = state.stopped_sessions.clone();
+    let config = state.config.clone();
 
     // Spawn the chat processing task
     tokio::spawn(async move {
         if let Err(e) =
-            process_chat_request(req, tx.clone(), cancel_token, stopped_sessions.clone()).await
+            process_chat_request(req, tx.clone(), cancel_token, stopped_sessions.clone(), config).await
         {
             let _ = tx.send(ChatEvent::Error {
                 message: e.to_string(),
@@ -1577,15 +1635,13 @@ async fn process_chat_request(
     event_tx: mpsc::UnboundedSender<ChatEvent>,
     cancel_token: CancellationToken,
     stopped_sessions: StoppedSessionsStore,
+    config: Config,
 ) -> anyhow::Result<()> {
     use atomcode_core::tool::{
         bash::BashTool, edit::EditFileTool, glob::GlobTool, grep::GrepTool, list_dir::ListDirTool,
         read::ReadFileTool, search_replace::SearchReplaceTool, web_fetch::WebFetchTool,
         web_search::WebSearchTool, write::WriteFileTool,
     };
-    // Load config
-    let config_path = Config::default_path();
-    let config = Config::load(&config_path)?;
 
     // Determine provider
     let provider_name = req
@@ -1605,9 +1661,9 @@ async fn process_chat_request(
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
 
     // Create session manager for this working directory
-    let session_manager = SessionManager::new(&working_dir);
+    let custom_root = config.sessions_dir.as_deref().map(std::path::Path::new);
+    let session_manager = SessionManager::new(&working_dir, custom_root);
 
-    // Load or create session
     // Load or create session
     let mut session = if let Some(ref session_id_str) = req.session_id {
         // Try to load existing session
@@ -2022,11 +2078,24 @@ async fn main() {
     // are migrated to the canonical location (~/.atomcode/sessions) before any handler reads it.
     SessionManager::migrate_from_legacy();
 
+    let config = Config::load(&Config::default_path()).unwrap_or_else(|_| Config {
+        default_provider: String::new(),
+        default_workdir: None,
+        providers: std::collections::HashMap::new(),
+        datalog: atomcode_core::config::DatalogConfig::default(),
+        notifications: atomcode_core::config::NotificationConfig::default(),
+        auto_update: true,
+        reflection_cadence: 7,
+        telemetry: Default::default(),
+        sessions_dir: None,
+    });
+
     let state = AppState {
         sessions: Arc::new(RwLock::new(std::collections::HashMap::new())),
         project: Arc::new(RwLock::new(init_project_state())),
         chat_tasks: Arc::new(RwLock::new(HashMap::new())),
         stopped_sessions: Arc::new(RwLock::new(HashSet::new())),
+        config,
     };
 
     let app = Router::new()

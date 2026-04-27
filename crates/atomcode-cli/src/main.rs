@@ -775,6 +775,7 @@ async fn run() -> Result<i32> {
                 auto_update: true,
                 reflection_cadence: 7,
                 telemetry: Default::default(),
+                sessions_dir: None,
             }
         })
     } else {
@@ -788,6 +789,7 @@ async fn run() -> Result<i32> {
             auto_update: true,
             reflection_cadence: 7,
             telemetry: Default::default(),
+            sessions_dir: None,
         }
     };
 
@@ -960,7 +962,8 @@ async fn run() -> Result<i32> {
     // Same behavior as Claude Code: re-entering a project resumes where you left off.
     // Use --new to force a fresh session.
     let session_to_continue = {
-        let session_manager = SessionManager::new(&working_dir);
+        let custom_root = config.sessions_dir.as_deref().map(std::path::Path::new);
+        let session_manager = SessionManager::new(&working_dir, custom_root);
         match session_manager.latest() {
             Ok(Some(session)) => Some(session),
             _ => None,
@@ -1538,6 +1541,7 @@ fn run_codingplan_core(
             reflection_cadence: 7,
             notifications: Default::default(),
             telemetry: Default::default(),
+            sessions_dir: None,
         },
     };
 

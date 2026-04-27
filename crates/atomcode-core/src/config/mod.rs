@@ -85,6 +85,11 @@ pub struct Config {
     /// impl that matches the no-section-present semantics.
     #[serde(default, skip_serializing)]
     pub telemetry: TelemetryConfig,
+    /// Custom root directory for session storage.
+    /// When None (or omitted), sessions are stored under `~/.atomcode/sessions/`.
+    /// When set to an absolute path, sessions are stored under `<dir>/sessions/`.
+    #[serde(default)]
+    pub sessions_dir: Option<String>,
 }
 
 /// Controls the per-turn markdown datalog writer.
@@ -428,6 +433,7 @@ mod tests {
             auto_update: true,
             reflection_cadence: 7,
             telemetry: Default::default(),
+            sessions_dir: None,
         };
         cfg.providers.insert(
             "p".to_string(),

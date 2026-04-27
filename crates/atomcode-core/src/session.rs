@@ -147,6 +147,16 @@ impl SessionManager {
             .join("sessions")
     }
 
+    /// Resolve the sessions root directory, optionally using a custom root.
+    /// When `custom_root` is provided, returns `custom_root/sessions/`.
+    /// Otherwise falls back to the default `~/.atomcode/sessions/`.
+    pub fn resolve_sessions_root(custom_root: Option<&Path>) -> PathBuf {
+        custom_root
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.join("sessions"))
+            .unwrap_or_else(Self::sessions_root_dir)
+    }
+
     /// Get the legacy sessions directory (used on macOS before v4.16).
     /// Returns None on non-macOS platforms.
     fn legacy_sessions_dir() -> Option<PathBuf> {
@@ -221,11 +231,13 @@ impl SessionManager {
     }
 
     /// Create a new session manager for the given working directory.
-    pub fn new(working_dir: &Path) -> Self {
+    /// When `custom_root` is provided, sessions are stored under `custom_root/sessions/`.
+    /// Otherwise the default `~/.atomcode/sessions/` is used.
+    pub fn new(working_dir: &Path, custom_root: Option<&Path>) -> Self {
         // Auto-migrate from legacy location on first use
         Self::migrate_from_legacy();
 
-        let sessions_dir = Self::sessions_root_dir();
+        let sessions_dir = Self::resolve_sessions_root(custom_root);
         let project_hash = hash_path(working_dir);
 
         Self {
