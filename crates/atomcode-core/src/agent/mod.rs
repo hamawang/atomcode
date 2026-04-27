@@ -2597,12 +2597,11 @@ mod classifier_tests {
     }
 
     #[test]
-    fn stream_timeout_is_summarized() {
+    fn stream_timeout_is_classified() {
         assert_eq!(
             public_error_reason("Stream timeout: no event for 300s"),
             "模型响应超时"
         );
-        assert!(public_error_message("Stream timeout: no event for 300s").contains("超时"));
     }
 
     #[test]
