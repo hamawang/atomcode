@@ -35,7 +35,7 @@ fn blocking_client() -> reqwest::blocking::Client {
     // `Client::from_stored_auth` → `/status`, drift monitor, etc.).
     // Without a cap, a slow or unreachable OAuth server would hang
     // the UI indefinitely. Same budget as the coding-plan client.
-    reqwest::blocking::Client::builder()
+    crate::proxy::apply_blocking_proxy_policy(reqwest::blocking::Client::builder())
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(10))
         .user_agent(crate::ATOMCODE_USER_AGENT)
@@ -107,7 +107,7 @@ pub fn login(tel: Option<&Arc<Telemetry>>) -> Result<AuthInfo> {
     // println!("\n  AtomCode Login");
     // println!("  ==============\n");
 
-    let client = reqwest::blocking::Client::new();
+    let client = blocking_client();
 
     // Step 1: Call Platform /auth/login to get the authorization URL
     let login_resp: PlatformLoginResponse = client

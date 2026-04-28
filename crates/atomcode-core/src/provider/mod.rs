@@ -74,7 +74,7 @@ pub trait LlmProvider: Send + Sync {
 /// constant's doc-comment for why lowercasing matters on the LLM gateway.
 pub(super) fn build_http_client(ua_override: Option<&str>) -> reqwest::Client {
     let ua = ua_override.unwrap_or(crate::ATOMCODE_USER_AGENT);
-    reqwest::Client::builder()
+    crate::proxy::apply_async_proxy_policy(reqwest::Client::builder())
         .connect_timeout(std::time::Duration::from_secs(30))
         .timeout(std::time::Duration::from_secs(300))
         .user_agent(ua)
@@ -208,7 +208,7 @@ fn refresh_and_save(refresh_token: &str, auth_path: &std::path::Path) -> Result<
     // Same 5s/10s budget as `auth::oauth::blocking_client` — this runs on
     // the TUI thread via `get_valid_token`, so an unreachable OAuth host
     // must never hang the UI.
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::proxy::apply_blocking_proxy_policy(reqwest::blocking::Client::builder())
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(10))
         .build()
