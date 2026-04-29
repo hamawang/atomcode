@@ -550,6 +550,7 @@ fn build_codingplan_provider(model: &str) -> ProviderConfig {
         reasoning_history: None,
         thinking_enabled: None,
         thinking_budget: None,
+        skip_tls_verify: false,
         ephemeral: false,
     }
 }
@@ -571,6 +572,7 @@ mod tests {
             telemetry: Default::default(),
             lsp: Default::default(),
             architect_provider: None,
+            auto_commit: false,
         }
     }
 
