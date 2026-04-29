@@ -842,6 +842,35 @@ fn handle_team(arg: &str, ctx: &mut LoopCtx, renderer: &mut dyn Renderer) {
                 .ok();
         }
         Some("run") => {
+            let task_desc = parts[1..].join(" ");
+            if !task_desc.is_empty() {
+                // One-shot mode: `/team run <description>`
+                // Auto-create a default team if none exists, add the task, and run.
+                ctx.agent
+                    .cmd_tx
+                    .send(AgentCommand::TeamCreate {
+                        teammates: vec![
+                            atomcode_core::agent::team::TeammateConfig {
+                                name: "worker-1".to_string(),
+                                role: "general".to_string(),
+                                provider: None,
+                            },
+                            atomcode_core::agent::team::TeammateConfig {
+                                name: "worker-2".to_string(),
+                                role: "general".to_string(),
+                                provider: None,
+                            },
+                        ],
+                    })
+                    .ok();
+                ctx.agent
+                    .cmd_tx
+                    .send(AgentCommand::TeamAddTask {
+                        description: task_desc,
+                        deps: vec![],
+                    })
+                    .ok();
+            }
             renderer.render(UiLine::CommandOutput(
                 "  Starting team execution...\n".into(),
             ));
@@ -853,7 +882,7 @@ fn handle_team(arg: &str, ctx: &mut LoopCtx, renderer: &mut dyn Renderer) {
         }
         _ => {
             renderer.render(UiLine::CommandOutput(
-                "  Usage:\n    /team create <name1> <name2> ...  Create a team\n    /team add <task description>       Add a task\n    /team run                          Start parallel execution\n    /team status                       Show task list status\n".into(),
+                "  Usage:\n    /team run <task description>      Quick start: auto-create team + run task\n    /team create <name1> <name2> ...  Create a team with named teammates\n    /team add <task description>       Add a task to the list\n    /team run                          Start parallel execution\n    /team status                       Show task list status\n".into(),
             ));
             renderer.flush();
         }
