@@ -437,7 +437,7 @@ impl SkillRegistry {
     // -----------------------------------------------------------------------
 
     /// Load all `.md` files from a flat `commands/` directory.
-    fn load_flat_commands(&mut self, dir: &Path, namespace: Option<&str>) {
+    pub(crate) fn load_flat_commands(&mut self, dir: &Path, namespace: Option<&str>) {
         if !dir.is_dir() {
             return;
         }
@@ -463,7 +463,7 @@ impl SkillRegistry {
 
     /// Load directory-style skills from a `skills/` directory.
     /// Each subdirectory that contains a `SKILL.md` becomes one skill.
-    fn load_skills_dir(&mut self, dir: &Path, namespace: Option<&str>) {
+    pub(crate) fn load_skills_dir(&mut self, dir: &Path, namespace: Option<&str>) {
         if !dir.is_dir() {
             return;
         }

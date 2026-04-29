@@ -422,6 +422,16 @@ impl AgentLoop {
         tool_context.graph = graph.clone();
         let mut registry = SkillRegistry::new();
         registry.reload(&working_dir);
+
+        // Load plugins from ~/.atomcode/plugins/*/ and register their skills.
+        let config_dir = Config::config_dir();
+        let plugins = crate::plugin::loader::scan_plugins(&config_dir);
+        for plugin in &plugins {
+            if plugin.enabled {
+                crate::plugin::loader::load_plugin_skills(plugin, &mut registry);
+            }
+        }
+
         let has_skills = !registry.is_empty();
         let skill_registry = std::sync::Arc::new(std::sync::RwLock::new(registry));
         // Only register use_skill tool when skills are available.

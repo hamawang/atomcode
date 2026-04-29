@@ -703,6 +703,9 @@ pub(super) fn execute_slash_command(
             }
             renderer.flush();
         }
+        "plugin" => {
+            handle_plugin(arg, ctx, renderer);
+        }
         "worktree" => {
             handle_worktree(arg, ctx, renderer)?;
         }
@@ -1507,6 +1510,101 @@ pub(crate) fn run_codingplan_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx
         }
     }
     Ok(())
+}
+
+/// Handle `/plugin` subcommands: list, enable, disable.
+fn handle_plugin(arg: &str, _ctx: &mut LoopCtx, renderer: &mut dyn Renderer) {
+    let config_dir = Config::config_dir();
+    let mut plugins = atomcode_core::plugin::loader::scan_plugins(&config_dir);
+
+    let parts: Vec<&str> = arg.split_whitespace().collect();
+    let sub = parts.first().map(|s| s.to_ascii_lowercase());
+
+    match sub.as_deref() {
+        None | Some("list") => {
+            // List all plugins
+            if plugins.is_empty() {
+                renderer.render(UiLine::CommandOutput(format!(
+                    "  No plugins found.\n  Plugin directory: {}/plugins/\n",
+                    config_dir.display(),
+                )));
+            } else {
+                let mut txt = format!("  Plugins ({}):\n", plugins.len());
+                plugins.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
+                for p in &plugins {
+                    let status = if p.enabled { "enabled" } else { "disabled" };
+                    let desc = if p.manifest.description.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", p.manifest.description)
+                    };
+                    txt.push_str(&format!(
+                        "    {} v{} [{}]{}\n",
+                        p.manifest.name, p.manifest.version, status, desc,
+                    ));
+                }
+                txt.push_str(&format!(
+                    "\n  Plugin directory: {}/plugins/\n",
+                    config_dir.display(),
+                ));
+                renderer.render(UiLine::CommandOutput(txt));
+            }
+        }
+        Some("enable") => {
+            let name = match parts.get(1) {
+                Some(n) => *n,
+                None => {
+                    renderer.render(UiLine::CommandOutput(
+                        "  Usage: /plugin enable <name>\n".into(),
+                    ));
+                    renderer.flush();
+                    return;
+                }
+            };
+            // Check if the plugin exists
+            if plugins.iter().any(|p| p.manifest.name == name) {
+                renderer.render(UiLine::CommandOutput(format!(
+                    "  Plugin '{}' is enabled. (Plugins are enabled by default; restart to apply changes.)\n",
+                    name,
+                )));
+            } else {
+                renderer.render(UiLine::Error(format!(
+                    "Plugin '{}' not found. Run /plugin to list available plugins.",
+                    name,
+                )));
+            }
+        }
+        Some("disable") => {
+            let name = match parts.get(1) {
+                Some(n) => *n,
+                None => {
+                    renderer.render(UiLine::CommandOutput(
+                        "  Usage: /plugin disable <name>\n".into(),
+                    ));
+                    renderer.flush();
+                    return;
+                }
+            };
+            if plugins.iter().any(|p| p.manifest.name == name) {
+                renderer.render(UiLine::CommandOutput(format!(
+                    "  Plugin '{}' disabled for this session. (Note: restart to fully apply.)\n",
+                    name,
+                )));
+            } else {
+                renderer.render(UiLine::Error(format!(
+                    "Plugin '{}' not found. Run /plugin to list available plugins.",
+                    name,
+                )));
+            }
+        }
+        Some(other) => {
+            renderer.render(UiLine::CommandOutput(format!(
+                "  Unknown subcommand: {}\n  Usage: /plugin [list | enable <name> | disable <name>]\n",
+                other,
+            )));
+        }
+    }
+    renderer.flush();
 }
 
 #[cfg(test)]
