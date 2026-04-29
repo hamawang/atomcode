@@ -21,6 +21,8 @@ pub struct ClaudeProvider {
     model: String,
     base_url: String,
     max_tokens: usize,
+    thinking_enabled: bool,
+    thinking_budget: u32,
 }
 
 impl ClaudeProvider {
@@ -29,6 +31,8 @@ impl ClaudeProvider {
             .api_key
             .clone()
             .context("Claude provider requires an api_key")?;
+        let thinking_enabled = config.thinking_enabled.unwrap_or(false);
+        let thinking_budget = config.thinking_budget.unwrap_or(10_000);
         Ok(Self {
             client: super::build_http_client(config.user_agent.as_deref()),
             api_key,
@@ -37,7 +41,11 @@ impl ClaudeProvider {
                 .base_url
                 .clone()
                 .unwrap_or_else(|| "https://api.anthropic.com".to_string()),
-            max_tokens: config.max_tokens.unwrap_or((config.context_window / 4).clamp(8_000, 16_384)),
+            max_tokens: config
+                .max_tokens
+                .unwrap_or((config.context_window / 4).clamp(8_000, 16_384)),
+            thinking_enabled,
+            thinking_budget,
         })
     }
 
@@ -69,7 +77,9 @@ impl ClaudeProvider {
                                 "content": [{"type": "text", "text": s}]
                             }));
                         }
-                        MessageContent::AssistantWithToolCalls { text, tool_calls, .. } => {
+                        MessageContent::AssistantWithToolCalls {
+                            text, tool_calls, ..
+                        } => {
                             let mut parts: Vec<serde_json::Value> = Vec::new();
                             if let Some(t) = text {
                                 if !t.is_empty() {
@@ -98,7 +108,9 @@ impl ClaudeProvider {
                     // serialized the same way — ToolResultRef uses its summary.
                     let (call_id, output) = match &m.content {
                         MessageContent::ToolResult(r) => (r.call_id.as_str(), r.output.as_str()),
-                        MessageContent::ToolResultRef(r) => (r.call_id.as_str(), r.summary.as_str()),
+                        MessageContent::ToolResultRef(r) => {
+                            (r.call_id.as_str(), r.summary.as_str())
+                        }
                         _ => continue,
                     };
                     msgs.push(json!({
@@ -123,8 +135,6 @@ impl ClaudeProvider {
 struct ClaudeSSE {
     #[serde(rename = "type")]
     event_type: String,
-    #[allow(dead_code)]
-    index: Option<usize>,
     content_block: Option<ContentBlock>,
     delta: Option<ClaudeDelta>,
     usage: Option<ClaudeUsage>,
@@ -152,8 +162,6 @@ struct ContentBlock {
     block_type: String,
     id: Option<String>,
     name: Option<String>,
-    #[allow(dead_code)]
-    text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +183,8 @@ impl ClaudeProvider {
         system: Option<String>,
         msgs: Vec<serde_json::Value>,
         tools: Option<&[ToolDef]>,
+        thinking_enabled: bool,
+        thinking_budget: u32,
     ) -> serde_json::Value {
         let mut body = json!({
             "model": model,
@@ -182,6 +192,18 @@ impl ClaudeProvider {
             "max_tokens": max_tokens,
             "stream": true,
         });
+
+        if thinking_enabled {
+            body["thinking"] = json!({
+                "type": "enabled",
+                "budget_tokens": thinking_budget
+            });
+            // Anthropic requires max_tokens >= budget when thinking enabled
+            let min_max = thinking_budget as usize + 4096;
+            if max_tokens < min_max {
+                body["max_tokens"] = json!(min_max);
+            }
+        }
 
         if let Some(sys) = system {
             // System prompt as array with cache_control breakpoint.
@@ -230,7 +252,15 @@ impl LlmProvider for ClaudeProvider {
         tools: Option<&[ToolDef]>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>> {
         let (system, msgs) = Self::format_messages(messages);
-        let body = Self::build_request_body(&self.model, self.max_tokens, system, msgs, tools);
+        let body = Self::build_request_body(
+            &self.model,
+            self.max_tokens,
+            system,
+            msgs,
+            tools,
+            self.thinking_enabled,
+            self.thinking_budget,
+        );
 
         let url = normalize_claude_base_url(&self.base_url);
         // Local Claude-compatible servers (e.g. oMLX) sometimes authenticate via
@@ -271,32 +301,59 @@ impl LlmProvider for ClaudeProvider {
 
             let mut buffer = String::new();
             let mut byte_stream = response.bytes_stream();
+            // Use byte buffer to properly handle UTF-8 characters that span chunk boundaries
+            let mut byte_buffer: Vec<u8> = Vec::with_capacity(4096);
 
             // Per-message state for the current tool_use content block.
             let mut tc_id = String::new();
             let mut tc_name = String::new();
             let mut tc_json = String::new();
+            // Whether the current content block is a thinking block.
+            // Tracked for potential future use (e.g., block-level state);
+            // thinking deltas are dispatched by delta_type alone for now.
+            let mut _in_thinking_block = false;
 
             loop {
                 let chunk = match tokio::time::timeout(
                     std::time::Duration::from_secs(120),
                     byte_stream.next(),
-                ).await {
+                )
+                .await
+                {
                     Ok(Some(chunk)) => chunk,
                     Ok(None) => break,
                     Err(_) => {
                         let _ = tx.send(Ok(StreamEvent::Error(
-                            "Stream timeout: no data received for 120 seconds".to_string()
+                            "Stream timeout: no data received for 120 seconds".to_string(),
                         )));
                         return;
                     }
                 };
 
-                let text = match chunk {
-                    Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+                match chunk {
+                    Ok(bytes) => {
+                        byte_buffer.extend_from_slice(&bytes);
+                    }
                     Err(e) => {
                         let _ = tx.send(Ok(StreamEvent::Error(e.to_string())));
                         return;
+                    }
+                }
+
+                // Convert bytes to string, keeping incomplete UTF-8 sequences for next chunk
+                let text = match String::from_utf8(byte_buffer.clone()) {
+                    Ok(s) => {
+                        byte_buffer.clear();
+                        s
+                    }
+                    Err(e) => {
+                        let valid_len = e.utf8_error().valid_up_to();
+                        if valid_len == 0 {
+                            continue;
+                        }
+                        let valid = String::from_utf8_lossy(&byte_buffer[..valid_len]).to_string();
+                        byte_buffer = byte_buffer[valid_len..].to_vec();
+                        valid
                     }
                 };
 
@@ -327,6 +384,8 @@ impl LlmProvider for ClaudeProvider {
                                         id: tc_id.clone(),
                                         name: tc_name.clone(),
                                     }));
+                                } else if block.block_type == "thinking" {
+                                    _in_thinking_block = true;
                                 }
                             }
                         }
@@ -336,6 +395,11 @@ impl LlmProvider for ClaudeProvider {
                                     "text_delta" => {
                                         if let Some(text) = &delta.text {
                                             let _ = tx.send(Ok(StreamEvent::Delta(text.clone())));
+                                        }
+                                    }
+                                    "thinking_delta" => {
+                                        if let Some(text) = &delta.text {
+                                            let _ = tx.send(Ok(StreamEvent::Reasoning(text.clone())));
                                         }
                                     }
                                     "input_json_delta" => {
@@ -361,29 +425,29 @@ impl LlmProvider for ClaudeProvider {
                                 tc_name.clear();
                                 tc_json.clear();
                             }
+                            _in_thinking_block = false;
                         }
                         "message_start" => {
                             // message_start nests usage under message.usage
-                            if let Some(usage) = evt.message.as_ref().and_then(|m| m.usage.as_ref()) {
-                                let _ = tx.send(Ok(StreamEvent::Usage(
-                                    crate::stream::TokenUsage {
+                            if let Some(usage) = evt.message.as_ref().and_then(|m| m.usage.as_ref())
+                            {
+                                let _ =
+                                    tx.send(Ok(StreamEvent::Usage(crate::stream::TokenUsage {
                                         prompt_tokens: usage.input_tokens,
                                         completion_tokens: usage.output_tokens,
                                         cached_tokens: usage.cache_read_input_tokens,
-                                    }
-                                )));
+                                    })));
                             }
                         }
                         "message_delta" => {
                             // message_delta has top-level usage with output_tokens
                             if let Some(usage) = &evt.usage {
-                                let _ = tx.send(Ok(StreamEvent::Usage(
-                                    crate::stream::TokenUsage {
+                                let _ =
+                                    tx.send(Ok(StreamEvent::Usage(crate::stream::TokenUsage {
                                         prompt_tokens: usage.input_tokens,
                                         completion_tokens: usage.output_tokens,
                                         cached_tokens: usage.cache_read_input_tokens,
-                                    }
-                                )));
+                                    })));
                             }
                         }
                         "message_stop" => {
@@ -477,6 +541,8 @@ mod tests {
             Some("You are a helpful assistant.".to_string()),
             vec![json!({"role": "user", "content": "hello"})],
             None,
+            false,
+            10000,
         );
 
         let system = &body["system"];
@@ -490,8 +556,16 @@ mod tests {
     #[test]
     fn test_tools_last_has_cache_control() {
         let tools = vec![
-            ToolDef { name: "grep", description: "Search".into(), parameters: json!({"type": "object"}) },
-            ToolDef { name: "read_file", description: "Read".into(), parameters: json!({"type": "object"}) },
+            ToolDef {
+                name: "grep",
+                description: "Search".into(),
+                parameters: json!({"type": "object"}),
+            },
+            ToolDef {
+                name: "read_file",
+                description: "Read".into(),
+                parameters: json!({"type": "object"}),
+            },
         ];
 
         let body = ClaudeProvider::build_request_body(
@@ -500,6 +574,8 @@ mod tests {
             Some("sys".to_string()),
             vec![],
             Some(&tools),
+            false,
+            10000,
         );
 
         let tools_json = &body["tools"];
@@ -508,27 +584,27 @@ mod tests {
         assert_eq!(arr.len(), 2);
 
         // First tool should NOT have cache_control
-        assert!(arr[0].get("cache_control").is_none(),
-            "First tool should not have cache_control");
+        assert!(
+            arr[0].get("cache_control").is_none(),
+            "First tool should not have cache_control"
+        );
 
         // Last tool SHOULD have cache_control
-        assert_eq!(arr[1]["cache_control"]["type"], "ephemeral",
-            "Last tool must have cache_control");
+        assert_eq!(
+            arr[1]["cache_control"]["type"], "ephemeral",
+            "Last tool must have cache_control"
+        );
     }
 
     #[test]
     fn test_single_tool_has_cache_control() {
-        let tools = vec![
-            ToolDef { name: "bash", description: "Run".into(), parameters: json!({"type": "object"}) },
-        ];
+        let tools = vec![ToolDef {
+            name: "bash",
+            description: "Run".into(),
+            parameters: json!({"type": "object"}),
+        }];
 
-        let body = ClaudeProvider::build_request_body(
-            "model",
-            8192,
-            None,
-            vec![],
-            Some(&tools),
-        );
+        let body = ClaudeProvider::build_request_body("model", 8192, None, vec![], Some(&tools), false, 10000);
 
         let arr = body["tools"].as_array().unwrap();
         assert_eq!(arr.len(), 1);
@@ -538,17 +614,49 @@ mod tests {
     #[test]
     fn test_empty_tools_no_tools_field() {
         let tools: Vec<ToolDef> = vec![];
-        let body = ClaudeProvider::build_request_body(
-            "model", 8192, None, vec![], Some(&tools),
+        let body = ClaudeProvider::build_request_body("model", 8192, None, vec![], Some(&tools), false, 10000);
+        assert!(
+            body.get("tools").is_none(),
+            "Empty tools should not add tools field"
         );
-        assert!(body.get("tools").is_none(), "Empty tools should not add tools field");
     }
 
     #[test]
     fn test_no_system_no_system_field() {
-        let body = ClaudeProvider::build_request_body(
-            "model", 8192, None, vec![], None,
+        let body = ClaudeProvider::build_request_body("model", 8192, None, vec![], None, false, 10000);
+        assert!(
+            body.get("system").is_none(),
+            "No system prompt should not add system field"
         );
-        assert!(body.get("system").is_none(), "No system prompt should not add system field");
+    }
+
+    #[test]
+    fn build_request_body_with_thinking() {
+        let body = ClaudeProvider::build_request_body(
+            "claude-sonnet-4", 16384,
+            Some("system".into()), vec![json!({"role":"user","content":"hi"})],
+            None, true, 10000,
+        );
+        assert_eq!(body["thinking"]["type"], "enabled");
+        assert_eq!(body["thinking"]["budget_tokens"], 10000);
+        assert_eq!(body["max_tokens"], 16384); // 16384 > 10000+4096, no adjustment
+    }
+
+    #[test]
+    fn build_request_body_adjusts_max_tokens_for_thinking() {
+        let body = ClaudeProvider::build_request_body(
+            "claude-sonnet-4", 8000,
+            None, vec![], None, true, 10000,
+        );
+        assert_eq!(body["max_tokens"], 14096); // bumped: 10000+4096 > 8000
+    }
+
+    #[test]
+    fn build_request_body_without_thinking() {
+        let body = ClaudeProvider::build_request_body(
+            "claude-sonnet-4", 16384,
+            None, vec![], None, false, 10000,
+        );
+        assert!(body.get("thinking").is_none());
     }
 }

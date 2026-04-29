@@ -21,11 +21,11 @@ use atomcode_core::agent::AgentHandle;
 use atomcode_core::config::Config;
 use atomcode_core::tool::ToolContext;
 use crossterm::{
-    execute,
     event::{
         DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
         PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
+    execute,
 };
 use std::io;
 use tokio::sync::mpsc;
@@ -34,7 +34,9 @@ use crate::commands::CommandRegistry;
 use crate::event_loop::{run_loop, LoopCtx};
 use crate::input::history::History;
 use crate::input::reader;
-use crate::render::{plain::PlainRenderer, retained::RetainedRenderer, worker::TaskRenderer, Renderer};
+use crate::render::{
+    plain::PlainRenderer, retained::RetainedRenderer, worker::TaskRenderer, Renderer,
+};
 use crate::terminal::TerminalCaps;
 
 /// RAII guard: enables raw mode + bracketed paste on construction,
@@ -49,7 +51,12 @@ struct TerminalGuard {
 }
 
 impl TerminalGuard {
-    fn activate(caps: TerminalCaps) -> Result<Self> {
+    /// Activate terminal capabilities. Returns `(guard, kbd_enhanced)` where
+    /// `kbd_enhanced` indicates whether the Kitty keyboard protocol (CSI u)
+    /// was successfully enabled. When false, terminals cannot distinguish
+    /// Shift+Enter from plain Enter, and users should use Alt+Enter or
+    /// Ctrl+Enter for newline insertion instead.
+    fn activate(caps: TerminalCaps) -> Result<(Self, bool)> {
         use std::io::Write as _;
         let mut g = Self {
             raw_enabled: false,
@@ -78,11 +85,12 @@ impl TerminalGuard {
         // `KeyEventKind::Repeat` and are filtered out in `event_loop/mod.rs`.
         //
         // `execute!` is best-effort — terminals that don't support CSI u
-        // (notably Apple Terminal.app) ignore the sequence; we just don't
-        // set `kbd_flags_pushed` and Drop won't try to pop. Terminals that
-        // support DISAMBIGUATE but not REPORT_EVENT_TYPES ignore the extra
-        // bit silently — this never makes things worse than before.
-        if caps.tty
+        // (notably Apple Terminal.app, some Linux terminals) ignore the
+        // sequence; we just don't set `kbd_flags_pushed` and Drop won't try
+        // to pop. Terminals that support DISAMBIGUATE but not
+        // REPORT_EVENT_TYPES ignore the extra bit silently — this never
+        // makes things worse than before.
+        let kbd_enhanced = caps.tty
             && execute!(
                 io::stdout(),
                 PushKeyboardEnhancementFlags(
@@ -90,8 +98,8 @@ impl TerminalGuard {
                         | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
                 )
             )
-            .is_ok()
-        {
+            .is_ok();
+        if kbd_enhanced {
             g.kbd_flags_pushed = true;
         }
         // FIXED-FOOTER via DECSTBM. Scroll region `[1, H - footer_rows]`
@@ -122,7 +130,7 @@ impl TerminalGuard {
             let _ = out.write_all(seq.as_bytes());
             let _ = out.flush();
         }
-        Ok(g)
+        Ok((g, kbd_enhanced))
     }
 }
 
@@ -160,9 +168,20 @@ pub async fn run(
     _tool_context: ToolContext,
     working_dir: std::path::PathBuf,
     _session_to_continue: Option<atomcode_core::session::Session>,
+    mcp_registry: Option<std::sync::Arc<atomcode_core::mcp::McpRegistry>>,
+    mcp_connect_rx: Option<tokio::sync::mpsc::UnboundedReceiver<atomcode_core::mcp::McpConnectEvent>>,
+    telemetry: std::sync::Arc<atomcode_telemetry::Telemetry>,
 ) -> Result<()> {
     let caps = TerminalCaps::probe();
-    let _guard = TerminalGuard::activate(caps)?;
+    let (_guard, kbd_enhanced) = TerminalGuard::activate(caps)?;
+
+    // If the terminal doesn't support Kitty keyboard protocol (CSI u),
+    // set an env var so the event loop can show a hint on startup.
+    // Shift+Enter won't work for newline insertion; users should use
+    // Alt+Enter or Ctrl+Enter instead.
+    if !kbd_enhanced {
+        std::env::set_var("ATOMCODE_KBD_NOT_ENHANCED", "1");
+    }
 
     // Pick the inner renderer by terminal capability, then wrap it in
     // a `TaskRenderer` so all ANSI I/O happens on a dedicated OS thread.
@@ -172,7 +191,22 @@ pub async fn run(
     // TTY → retained-mode Ink-style cell-diff renderer.
     // Non-TTY (pipe, CI, dumb terminal) → PlainRenderer, which
     // just writes plain text without ANSI cursor positioning.
-    let inner: Box<dyn Renderer> = if caps.tty {
+    //
+    // `ATOMCODE_PLAIN=1` (or any non-empty value) forces PlainRenderer
+    // even on a TTY — escape hatch for terminals where the retained
+    // path's DECSTBM scroll region / cursor positioning misbehaves
+    // (notably reported on legacy Windows conhost: the fixed footer
+    // scrolls off-screen, content appears duplicated, viewport drifts
+    // upward on each redraw). PlainRenderer does no cursor positioning
+    // and no scroll-region tricks, so it works on any terminal that
+    // can print bytes — at the cost of losing the pinned input box,
+    // live spinner, and slash-menu palette. All commands and agent
+    // functionality are unchanged.
+    let force_plain = std::env::var("ATOMCODE_PLAIN")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .is_some();
+    let inner: Box<dyn Renderer> = if caps.tty && !force_plain {
         Box::new(RetainedRenderer::new(caps))
     } else {
         Box::new(PlainRenderer::new())
@@ -318,6 +352,12 @@ pub async fn run(
         pending_new_issue: None,
         pending_run_codingplan: false,
         pending_open_provider_wizard: false,
+        mcp_registry,
+        mcp_connect_rx,
+        mcp_reload: None,
+        telemetry,
+        worktree_original_dir: None,
+        caps,
     };
 
     // CodingPlan drift monitor — kick off a startup check if the current

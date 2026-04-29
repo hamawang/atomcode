@@ -46,7 +46,11 @@ impl Tool for CdTool {
             Ok(wd) => wd.clone(),
             Err(_) => return self.approval(args),
         };
-        match super::approval_for_path(&parsed.path, &working_dir, super::ExternalPathAction::Enumerate) {
+        match super::approval_for_path(
+            &parsed.path,
+            &working_dir,
+            super::ExternalPathAction::Enumerate,
+        ) {
             Ok(approval) => approval,
             Err(_) => self.approval(args),
         }
@@ -59,7 +63,7 @@ impl Tool for CdTool {
         // Resolve the path (expand ~ if needed, resolve relative to current working_dir)
         let current_wd = ctx.working_dir.read().await.clone();
         let target = if path.starts_with('~') {
-            dirs::home_dir()
+            super::real_home_dir()
                 .map(|h| h.join(path.strip_prefix("~/").unwrap_or(&path[1..])))
                 .unwrap_or_else(|| PathBuf::from(path))
         } else if path.starts_with('/') {
