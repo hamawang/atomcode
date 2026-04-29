@@ -199,6 +199,14 @@ pub struct StatusLine {
     /// (no-provider nudge, CodingPlan model-missing); `Info` renders
     /// muted (upgrade banner, CodingPlan drift notice). None → no hint.
     pub hint: Option<(String, HintSeverity)>,
+    /// Current git branch name (None if not in a repo or detached HEAD).
+    pub git_branch: Option<String>,
+    /// Accumulated cost in USD across all turns this session.
+    pub cost_usd: Option<f64>,
+    /// Context window usage percentage (0–100).
+    pub context_pct: Option<u8>,
+    /// Active mode label, e.g. "Plan" / "Build" / "Architect".
+    pub mode: Option<String>,
 }
 
 /// One line in a diff batch. `added = true` renders as `+`, false as `-`.

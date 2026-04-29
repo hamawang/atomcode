@@ -2591,6 +2591,9 @@ fn handle_agent_event(
         }
         AgentEvent::TokenUsage(u) => {
             state.total_tokens += u.completion_tokens;
+            // cost_usd: TokenUsage doesn't carry a cost field yet.
+            // Once the provider layer adds per-request cost, accumulate
+            // it here: `state.cost_usd += u.cost_usd;`
         }
         AgentEvent::WorkingDirChanged(new_dir) => {
             // Fires when a tool (change_dir / bash cd) or an AgentCommand::ChangeDir
@@ -2626,6 +2629,13 @@ fn handle_agent_event(
                 &ctx_name,
                 &system_prompt,
             );
+            // Derive context usage percentage from the rich emission.
+            if ctx_window > 0 && sent_tokens > 0 {
+                let pct = ((sent_tokens as f64 / ctx_window as f64) * 100.0)
+                    .round()
+                    .min(100.0) as u8;
+                state.context_pct = Some(pct);
+            }
             // If `/context` is waiting for fresh stats, the rich emission
             // (ctx_window > 0) is the signal to render. Narrow emissions
             // from TurnRunner leave ctx_window at 0 and must not trigger
@@ -2712,6 +2722,31 @@ fn persist_current_session(
     let _ = ctx.session_manager.save(&ctx.current_session);
 }
 
+/// Read the current git branch name from `.git/HEAD` under `working_dir`.
+/// Returns `None` if not in a git repo or HEAD is detached (raw SHA).
+fn git_branch_name(working_dir: &std::path::Path) -> Option<String> {
+    // Walk up from working_dir looking for .git/HEAD.
+    let mut dir = working_dir.to_path_buf();
+    loop {
+        let head = dir.join(".git/HEAD");
+        if head.is_file() {
+            if let Ok(content) = std::fs::read_to_string(&head) {
+                let content = content.trim();
+                // Normal branch: "ref: refs/heads/<branch>"
+                if let Some(branch) = content.strip_prefix("ref: refs/heads/") {
+                    return Some(branch.to_string());
+                }
+                // Detached HEAD (raw SHA) → None
+                return None;
+            }
+            return None;
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
 /// Build the persistent status line shown directly below the input box.
 /// Pulls model name from ctx, cwd from ctx.working_dir (with $HOME
 /// collapsed to `~`), and running token count from state.
@@ -2759,11 +2794,21 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
     } else {
         ctx.model_name.clone()
     };
+    let git_branch = git_branch_name(&ctx.working_dir);
+    let cost_usd = if state.cost_usd > 0.0 {
+        Some(state.cost_usd)
+    } else {
+        None
+    };
     crate::render::StatusLine {
         model,
         cwd,
         total_tokens: state.total_tokens,
         hint,
+        git_branch,
+        cost_usd,
+        context_pct: state.context_pct,
+        mode: state.mode_label.clone(),
     }
 }
 

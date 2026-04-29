@@ -514,19 +514,70 @@ impl<W: Write + Send> RetainedRenderer<W> {
         // unmuted default fg made the status row compete with primary
         // body content on dark presets — see screenshot regression).
         let secondary = self.style_faint(Role::Secondary);
+        let accent = self.style_for(Role::Accent);
         let error = self.style_for(Role::Error);
 
-        let mut parts: Vec<String> = Vec::with_capacity(3);
+        // Build segments as (text, style) pairs. Order:
+        //   [Mode] · model · branch · cwd · tokens · ctx:N% · $X.XXXX
+        struct Segment {
+            text: String,
+            use_accent: bool,
+        }
+        let mut segments: Vec<Segment> = Vec::with_capacity(7);
+        if let Some(mode) = status.mode.as_ref() {
+            segments.push(Segment {
+                text: scrub_controls(mode),
+                use_accent: true,
+            });
+        }
         if !status.model.is_empty() {
-            parts.push(scrub_controls(&status.model));
+            segments.push(Segment {
+                text: scrub_controls(&status.model),
+                use_accent: false,
+            });
+        }
+        if let Some(branch) = status.git_branch.as_ref() {
+            segments.push(Segment {
+                text: scrub_controls(branch),
+                use_accent: false,
+            });
         }
         if !status.cwd.is_empty() {
-            parts.push(scrub_controls(&status.cwd));
+            segments.push(Segment {
+                text: scrub_controls(&status.cwd),
+                use_accent: false,
+            });
         }
         if status.total_tokens > 0 {
-            parts.push(format_token_count(status.total_tokens));
+            segments.push(Segment {
+                text: format_token_count(status.total_tokens),
+                use_accent: false,
+            });
         }
-        let left = parts.join(" · ");
+        if let Some(pct) = status.context_pct {
+            segments.push(Segment {
+                text: format!("ctx:{}%", pct),
+                use_accent: false,
+            });
+        }
+        if let Some(cost) = status.cost_usd {
+            segments.push(Segment {
+                text: format!("${:.4}", cost),
+                use_accent: false,
+            });
+        }
+
+        // Render left-side cells with per-segment styling and " · " separators.
+        let mut left_cells: Vec<Cell> = Vec::new();
+        for (i, seg) in segments.iter().enumerate() {
+            if i > 0 {
+                push_str_cells(&mut left_cells, " · ", &secondary);
+            }
+            let sty = if seg.use_accent { &accent } else { &secondary };
+            push_str_cells(&mut left_cells, &seg.text, sty);
+        }
+
+        let left_w: usize = left_cells.iter().map(|c| c.width as usize).sum();
         let max = rule_width.max(1);
 
         if let Some((raw_hint, severity)) = status.hint.as_ref() {
@@ -538,18 +589,44 @@ impl<W: Write + Send> RetainedRenderer<W> {
             };
             if hint_w + 1 < max {
                 let left_budget = max - hint_w - 1;
-                let left_truncated = crate::width::truncate_to_width(&left, left_budget);
-                let left_w = crate::width::display_width(&left_truncated);
-                let pad_w = max - left_w - hint_w;
-                push_str_cells(&mut row, &left_truncated, &secondary);
-                push_str_cells(&mut row, &" ".repeat(pad_w), &pad);
+                if left_w <= left_budget {
+                    row.extend(left_cells);
+                    let pad_w = max - left_w - hint_w;
+                    push_str_cells(&mut row, &" ".repeat(pad_w), &pad);
+                } else {
+                    // Fallback: join as plain string, truncate
+                    let left_text: String = segments
+                        .iter()
+                        .map(|s| s.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    let left_truncated =
+                        crate::width::truncate_to_width(&left_text, left_budget);
+                    let trunc_w = crate::width::display_width(&left_truncated);
+                    push_str_cells(&mut row, &left_truncated, &secondary);
+                    let pad_w = max - trunc_w - hint_w;
+                    push_str_cells(&mut row, &" ".repeat(pad_w), &pad);
+                }
                 push_str_cells(&mut row, &hint, &hint_style);
             } else {
-                let truncated = crate::width::truncate_to_width(&left, max);
+                // Hint too wide — just show left side truncated
+                let left_text: String = segments
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let truncated = crate::width::truncate_to_width(&left_text, max);
                 push_str_cells(&mut row, &truncated, &secondary);
             }
+        } else if left_w <= max {
+            row.extend(left_cells);
         } else {
-            let truncated = crate::width::truncate_to_width(&left, max);
+            let left_text: String = segments
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let truncated = crate::width::truncate_to_width(&left_text, max);
             push_str_cells(&mut row, &truncated, &secondary);
         }
         row

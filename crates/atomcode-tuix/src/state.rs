@@ -116,6 +116,13 @@ pub struct UiState {
     /// loop. The bool is the `prompt` sub-arg (include full system
     /// prompt body).
     pub pending_context_render: Option<bool>,
+    /// Accumulated cost in USD across all turns this session.
+    pub cost_usd: f64,
+    /// Context window usage percentage (0–100), derived from the most
+    /// recent `ContextStats` emission.
+    pub context_pct: Option<u8>,
+    /// Active mode label shown in the status line (e.g. "Plan" / "Build").
+    pub mode_label: Option<String>,
 }
 
 impl Default for UiState {
@@ -145,6 +152,9 @@ impl UiState {
             last_context: None,
             last_submitted_message: None,
             pending_context_render: None,
+            cost_usd: 0.0,
+            context_pct: None,
+            mode_label: None,
         }
     }
 
