@@ -700,3 +700,43 @@ endpoint = "https://test.example/v1"
         );
     }
 }
+
+#[cfg(test)]
+mod architect_mode_tests {
+    use super::*;
+
+    #[test]
+    fn architect_provider_defaults_to_none() {
+        let toml_text = r#"
+default_provider = "claude"
+[providers]
+"#;
+        let cfg: Config = toml::from_str(toml_text).expect("parses minimal config");
+        assert!(
+            cfg.architect_provider.is_none(),
+            "architect_provider should default to None when missing from TOML"
+        );
+    }
+
+    #[test]
+    fn architect_provider_parses_when_present() {
+        let toml_text = r#"
+default_provider = "claude"
+architect_provider = "claude-opus"
+[providers]
+"#;
+        let cfg: Config = toml::from_str(toml_text).expect("parses config with architect_provider");
+        assert_eq!(
+            cfg.architect_provider.as_deref(),
+            Some("claude-opus"),
+            "architect_provider should be Some(\"claude-opus\")"
+        );
+    }
+
+    #[test]
+    fn agent_command_set_architect_mode_variant_exists() {
+        // Constructing the variant proves it exists and compiles.
+        let _cmd = crate::agent::AgentCommand::SetArchitectMode(true);
+        let _cmd2 = crate::agent::AgentCommand::SetArchitectMode(false);
+    }
+}
