@@ -225,3 +225,35 @@ pub fn fmt_dur(d: Duration) -> String {
         format!("{:.1}s", d.as_secs_f64())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_line_default_new_fields_are_none() {
+        let sl = StatusLine::default();
+        assert!(sl.git_branch.is_none(), "git_branch should default to None");
+        assert!(sl.cost_usd.is_none(), "cost_usd should default to None");
+        assert!(
+            sl.context_pct.is_none(),
+            "context_pct should default to None"
+        );
+        assert!(sl.mode.is_none(), "mode should default to None");
+    }
+
+    #[test]
+    fn status_line_default_base_fields() {
+        let sl = StatusLine::default();
+        assert!(sl.model.is_empty(), "model should default to empty string");
+        assert!(sl.cwd.is_empty(), "cwd should default to empty string");
+        assert_eq!(sl.total_tokens, 0, "total_tokens should default to 0");
+        assert!(sl.hint.is_none(), "hint should default to None");
+    }
+
+    #[test]
+    fn hint_severity_default_is_warning() {
+        let sev = HintSeverity::default();
+        assert_eq!(sev, HintSeverity::Warning);
+    }
+}

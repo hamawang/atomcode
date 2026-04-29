@@ -2724,7 +2724,7 @@ fn persist_current_session(
 
 /// Read the current git branch name from `.git/HEAD` under `working_dir`.
 /// Returns `None` if not in a git repo or HEAD is detached (raw SHA).
-fn git_branch_name(working_dir: &std::path::Path) -> Option<String> {
+pub(crate) fn git_branch_name(working_dir: &std::path::Path) -> Option<String> {
     // Walk up from working_dir looking for .git/HEAD.
     let mut dir = working_dir.to_path_buf();
     loop {
@@ -2976,3 +2976,71 @@ pub(crate) fn summarise(output: &str) -> String {
 
 // SessionPicker tests moved alongside the struct in
 // `crate::modals::session_picker::tests`.
+
+#[cfg(test)]
+mod git_branch_tests {
+    use super::git_branch_name;
+    use std::fs;
+
+    #[test]
+    fn normal_branch_returns_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git_dir = tmp.path().join(".git");
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        assert_eq!(git_branch_name(tmp.path()), Some("main".to_string()));
+    }
+
+    #[test]
+    fn feature_branch_with_slashes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git_dir = tmp.path().join(".git");
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::write(
+            git_dir.join("HEAD"),
+            "ref: refs/heads/feat/status-line-enhance\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            git_branch_name(tmp.path()),
+            Some("feat/status-line-enhance".to_string())
+        );
+    }
+
+    #[test]
+    fn detached_head_returns_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git_dir = tmp.path().join(".git");
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::write(
+            git_dir.join("HEAD"),
+            "abc123def456789012345678901234567890abcd\n",
+        )
+        .unwrap();
+
+        assert_eq!(git_branch_name(tmp.path()), None);
+    }
+
+    #[test]
+    fn no_git_dir_returns_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        // No .git directory created
+        assert_eq!(git_branch_name(tmp.path()), None);
+    }
+
+    #[test]
+    fn walks_up_to_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git_dir = tmp.path().join(".git");
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/develop\n").unwrap();
+
+        // Create a subdirectory that does NOT have its own .git
+        let sub = tmp.path().join("src").join("lib");
+        fs::create_dir_all(&sub).unwrap();
+
+        assert_eq!(git_branch_name(&sub), Some("develop".to_string()));
+    }
+}

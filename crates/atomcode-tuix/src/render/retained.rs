@@ -2400,6 +2400,10 @@ mod tests {
             cwd: "~/project/atomcode".into(),
             total_tokens: 0,
             hint: None,
+            git_branch: None,
+            cost_usd: None,
+            context_pct: None,
+            mode: None,
         }
     }
 
