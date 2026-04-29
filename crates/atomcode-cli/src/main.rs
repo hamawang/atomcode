@@ -1356,6 +1356,16 @@ async fn run_headless(
                     eprintln!("[background files={}]", files_edited.join(","));
                 }
             }
+            AgentEvent::TeamStatus { summary } => {
+                eprintln!("[team] {}", summary);
+            }
+            AgentEvent::TeamTaskComplete { task_id, teammate, success, summary } => {
+                let tag = if success { "ok" } else { "fail" };
+                eprintln!("[team-task #{} {} {}] {}", task_id, teammate, tag, summary);
+            }
+            AgentEvent::TeamComplete { total, succeeded, failed } => {
+                eprintln!("[team-done] total={} ok={} fail={}", total, succeeded, failed);
+            }
         }
     }
 

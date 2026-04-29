@@ -4,8 +4,10 @@
 
 pub mod background;
 pub mod git_checkpoint;
+pub mod mailbox;
 pub mod sub_agent;
 pub mod subtask_driver;
+pub mod team;
 
 mod diagnose;
 mod discipline;
@@ -71,6 +73,14 @@ pub enum AgentCommand {
     /// after out-of-turn mutations like `inject_post_compress_state`) the
     /// snapshot can lag the actual conversation state.
     RefreshContextStats,
+    /// Create a team with the given teammate configurations.
+    TeamCreate { teammates: Vec<team::TeammateConfig> },
+    /// Add a task to the current team's shared task list.
+    TeamAddTask { description: String, deps: Vec<usize> },
+    /// Start parallel team execution.
+    TeamRun,
+    /// Show the current team's task list status.
+    TeamStatus,
     /// Shutdown the agent.
     Shutdown,
 }
@@ -176,6 +186,22 @@ pub enum AgentEvent {
     },
     /// Working directory changed.
     WorkingDirChanged(PathBuf),
+    /// Team task list status summary (response to `TeamStatus` or
+    /// `TeamCreate` / `TeamAddTask`).
+    TeamStatus { summary: String },
+    /// A teammate finished a task.
+    TeamTaskComplete {
+        task_id: usize,
+        teammate: String,
+        success: bool,
+        summary: String,
+    },
+    /// All team tasks are done.
+    TeamComplete {
+        total: usize,
+        succeeded: usize,
+        failed: usize,
+    },
     /// Context budget stats — piped into datalog and cached by the TUI
     /// for `/context`. Emitted after every turn's `ctx.build_messages`
     /// call, so stats reflect the snapshot the model actually saw.
@@ -373,6 +399,9 @@ pub struct AgentLoop {
     /// Used by completion detection: only trigger grace when tools succeeded.
     #[allow(dead_code)]
     last_turn_tools_all_success: bool,
+
+    /// Active agent team (created via `/team create`).
+    team: Option<team::AgentTeam>,
 
     // Skill registry — provides descriptions for system prompt and powers use_skill tool
     skill_registry: std::sync::Arc<std::sync::RwLock<SkillRegistry>>,
@@ -600,6 +629,7 @@ impl AgentLoop {
             subtask_driver: subtask_driver::SubtaskDriver::new(),
             plan_text: None,
             session_files: std::collections::HashMap::new(),
+            team: None,
             skill_registry,
             reindex_tx: None,
             datalog,
@@ -812,6 +842,87 @@ impl AgentLoop {
                         .ctx
                         .build_messages(&self.conversation, &system_prompt, "");
                     self.emit_rich_context_stats(&self.conversation, &msgs).await;
+                }
+                AgentCommand::TeamCreate { teammates } => {
+                    let mut t = team::AgentTeam::new();
+                    for tc in teammates {
+                        t.add_teammate(tc);
+                    }
+                    let count = t.teammates.len();
+                    self.team = Some(t);
+                    let _ = self.event_tx.send(AgentEvent::TeamStatus {
+                        summary: format!("Team created with {} teammates.", count),
+                    });
+                }
+                AgentCommand::TeamAddTask { description, deps } => {
+                    if let Some(ref t) = self.team {
+                        let id = t.task_list.write().await.add(description, deps);
+                        let summary = t.task_list.read().await.summary();
+                        let _ = self.event_tx.send(AgentEvent::TeamStatus {
+                            summary: format!("Task #{} added. {}", id, summary),
+                        });
+                    } else {
+                        let _ = self.event_tx.send(AgentEvent::Error(
+                            "No team created. Use /team create first.".to_string(),
+                        ));
+                    }
+                }
+                AgentCommand::TeamRun => {
+                    if let Some(ref t) = self.team {
+                        let task_list = t.task_list.clone();
+                        let mailbox = t.mailbox.clone();
+                        let teammates = t.teammates.clone();
+                        let config = self.config.clone();
+                        let tools = self.turn_runner.tools.clone();
+                        let context = self.turn_runner.context.clone();
+                        let event_tx = self.event_tx.clone();
+
+                        // Build a temporary AgentTeam for the spawned task
+                        // (AgentTeam is not Send because of RwLock internals,
+                        // so we reconstruct it inside the spawn).
+                        tokio::spawn(async move {
+                            let team = team::AgentTeam {
+                                task_list,
+                                mailbox,
+                                teammates,
+                            };
+                            team.run(&config, &context, &tools, event_tx).await;
+                        });
+                    } else {
+                        let _ = self.event_tx.send(AgentEvent::Error(
+                            "No team created. Use /team create first.".to_string(),
+                        ));
+                    }
+                }
+                AgentCommand::TeamStatus => {
+                    if let Some(ref t) = self.team {
+                        let list = t.task_list.read().await;
+                        let mut txt = format!("  Team: {} teammates\n", t.teammates.len());
+                        for tc in &t.teammates {
+                            txt.push_str(&format!("    - {} ({})\n", tc.name, tc.role));
+                        }
+                        txt.push_str(&format!("  Tasks: {}\n", list.summary()));
+                        for task in list.all() {
+                            let status = match &task.status {
+                                team::TaskStatus::Pending => "pending".to_string(),
+                                team::TaskStatus::InProgress { assignee } => {
+                                    format!("in-progress ({})", assignee)
+                                }
+                                team::TaskStatus::Completed { assignee, summary } => {
+                                    format!("completed ({}: {})", assignee, summary)
+                                }
+                                team::TaskStatus::Failed { assignee, error } => {
+                                    format!("failed ({}: {})", assignee, error)
+                                }
+                            };
+                            txt.push_str(&format!("    #{}: {} [{}]\n", task.id, task.description, status));
+                        }
+                        let _ = self.event_tx.send(AgentEvent::TeamStatus { summary: txt });
+                    } else {
+                        let _ = self.event_tx.send(AgentEvent::Error(
+                            "No team created. Use /team create first.".to_string(),
+                        ));
+                    }
                 }
                 AgentCommand::Shutdown => break,
             }

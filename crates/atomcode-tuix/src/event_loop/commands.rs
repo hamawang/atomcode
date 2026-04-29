@@ -703,6 +703,9 @@ pub(super) fn execute_slash_command(
             }
             renderer.flush();
         }
+        "team" => {
+            handle_team(arg, ctx, renderer);
+        }
         "worktree" => {
             handle_worktree(arg, ctx, renderer)?;
         }
@@ -785,6 +788,76 @@ pub(super) fn execute_slash_command(
         }
     }
     Ok(())
+}
+
+/// Handle `/team` subcommands: create, add, run, status.
+fn handle_team(arg: &str, ctx: &mut LoopCtx, renderer: &mut dyn Renderer) {
+    let parts: Vec<&str> = arg.split_whitespace().collect();
+    let sub = parts.first().map(|s| s.to_ascii_lowercase());
+
+    match sub.as_deref() {
+        Some("create") => {
+            let names: Vec<&str> = parts[1..].to_vec();
+            if names.is_empty() {
+                renderer.render(UiLine::CommandOutput(
+                    "  Usage: /team create <name1> <name2> ...\n  Example: /team create frontend backend qa\n".into(),
+                ));
+                renderer.flush();
+                return;
+            }
+            let teammates: Vec<atomcode_core::agent::team::TeammateConfig> = names
+                .iter()
+                .map(|n| atomcode_core::agent::team::TeammateConfig {
+                    name: n.to_string(),
+                    role: "general".to_string(),
+                    provider: None,
+                })
+                .collect();
+            let count = teammates.len();
+            ctx.agent
+                .cmd_tx
+                .send(AgentCommand::TeamCreate { teammates })
+                .ok();
+            renderer.render(UiLine::CommandOutput(format!(
+                "  Creating team with {} teammates...\n",
+                count,
+            )));
+            renderer.flush();
+        }
+        Some("add") => {
+            let desc = parts[1..].join(" ");
+            if desc.is_empty() {
+                renderer.render(UiLine::CommandOutput(
+                    "  Usage: /team add <task description>\n  Example: /team add implement login page\n".into(),
+                ));
+                renderer.flush();
+                return;
+            }
+            ctx.agent
+                .cmd_tx
+                .send(AgentCommand::TeamAddTask {
+                    description: desc,
+                    deps: vec![],
+                })
+                .ok();
+        }
+        Some("run") => {
+            renderer.render(UiLine::CommandOutput(
+                "  Starting team execution...\n".into(),
+            ));
+            renderer.flush();
+            ctx.agent.cmd_tx.send(AgentCommand::TeamRun).ok();
+        }
+        Some("status") => {
+            ctx.agent.cmd_tx.send(AgentCommand::TeamStatus).ok();
+        }
+        _ => {
+            renderer.render(UiLine::CommandOutput(
+                "  Usage:\n    /team create <name1> <name2> ...  Create a team\n    /team add <task description>       Add a task\n    /team run                          Start parallel execution\n    /team status                       Show task list status\n".into(),
+            ));
+            renderer.flush();
+        }
+    }
 }
 
 /// Handle `/worktree` subcommands: create, list, done, cleanup.

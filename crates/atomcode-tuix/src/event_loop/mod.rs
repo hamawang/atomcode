@@ -2670,6 +2670,25 @@ fn handle_agent_event(
             }
             renderer.flush();
         }
+        AgentEvent::TeamStatus { summary } => {
+            renderer.render(UiLine::CommandOutput(summary));
+            renderer.flush();
+        }
+        AgentEvent::TeamTaskComplete { task_id, teammate, success, summary } => {
+            let icon = if success { "+" } else { "x" };
+            renderer.render(UiLine::CommandOutput(format!(
+                "  [{}] Task #{} ({}): {}\n",
+                icon, task_id, teammate, summary,
+            )));
+            renderer.flush();
+        }
+        AgentEvent::TeamComplete { total, succeeded, failed } => {
+            renderer.render(UiLine::CommandOutput(format!(
+                "  Team execution complete: {} total, {} succeeded, {} failed\n",
+                total, succeeded, failed,
+            )));
+            renderer.flush();
+        }
     }
 }
 
