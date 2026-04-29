@@ -481,11 +481,12 @@ fn format_tool_args(tool_name: &str, args_json: &str) -> String {
 }
 
 fn short_path(path: &str) -> String {
-    let parts: Vec<&str> = path.rsplitn(3, '/').collect();
+    let sep = std::path::MAIN_SEPARATOR;
+    let parts: Vec<&str> = path.rsplitn(3, sep).collect();
     match parts.len() {
         0 | 1 => path.to_string(),
-        2 => format!("{}/{}", parts[1], parts[0]),
-        _ => format!(".../{}/{}", parts[1], parts[0]),
+        2 => format!("{}{}{}", parts[1], sep, parts[0]),
+        _ => format!("...{}{}{}{}", sep, parts[1], sep, parts[0]),
     }
 }
 

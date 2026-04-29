@@ -5,7 +5,6 @@
 pub mod background;
 pub mod construction;
 pub mod git_checkpoint;
-mod helpers;
 pub mod sub_agent;
 pub mod subtask_driver;
 pub mod types;
@@ -2030,13 +2029,18 @@ fn find_file_recursive(dir: &std::path::Path, file_name: &str) -> Option<std::pa
         .build();
 
     for entry in walker {
-        if let Ok(e) = entry {
-            if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                if let Some(name) = e.path().file_name() {
-                    if name.to_string_lossy() == file_name {
-                        return Some(e.into_path());
+        match entry {
+            Ok(e) => {
+                if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    if let Some(name) = e.path().file_name() {
+                        if name.to_string_lossy() == file_name {
+                            return Some(e.into_path());
+                        }
                     }
                 }
+            }
+            Err(e) => {
+                eprintln!("[find_file_recursive] error accessing entry: {}", e);
             }
         }
     }
@@ -2123,11 +2127,12 @@ fn find_build_command(wd: &std::path::Path) -> Option<(String, std::path::PathBu
 }
 
 fn short_path(path: &str) -> String {
-    let parts: Vec<&str> = path.rsplitn(3, '/').collect();
+    let sep = std::path::MAIN_SEPARATOR;
+    let parts: Vec<&str> = path.rsplitn(3, sep).collect();
     match parts.len() {
         0 | 1 => path.to_string(),
-        2 => format!("{}/{}", parts[1], parts[0]),
-        _ => format!(".../{}/{}", parts[1], parts[0]),
+        2 => format!("{}{}{}", parts[1], sep, parts[0]),
+        _ => format!("...{}{}{}{}", sep, parts[1], sep, parts[0]),
     }
 }
 
@@ -2457,6 +2462,57 @@ mod classifier_tests {
         if let Some(v) = old {
             unsafe { std::env::set_var("ATOMCODE_SHOW_RAW_API_ERROR", v) };
         }
+    }
+}
+
+#[cfg(test)]
+mod reload_should_clear_conversation_tests {
+    use super::reload_should_clear_conversation;
+
+    #[test]
+    fn reload_same_type_different_name_keeps_history() {
+        assert!(!reload_should_clear_conversation(
+            "AtomGit-kimi-k2.6",
+            Some("openai"),
+            "AtomGit-glm5",
+            Some("openai"),
+        ));
+    }
+
+    #[test]
+    fn reload_different_type_clears() {
+        assert!(reload_should_clear_conversation(
+            "kimi",
+            Some("openai"),
+            "claude-sonnet",
+            Some("claude"),
+        ));
+    }
+
+    #[test]
+    fn reload_missing_old_type_falls_back_to_name_change() {
+        assert!(reload_should_clear_conversation(
+            "old-gone",
+            None,
+            "new-arrival",
+            Some("openai"),
+        ));
+        assert!(!reload_should_clear_conversation(
+            "same",
+            None,
+            "same",
+            Some("openai"),
+        ));
+    }
+
+    #[test]
+    fn reload_same_name_never_clears() {
+        assert!(!reload_should_clear_conversation(
+            "kimi",
+            Some("openai"),
+            "kimi",
+            Some("openai"),
+        ));
     }
 }
 
