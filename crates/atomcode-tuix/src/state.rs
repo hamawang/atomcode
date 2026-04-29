@@ -116,6 +116,8 @@ pub struct UiState {
     /// loop. The bool is the `prompt` sub-arg (include full system
     /// prompt body).
     pub pending_context_render: Option<bool>,
+    /// UI-side mirror of the agent's architect_mode. Toggled by /architect.
+    pub architect_mode: bool,
 }
 
 impl Default for UiState {
@@ -145,6 +147,7 @@ impl UiState {
             last_context: None,
             last_submitted_message: None,
             pending_context_render: None,
+            architect_mode: false,
         }
     }
 

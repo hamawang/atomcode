@@ -57,6 +57,8 @@ pub enum AgentCommand {
     SetMessages(Vec<crate::conversation::message::Message>),
     /// Set plan mode (read-only exploration, no edits).
     SetPlanMode(bool),
+    /// Set architect mode (strong model plans, fast model executes).
+    SetArchitectMode(bool),
     /// Manually compact conversation history. `prompt` is accepted for
     /// forward-compat with an eventual LLM-backed summarize-with-instruction
     /// path; currently unused — this is the mechanical path only.
@@ -356,6 +358,10 @@ pub struct AgentLoop {
     /// Plan mode: restrict to read-only tools and inject planning instructions.
     /// Toggled via `/plan` command or `SetPlanMode` agent command.
     pub plan_mode: bool,
+    /// Architect mode: strong model (architect_provider) plans first with
+    /// read-only tools, then the default provider executes. Toggled via
+    /// `/architect` command or `SetArchitectMode` agent command.
+    pub architect_mode: bool,
     /// Current task type — drives dynamic prompt selection and planning.
     /// ATLAS-style subtask driver: decomposes plan into per-file subtasks.
     subtask_driver: subtask_driver::SubtaskDriver,
@@ -595,6 +601,7 @@ impl AgentLoop {
             planning_phase: false,
             diagnosis_read_only_turns: 0,
             plan_mode: false,
+            architect_mode: false,
             completion_grace: false,
             last_turn_tools_all_success: false,
             subtask_driver: subtask_driver::SubtaskDriver::new(),
@@ -771,6 +778,9 @@ impl AgentLoop {
                 }
                 AgentCommand::SetPlanMode(enabled) => {
                     self.plan_mode = enabled;
+                }
+                AgentCommand::SetArchitectMode(enabled) => {
+                    self.architect_mode = enabled;
                 }
                 AgentCommand::Compact { prompt } => {
                     self.run_compact(prompt).await;
@@ -998,7 +1008,145 @@ impl AgentLoop {
             .event_tx
             .send(AgentEvent::PhaseChange(AgentPhase::Thinking));
 
+        // Architect mode: run one read-only planning turn with the strong
+        // architect provider before handing off to the normal editor loop.
+        // The architect's response stays in the conversation so the editor
+        // sees the plan in context and executes it.
+        if self.architect_mode {
+            if let Err(e) = self.run_architect_turn().await {
+                let _ = self
+                    .event_tx
+                    .send(AgentEvent::Error(format!("Architect turn failed: {:#}", e)));
+            }
+        }
+
         self.run_turn_loop().await;
+    }
+
+    /// Run a single architect planning turn with the configured architect
+    /// provider and read-only tools. The architect's output lands in
+    /// `self.conversation` as an assistant message so the editor provider
+    /// will see it on its first turn.
+    async fn run_architect_turn(&mut self) -> anyhow::Result<()> {
+        let arch_name = match &self.config.architect_provider {
+            Some(name) => name.clone(),
+            None => return Ok(()), // no architect provider configured — skip silently
+        };
+        let arch_config = self
+            .config
+            .providers
+            .get(&arch_name)
+            .ok_or_else(|| anyhow::anyhow!("Architect provider '{}' not found in config", arch_name))?
+            .clone();
+
+        // Create the architect provider
+        let arch_provider = crate::provider::create_provider(&arch_config)?;
+        let arch_provider: std::sync::Arc<dyn LlmProvider> = std::sync::Arc::from(arch_provider);
+
+        // Build architect system prompt — extends the normal prompt with
+        // architect-specific role instructions.
+        let base_system = self.build_system_prompt();
+        let arch_system = format!(
+            "{}\n\n=== ARCHITECT ROLE ===\n\
+            You are the ARCHITECT. Your job is to analyze the request and create a detailed implementation plan.\n\
+            List each file to modify and describe the exact changes needed.\n\
+            Do NOT make any changes yourself. An editor agent will implement your plan.\n\
+            Use read-only tools (read_file, grep, glob, list_directory) to understand the codebase.\n\
+            Output a clear, actionable plan.\n",
+            base_system
+        );
+
+        // Build a temporary TurnRunner with the architect provider.
+        // Reuse the same tools, context, and permissions so tools resolve correctly.
+        let arch_ctx = crate::ctx::for_provider(&arch_config);
+        let (approval_req_tx, _approval_req_rx) = mpsc::unbounded_channel();
+        let (_, approval_resp_rx) = mpsc::unbounded_channel();
+        let arch_permission =
+            Box::new(crate::turn::permission::InteractivePermissionDecider::new(
+                approval_req_tx,
+                approval_resp_rx,
+                self.permission_store.clone(),
+            ));
+
+        let mut arch_runner = TurnRunner {
+            provider: arch_provider,
+            tools: self.turn_runner.tools.clone(),
+            context: self.turn_runner.context.clone(),
+            config: self.config.clone(),
+            ctx: arch_ctx,
+            permission: arch_permission,
+            recently_edited_files: Vec::new(),
+            recent_calls: Vec::new(),
+            file_read_counts: std::collections::HashMap::new(),
+        };
+
+        // Read-only tools for the architect
+        let read_only_tools: &[&str] = &[
+            "read_file",
+            "grep",
+            "glob",
+            "list_directory",
+            "web_search",
+            "web_fetch",
+            "trace_callees",
+            "trace_callers",
+            "trace_chain",
+            "file_dependencies",
+            "blast_radius",
+        ];
+
+        let (turn_tx, mut turn_rx) = mpsc::unbounded_channel();
+        let cancel = self.cancel_token.clone();
+
+        // Emit architect phase indicator
+        let _ = self.event_tx.send(AgentEvent::TextDelta(
+            "\n---\n**[Architect]** Analyzing and planning...\n\n".into(),
+        ));
+
+        // Run one turn with read-only tools. The conversation is modified
+        // in-place — the architect's response becomes an assistant message.
+        let result = arch_runner
+            .run_with_filter(
+                &mut self.conversation,
+                &arch_system,
+                "",
+                &turn_tx,
+                cancel,
+                Some(read_only_tools),
+            )
+            .await;
+
+        // Forward remaining turn events (text deltas, tool calls) to the UI
+        drop(turn_tx);
+        while let Ok(event) = turn_rx.try_recv() {
+            self.forward_turn_event(event);
+        }
+
+        // Handle result
+        match result {
+            crate::turn::event::TurnResult::Responded { tokens, .. } => {
+                self.turn_tokens += tokens;
+                self.total_tokens += tokens;
+            }
+            crate::turn::event::TurnResult::UsedTools { tokens, .. } => {
+                self.turn_tokens += tokens;
+                self.total_tokens += tokens;
+            }
+            crate::turn::event::TurnResult::Failed(e) => {
+                return Err(anyhow::anyhow!("Architect LLM call failed: {}", e));
+            }
+            crate::turn::event::TurnResult::Cancelled => {
+                // User cancelled during architect turn — just return, editor loop won't run
+                return Ok(());
+            }
+        }
+
+        // Emit separator so the UI shows the transition
+        let _ = self.event_tx.send(AgentEvent::TextDelta(
+            "\n\n---\n**[Editor]** Executing plan...\n\n".into(),
+        ));
+
+        Ok(())
     }
 
     // needs_planning replaced by task_classifier::TaskType::needs_planning()

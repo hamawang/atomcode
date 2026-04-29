@@ -779,6 +779,55 @@ pub(super) fn execute_slash_command(
                 }
             }
         }
+        "architect" => {
+            // Toggle architect mode: strong model plans, fast model executes.
+            let arch_provider = ctx.config.architect_provider.as_deref();
+            match arch_provider {
+                Some(name) => {
+                    // Toggle: check if the agent is already in architect mode.
+                    // We track this locally via a simple toggle. Sending the
+                    // command flips the state in the agent loop.
+                    // Use a static-like approach: read from config presence.
+                    // The toggle state is maintained by the agent; here we
+                    // just send the toggle command.
+                    let arch_model = ctx
+                        .config
+                        .providers
+                        .get(name)
+                        .map(|p| p.model.as_str())
+                        .unwrap_or(name);
+                    let editor_model = &ctx.model_name;
+
+                    // We don't have direct access to the agent's architect_mode
+                    // field, so we use a local toggle via state.
+                    let new_state = !state.architect_mode;
+                    state.architect_mode = new_state;
+                    ctx.agent
+                        .cmd_tx
+                        .send(AgentCommand::SetArchitectMode(new_state))
+                        .ok();
+
+                    if new_state {
+                        renderer.render(UiLine::CommandOutput(format!(
+                            "  Architect mode ON\n  Architect: {} (plans)\n  Editor: {} (executes)\n",
+                            arch_model, editor_model,
+                        )));
+                    } else {
+                        renderer.render(UiLine::CommandOutput(
+                            "  Architect mode OFF\n".into(),
+                        ));
+                    }
+                }
+                None => {
+                    renderer.render(UiLine::CommandOutput(
+                        "  No architect_provider configured in config.toml.\n  \
+                         Add `architect_provider = \"<provider_name>\"` to your config.\n  \
+                         Example:\n    architect_provider = \"claude-opus\"\n".into(),
+                    ));
+                }
+            }
+            renderer.flush();
+        }
         other => {
             renderer.render(UiLine::Error(format!("Unknown command: /{}", other)));
             renderer.flush();

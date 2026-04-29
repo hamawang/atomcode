@@ -89,6 +89,11 @@ pub struct Config {
     /// LSP integration configuration.
     #[serde(default)]
     pub lsp: LspConfig,
+    /// Name of the provider to use as the "architect" (strong planner model).
+    /// When architect mode is on, this provider analyzes first with read-only tools,
+    /// then the default provider executes the plan.
+    #[serde(default)]
+    pub architect_provider: Option<String>,
 }
 
 /// Controls the per-turn markdown datalog writer.
@@ -496,6 +501,7 @@ mod tests {
             reflection_cadence: 7,
             telemetry: Default::default(),
             lsp: Default::default(),
+            architect_provider: None,
         };
         cfg.providers.insert(
             "p".to_string(),

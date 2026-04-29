@@ -801,6 +801,7 @@ async fn run() -> Result<i32> {
                 reflection_cadence: 7,
                 telemetry: Default::default(),
                 lsp: Default::default(),
+                architect_provider: None,
             }
         })
     } else {
@@ -815,6 +816,7 @@ async fn run() -> Result<i32> {
             reflection_cadence: 7,
             telemetry: Default::default(),
             lsp: Default::default(),
+            architect_provider: None,
         }
     };
 
@@ -1567,6 +1569,7 @@ fn run_codingplan_core(
             notifications: Default::default(),
             telemetry: Default::default(),
             lsp: Default::default(),
+            architect_provider: None,
         },
     };
 

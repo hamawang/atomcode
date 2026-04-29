@@ -570,6 +570,7 @@ mod tests {
             notifications: Default::default(),
             telemetry: Default::default(),
             lsp: Default::default(),
+            architect_provider: None,
         }
     }
 

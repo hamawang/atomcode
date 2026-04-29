@@ -217,6 +217,7 @@ fn test_config() -> Config {
         reflection_cadence: 7,
         telemetry: Default::default(),
         lsp: Default::default(),
+        architect_provider: None,
     }
 }
 
