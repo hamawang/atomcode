@@ -248,6 +248,10 @@ fn extract_symbol_name<'a>(
             kind,
             "function_definition" | "struct_specifier" | "class_specifier"
         ),
+        "c_sharp" => matches!(
+            kind,
+            "method_declaration" | "class_declaration" | "interface_declaration"
+        ),
         _ => false,
     };
 
