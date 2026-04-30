@@ -33,6 +33,8 @@ use atomcode_core::tool::search_replace::SearchReplaceTool;
 use atomcode_core::tool::web_fetch::WebFetchTool;
 use atomcode_core::tool::web_search::WebSearchTool;
 use atomcode_core::tool::write::WriteFileTool;
+use atomcode_core::tool::rag_index::RagIndexTool;
+use atomcode_core::tool::rag_search::RagSearchTool;
 use atomcode_core::tool::{ToolContext, ToolRegistry};
 
 use atomcode_core::auth;
@@ -801,6 +803,7 @@ async fn run() -> Result<i32> {
                 reflection_cadence: 7,
                 telemetry: Default::default(),
                 lsp: Default::default(),
+                rag: Default::default(),
             }
         })
     } else {
@@ -815,6 +818,7 @@ async fn run() -> Result<i32> {
             reflection_cadence: 7,
             telemetry: Default::default(),
             lsp: Default::default(),
+            rag: Default::default(),
         }
     };
 
@@ -950,6 +954,10 @@ async fn run() -> Result<i32> {
     if enabled("web_fetch")      { tool_registry.register_sync(Box::new(WebFetchTool)); }
     if enabled("search_replace") { tool_registry.register_sync(Box::new(SearchReplaceTool)); }
 
+    // RAG tools
+    tool_registry.register_sync(Box::new(RagSearchTool));
+    tool_registry.register_sync(Box::new(RagIndexTool));
+
     // Determine if we're running in headless mode BEFORE loading MCP.
     // Headless mode requires MCP tools immediately; TUI can load them in background.
     let is_headless = cli.prompt.is_some() || cli.prompt_file.is_some() || fixissue_prompt.is_some();
@@ -982,8 +990,23 @@ async fn run() -> Result<i32> {
     };
 
     // Pass the already-initialized telemetry handle into ToolContext.
-    let tool_context =
+    let mut tool_context =
         ToolContext::with_telemetry(working_dir.clone(), "default", telemetry.clone());
+
+    // Initialize RAG engine if configured
+    let rag_engine = if config.rag.enabled {
+        let engine = atomcode_core::rag::RagEngine::new(
+            config.rag.clone(),
+            std::env::current_dir()?,
+        );
+        if let Err(e) = engine.load().await {
+            eprintln!("[rag] Warning: could not load existing index: {}", e);
+        }
+        Some(std::sync::Arc::new(engine))
+    } else {
+        None
+    };
+    tool_context.rag = rag_engine;
 
     // Auto-continue the latest session for this working directory.
     // Same behavior as Claude Code: re-entering a project resumes where you left off.
@@ -1567,6 +1590,7 @@ fn run_codingplan_core(
             notifications: Default::default(),
             telemetry: Default::default(),
             lsp: Default::default(),
+            rag: Default::default(),
         },
     };
 

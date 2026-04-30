@@ -94,6 +94,7 @@ const BUILTIN_COMMANDS: &[Command] = &[
     Command { name: "issue",   desc: "Report a bug / request a feature for AtomCode itself (interactive wizard)", needs_args: false },
     Command { name: "think",   desc: "Extended thinking control (on/off/budget N)", needs_args: false },
     Command { name: "help",    desc: "Show this help", needs_args: false },
+    Command { name: "rag",     desc: "Manage RAG knowledge base: /rag index, /rag status, /rag search <query>, /rag clear", needs_args: false },
     Command { name: "quit",    desc: "Exit AtomCode", needs_args: false },
 ];
 

@@ -562,6 +562,8 @@ pub struct ToolContext {
     pub telemetry: std::sync::Arc<atomcode_telemetry::Telemetry>,
     /// Shared LSP manager for diagnostics tool. `None` when LSP is disabled.
     pub lsp: Option<std::sync::Arc<crate::lsp::manager::LspManager>>,
+    /// RAG knowledge base engine (optional, initialized when [rag] enabled).
+    pub rag: Option<Arc<crate::rag::RagEngine>>,
 }
 
 impl ToolContext {
@@ -593,6 +595,7 @@ impl ToolContext {
             first_error_signatures: Arc::new(RwLock::new(Vec::new())),
             telemetry,
             lsp: None,
+            rag: None,
         }
     }
 
@@ -604,6 +607,7 @@ impl ToolContext {
         ctx.graph = self.graph.clone();
         ctx.telemetry = self.telemetry.clone();
         ctx.lsp = self.lsp.clone();
+        ctx.rag = self.rag.clone();
         ctx
     }
 }

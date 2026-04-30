@@ -8,7 +8,7 @@ use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
 pub struct RagIndexTool;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct RagIndexArgs {
     #[serde(default)]
     action: Option<String>,

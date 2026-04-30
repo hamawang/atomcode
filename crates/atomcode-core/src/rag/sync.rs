@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Compute blake3 hashes for a list of files.
 pub fn compute_file_hashes(files: &[PathBuf]) -> Result<HashMap<PathBuf, String>> {
