@@ -13,6 +13,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod notify;
 pub mod pricing;
+pub mod rag;
 pub mod provider;
 pub mod self_update;
 pub mod semantic;

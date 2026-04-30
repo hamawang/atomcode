@@ -89,6 +89,9 @@ pub struct Config {
     /// LSP integration configuration.
     #[serde(default)]
     pub lsp: LspConfig,
+    /// RAG knowledge base configuration.
+    #[serde(default)]
+    pub rag: RagConfig,
 }
 
 /// Controls the per-turn markdown datalog writer.
@@ -159,6 +162,65 @@ impl Default for LspConfig {
             auto_detect: true,
             servers: Default::default(),
             diagnostics_settle_delay_ms: default_diagnostics_settle_delay_ms(),
+        }
+    }
+}
+
+/// RAG (Retrieval-Augmented Generation) configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RagConfig {
+    /// Enable RAG semantic search.
+    pub enabled: bool,
+    /// Maximum chunk size in tokens (approx 4 chars per token).
+    pub chunk_size: usize,
+    /// Overlap between consecutive chunks in tokens.
+    pub chunk_overlap: usize,
+    /// Number of results to return from semantic search.
+    pub top_k: usize,
+    /// Automatically re-index files on edit.
+    pub auto_index: bool,
+    /// Embedding backend configuration.
+    pub embedding: RagEmbeddingConfig,
+}
+
+/// Embedding backend configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RagEmbeddingConfig {
+    /// Backend: "ollama", "openai", or "cohere".
+    pub backend: String,
+    /// Model name (e.g. "nomic-embed-text").
+    pub model: String,
+    /// API key (required for openai/cohere).
+    pub api_key: Option<String>,
+    /// Custom base URL (optional override).
+    pub base_url: Option<String>,
+    /// Batch size for embedding requests.
+    pub batch_size: usize,
+}
+
+impl Default for RagConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            chunk_size: 512,
+            chunk_overlap: 64,
+            top_k: 10,
+            auto_index: true,
+            embedding: RagEmbeddingConfig::default(),
+        }
+    }
+}
+
+impl Default for RagEmbeddingConfig {
+    fn default() -> Self {
+        Self {
+            backend: "ollama".to_string(),
+            model: "nomic-embed-text".to_string(),
+            api_key: None,
+            base_url: None,
+            batch_size: 32,
         }
     }
 }
@@ -496,6 +558,7 @@ mod tests {
             reflection_cadence: 7,
             telemetry: Default::default(),
             lsp: Default::default(),
+            rag: Default::default(),
         };
         cfg.providers.insert(
             "p".to_string(),
