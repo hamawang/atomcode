@@ -25,7 +25,12 @@ pub struct VectorIndex {
 impl VectorIndex {
     /// Create a new empty index.
     pub fn new(dimension: usize) -> Self {
-        let hnsw = Hnsw::new(16, 100, 16, 200, DistCosine {});
+        Self::with_capacity(dimension, 10_000)
+    }
+
+    /// Create a new empty index with a capacity hint for better allocation.
+    pub fn with_capacity(dimension: usize, expected_elements: usize) -> Self {
+        let hnsw = Hnsw::new(16, expected_elements.max(1000), 16, 200, DistCosine {});
 
         Self {
             hnsw,

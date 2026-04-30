@@ -703,6 +703,29 @@ pub(super) fn execute_slash_command(
             }
             renderer.flush();
         }
+        "rag" => {
+            let sub = arg.trim();
+            let prompt = if sub.is_empty() || sub == "status" {
+                "Use the rag_index tool to show the current RAG index status.".to_string()
+            } else if sub == "index" || sub == "build" {
+                "Use the rag_index tool with action 'build' to build the RAG index.".to_string()
+            } else if sub == "clear" {
+                "Use the rag_index tool with action 'clear' to clear the RAG index.".to_string()
+            } else if sub.starts_with("search ") {
+                let query = &sub[7..];
+                format!("Use the rag_search tool to search for: {}", query)
+            } else {
+                renderer.render(UiLine::CommandOutput(
+                    "  Usage: /rag [index|status|clear|search <query>]\n".to_string(),
+                ));
+                renderer.flush();
+                return Ok(());
+            };
+            ctx.agent
+                .cmd_tx
+                .send(AgentCommand::SendMessage(prompt))
+                .ok();
+        }
         "worktree" => {
             handle_worktree(arg, ctx, renderer)?;
         }

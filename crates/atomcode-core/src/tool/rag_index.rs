@@ -61,7 +61,11 @@ impl Tool for RagIndexTool {
                 "RAG index cleared.".to_string()
             }
             other => {
-                format!("Unknown action '{}'. Use: build, status, clear", other)
+                return Ok(ToolResult {
+                    call_id: String::new(),
+                    output: format!("Unknown action '{}'. Use: build, status, clear", other),
+                    success: false,
+                });
             }
         };
 
