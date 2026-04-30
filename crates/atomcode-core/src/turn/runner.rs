@@ -54,6 +54,8 @@ pub struct TurnRunner {
     /// treated as a panic loop (typical of Office binaries, encoding mismatches,
     /// or the model cycling offset/limit on an unreadable file).
     pub file_read_counts: std::collections::HashMap<(String, u64), u32>,
+    /// Hook executor — runs user-configured lifecycle hooks at tool execution boundaries.
+    pub hook_executor: std::sync::Arc<crate::hook::executor::HookExecutor>,
 }
 
 /// Line-granularity of the read-region bucket used in `file_read_counts`.
@@ -105,16 +107,27 @@ impl TurnRunner {
         // Emitted on every exit path via the `tel_return!` macro below.
         let turn_id = uuid::Uuid::new_v4();
         let parent = CurrentContext::current();
-        // model_name() returns the model string (e.g. "claude-opus-4-7"). We use
-        // it for both provider and model fields since LlmProvider has no separate
-        // provider_id() accessor yet. TODO(telemetry): add provider_id() to
-        // LlmProvider so the two fields can be filled independently.
+        // Telemetry envelope fields:
+        //   provider      = vendor type ("claude" / "openai" / "ollama"),
+        //                   read directly from ProviderConfig — analytics
+        //                   want the vendor label, not the user's named alias.
+        //   provider_host = host parsed from base_url, with vendor default
+        //                   fallback. Resolved by the telemetry crate so the
+        //                   default-host table lives next to the schema.
+        //   model         = LlmProvider::model_name() — the wire-level model
+        //                   string sent to the API.
+        let pcfg = self
+            .config
+            .providers
+            .get(&self.config.default_provider);
+        let vendor = pcfg.map(|p| p.provider_type.clone());
+        let host = pcfg.and_then(|p| {
+            atomcode_telemetry::resolve_provider_host(&p.provider_type, p.base_url.as_deref())
+        });
         let scope_ctx = CurrentContext {
             turn_id: Some(turn_id),
-            provider: parent
-                .provider
-                .clone()
-                .or_else(|| Some(self.provider.model_name().to_string())),
+            provider: parent.provider.clone().or(vendor),
+            provider_host: parent.provider_host.clone().or(host),
             model: parent
                 .model
                 .clone()
@@ -211,11 +224,17 @@ impl TurnRunner {
             }
         }
 
-        // Log the request to <working_dir>/datalog/llm/<ts>.json right
-        // before send. `pending_request_log` holds the path so the
-        // response call below can merge into the same file — passed
-        // explicitly to avoid the old process-wide-static approach that
-        // bled across concurrent daemon sessions.
+        // Log the request to <datalog_dir>/llm/<ts>.json right before send.
+        // `pending_request_log` holds the path so the response call below
+        // can merge into the same file — passed explicitly to avoid the old
+        // process-wide-static approach that bled across concurrent daemon
+        // sessions.
+        //
+        // `datalog_dir` is resolved from `[datalog].dir` (default
+        // `~/.atomcode/datalog/<project-slug>/`) — the same root the
+        // markdown writer uses, so request JSON, response JSON, calls.log,
+        // and the markdown summary all live next to each other for any
+        // given project.
         let pending_request_log = {
             let wd = self
                 .context
@@ -223,8 +242,12 @@ impl TurnRunner {
                 .try_read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
-            super::log::log_llm_request(
+            let datalog_dir = crate::turn::datalog::DatalogWriter::resolve_log_dir(
                 &wd,
+                self.config.datalog.dir.as_deref(),
+            );
+            super::log::log_llm_request(
+                &datalog_dir,
                 &messages,
                 &tool_defs,
                 self.provider.model_name(),
@@ -384,10 +407,10 @@ impl TurnRunner {
                                     }
                                     Some(Ok(StreamEvent::Reasoning(text))) => {
                                         got_any_event = true;
-                                        // Accumulate only. Don't push into conversation / emit
-                                        // TextDelta here — default UX is to hide reasoning.
-                                        // If `content` ends up empty, the `Done` arm below
-                                        // promotes `reasoning_buf` to the answer.
+                                        // Emit to UI for verbose mode (Ctrl+O) display.
+                                        // Still accumulate for the fallback case where
+                                        // content ends up empty.
+                                        let _ = event_tx.send(TurnEvent::ReasoningDelta(text.clone()));
                                         reasoning_buf.push_str(&text);
                                     }
                                     Some(Ok(StreamEvent::ToolCallStart { id, name })) => {
@@ -422,23 +445,42 @@ impl TurnRunner {
                                     }
 
                                     Some(Ok(StreamEvent::ToolCallDone(mut call))) => {
-                                        // DeepSeek-V4-Flash and some Qwen variants
-                                        // occasionally wrap args as {"arguments":{...}}
-                                        // instead of the flat schema-shaped object.
-                                        // Unwrap once so downstream tools, discipline
-                                        // tracking, and the TUI display all see the
-                                        // corrected form.
-                                        if let Some(unwrapped) =
-                                            crate::tool::unwrap_doubly_nested_args(&call.arguments)
-                                        {
-                                            call.arguments = unwrapped;
-                                        }
                                         conversation.tool_call_buffer = None;
-                                        let _ = event_tx.send(TurnEvent::ToolCallStarted {
-                                            id: call.id.clone(),
-                                            name: call.name.clone(),
-                                            arguments: call.arguments.clone(),
-                                        });
+                                        // Variant E — atomgit gateway occasionally
+                                        // corrupts `function.name` by spilling argument
+                                        // attributes into it (e.g.
+                                        // name='grep" path="..." pattern="..."'). The
+                                        // `arguments` field is then "{}". Drop the call
+                                        // entirely so it never enters tool_calls_buf nor
+                                        // the assistant message — the next stream is a
+                                        // fresh routing-lottery roll. Surface a one-line
+                                        // Error event so the user sees what happened.
+                                        if name_looks_corrupt(&call.name) {
+                                            let _ = event_tx.send(TurnEvent::Error(format!(
+                                                "Dropped malformed tool_call (provider returned corrupt function name: {:?})",
+                                                truncate(&call.name, 60)
+                                            )));
+                                            continue;
+                                        }
+
+                                        // Variants A/A2/B/C/D — atomgit gateway wraps
+                                        // tool args in `{"arguments": ...}` envelopes
+                                        // (string- or object-valued, 1-3 levels deep,
+                                        // with optional sibling fields). Schema-aware
+                                        // recovery unwraps to the flat form expected by
+                                        // the OpenAI tool-call protocol. See
+                                        // `recover_tool_args` for the variant catalogue.
+                                        let expected = self.tools.expected_top_keys(&call.name).await;
+                                        if let Some(recovered) =
+                                            crate::tool::recover_tool_args(&call.arguments, &expected)
+                                        {
+                                            call.arguments = recovered;
+                                        }
+
+                                        // ToolCallStarted is intentionally NOT sent here —
+                                        // it's emitted when the tool actually starts executing,
+                                        // so tool call and result are paired correctly in the
+                                        // UI for sequential execution.
                                         tool_calls_buf.push(call);
                                     }
 
@@ -559,7 +601,9 @@ impl TurnRunner {
                         }
         }
 
-        // Log LLM response (text + tool calls) to <working_dir>/datalog/llm/
+        // Log LLM response (text + tool calls) into the same per-project
+        // datalog dir as the request — see comment on the matching
+        // `log_llm_request` call above.
         let response_duration = stream_start.elapsed().as_millis() as u64;
         let wd = self
             .context
@@ -567,8 +611,12 @@ impl TurnRunner {
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
-        super::log::log_llm_response(
+        let datalog_dir = crate::turn::datalog::DatalogWriter::resolve_log_dir(
             &wd,
+            self.config.datalog.dir.as_deref(),
+        );
+        super::log::log_llm_response(
+            &datalog_dir,
             pending_request_log,
             &text_buf,
             &tool_calls_buf,
@@ -604,19 +652,9 @@ impl TurnRunner {
         // Models often generate 2+ separate edit_file calls for the same file instead of
         // using the edits array. Merging at framework level is 100% reliable vs prompt ~50%.
         //
-        // Each merged-away call had its own ToolCallStarted emitted upstream — we MUST
-        // emit a matching ToolCallResult so the TUI's in-flight spinner stops animating
-        // for those orphan ids.
-        let merged_away_ids = merge_edit_calls(&mut tool_calls_buf);
-        for merged_id in &merged_away_ids {
-            let _ = event_tx.send(TurnEvent::ToolCallResult {
-                call_id: merged_id.clone(),
-                name: "edit_file".to_string(),
-                output: "[merged into adjacent edit_file call on same file]".to_string(),
-                success: true,
-                duration: std::time::Duration::ZERO,
-            });
-        }
+        // Merged-away calls are silently dropped - no ToolCallStarted was sent,
+        // so no ToolCallResult is needed either.
+        let _merged_away_ids = merge_edit_calls(&mut tool_calls_buf);
 
         // ── Layer B: per-turn read budget allocation ──
         // Count read_file calls in this batch and set per-file token budget.
@@ -657,6 +695,15 @@ impl TurnRunner {
             if cancel.is_cancelled() {
                 tel_return!(TurnResult::Cancelled, tool_count);
             }
+            
+            // Send ToolCallStarted event when the tool actually starts executing.
+            // This ensures tool call and result are paired correctly in the UI.
+            let _ = event_tx.send(TurnEvent::ToolCallStarted {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            });
+            
             // Enforce tool filter at execution time — LLM may call tools
             // not in the provided tool_defs (e.g., during diagnosis read-only phase).
             if let Some(filter) = allowed_tools {
@@ -936,12 +983,49 @@ impl TurnRunner {
             }
         }
 
+        // --- PreToolUse Hook ---
+        if self.hook_executor.has_hooks() {
+            let hook_ctx = self.build_hook_context(
+                "pre_tool_use",
+                Some(&call.name),
+                Some(&call.arguments),
+                None,
+                None,
+            );
+            let pre_result = self.hook_executor.run_pre_tool_use(&call.name, &hook_ctx).await;
+            match pre_result {
+                crate::hook::PreHookResult::Block { reason } => {
+                    let output = format!("Blocked by hook: {}", reason);
+                    let _ = event_tx.send(TurnEvent::ToolCallResult {
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        output: output.clone(),
+                        success: false,
+                        duration: std::time::Duration::ZERO,
+                    });
+                    return ToolResult {
+                        call_id: call.id.clone(),
+                        output,
+                        success: false,
+                    };
+                }
+                crate::hook::PreHookResult::Modify { .. } => {
+                    // Modify support deferred — treat as Allow
+                }
+                crate::hook::PreHookResult::Allow => {}
+            }
+        }
+
         // Snapshot the shared working directory before executing. Tools like
         // `change_dir` and `bash` (when the command starts with `cd`) mutate
         // `ctx.working_dir` in place; we compare before/after to emit a
         // `WorkingDirChanged` event so the TUI footer can track the cwd
         // without polling the `Arc<RwLock<PathBuf>>` every frame.
         let wd_before = self.context.working_dir.read().await.clone();
+
+        // Set up event sender for real-time tool output streaming
+        self.context.event_tx = Some(std::sync::Arc::new(event_tx.clone()));
+        self.context.current_call_id = Some(call.id.clone());
 
         // Execute the tool. Race against `cancel` so Ctrl+C aborts a
         // long-running tool future instead of waiting for it to finish.
@@ -953,6 +1037,10 @@ impl TurnRunner {
         let result = tokio::select! {
             r = tool.execute(&call.arguments, &self.context) => r,
             _ = cancel.cancelled() => {
+                // Clean up event sender
+                self.context.event_tx = None;
+                self.context.current_call_id = None;
+
                 let duration = start.elapsed();
                 let output = "[Cancelled by user]".to_string();
                 let _ = event_tx.send(TurnEvent::ToolCallResult {
@@ -969,6 +1057,11 @@ impl TurnRunner {
                 };
             }
         };
+
+        // Clean up event sender after tool execution
+        self.context.event_tx = None;
+        self.context.current_call_id = None;
+
         let duration = start.elapsed();
 
         // If the tool mutated the shared working directory, surface it as
@@ -992,6 +1085,18 @@ impl TurnRunner {
             },
         };
 
+        // --- PostToolUse Hook ---
+        if self.hook_executor.has_hooks() {
+            let hook_ctx = self.build_hook_context(
+                "post_tool_use",
+                Some(&call.name),
+                Some(&call.arguments),
+                Some(&tool_result.output),
+                Some(tool_result.success),
+            );
+            self.hook_executor.run_post_tool_use(&call.name, &hook_ctx).await;
+        }
+
         let _ = event_tx.send(TurnEvent::ToolCallResult {
             call_id: call.id.clone(),
             name: call.name.clone(),
@@ -1001,6 +1106,31 @@ impl TurnRunner {
         });
 
         tool_result
+    }
+
+    fn build_hook_context(
+        &self,
+        event: &str,
+        tool_name: Option<&str>,
+        tool_args: Option<&str>,
+        tool_result: Option<&str>,
+        tool_success: Option<bool>,
+    ) -> crate::hook::HookContext {
+        let wd = self
+            .context
+            .working_dir
+            .try_read()
+            .map(|g| g.display().to_string())
+            .unwrap_or_default();
+        crate::hook::HookContext {
+            event: event.into(),
+            tool_name: tool_name.map(String::from),
+            tool_args: tool_args.and_then(|a| serde_json::from_str(a).ok()),
+            tool_result: tool_result.map(String::from),
+            tool_success,
+            session_id: String::new(),
+            working_dir: wd,
+        }
     }
 
     /// Detect tool-call loops and return a recovery message when one should be
@@ -1041,6 +1171,9 @@ impl TurnRunner {
                         return Some(format!(
                             "BLOCKED: read_file '{}' hit its {}-call cap for the SAME region of this file. \
                              You keep requesting the same slice and getting the same output. \
+                             First, check that the path itself is right — if you're using a relative \
+                             or basename-only path, the user may have mentioned a specific absolute \
+                             path (e.g. ~/some/dir/file) that you should be using instead. \
                              If you need more of this file, pass a different offset to jump elsewhere. \
                              If you're stuck because the file is unreadable (Office binary, PDF, \
                              encoding mismatch), switch to a bash converter \
@@ -1165,6 +1298,32 @@ fn extract_path_hint(partial_json: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Detect provider-side corruption of a tool_call's `function.name` field.
+/// atomgit's gateway sometimes spills attribute syntax into `name`, leaving
+/// `arguments` as `"{}"` — e.g. `name='grep" path="..." pattern="..."'`.
+/// Legitimate tool names are short ASCII identifiers (`bash`, `read_file`,
+/// `mcp__server__tool`), so any whitespace/quote/`=`/`<`/`>` or a length
+/// far above what we register is a strong corruption signal.
+fn name_looks_corrupt(name: &str) -> bool {
+    if name.is_empty() {
+        return true;
+    }
+    if name.len() > 96 {
+        return true;
+    }
+    name.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '=' | '<' | '>'))
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max).collect();
+        out.push('…');
+        out
+    }
 }
 
 /// DeepSeek uses `<think>...</think>`, QwQ uses similar patterns.

@@ -1,4 +1,34 @@
 // crates/atomcode-tuix/src/state.rs
+
+/// Plan vs Build execution mode. Plan is read-only exploration (no file
+/// writes, no shell commands); Build is full execution with all tools.
+/// Toggled by the Tab key (when the input buffer is empty) or the
+/// `/plan` and `/build` slash commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentMode {
+    #[default]
+    Build,
+    Plan,
+}
+
+impl AgentMode {
+    /// Human-readable label for status bar display.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Build => "Build",
+            Self::Plan => "Plan",
+        }
+    }
+
+    /// Return the opposite mode.
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Build => Self::Plan,
+            Self::Plan => Self::Build,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiPhase {
     Idle,
@@ -81,6 +111,7 @@ pub struct ContextSnapshot {
 
 pub struct UiState {
     pub phase: UiPhase,
+    pub agent_mode: AgentMode,
     pub spinner_label: String,
     pub spinner_frame: usize,
     /// Mirrors `TerminalCaps::unicode_symbols` — frozen at construction.
@@ -89,6 +120,9 @@ pub struct UiState {
     /// Windows legacy conhost) don't show `□` tofu.
     pub unicode_symbols: bool,
     pub total_tokens: usize,
+    pub prompt_tokens: usize,
+    pub completion_tokens: usize,
+    pub cached_tokens: usize,
     /// When Suspended, holds the phase to restore on resume.
     pub prior_phase: Option<UiPhase>,
     /// Round-robin index into THINKING_LABELS; bumped on each on_submit.
@@ -116,6 +150,14 @@ pub struct UiState {
     /// loop. The bool is the `prompt` sub-arg (include full system
     /// prompt body).
     pub pending_context_render: Option<bool>,
+    /// Whether to show real-time tool output (e.g., bash stdout/stderr).
+    /// Toggled by Ctrl+O. When false (default), tool output is hidden
+    /// during execution and only shown in the final result.
+    pub show_tool_output: bool,
+    /// Whether to show LLM reasoning/thinking content (e.g., DeepSeek-R1,
+    /// MiniMax-M2.7). Toggled by Ctrl+O together with `show_tool_output`.
+    /// When false (default), reasoning content is hidden during streaming.
+    pub show_reasoning: bool,
 }
 
 impl Default for UiState {
@@ -135,16 +177,22 @@ impl UiState {
     pub fn with_unicode(unicode_symbols: bool) -> Self {
         Self {
             phase: UiPhase::Idle,
+            agent_mode: AgentMode::default(),
             spinner_label: String::new(),
             spinner_frame: 0,
             unicode_symbols,
             total_tokens: 0,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cached_tokens: 0,
             prior_phase: None,
             thinking_idx: 0,
             turn_started_at: None,
             last_context: None,
             last_submitted_message: None,
             pending_context_render: None,
+            show_tool_output: false,
+            show_reasoning: false,
         }
     }
 
@@ -268,6 +316,9 @@ impl UiState {
     }
 
     pub fn on_approval_needed(&mut self, _tool: &str) {
+        // Clear the spinner label during approval - the tool has not started
+        // running yet, so "Running Bash..." would be misleading.
+        self.spinner_label.clear();
         self.phase = UiPhase::Approval;
     }
 
@@ -293,6 +344,19 @@ impl UiState {
         // Reuse thinking_idx rotation so done/think move together.
         let idx = self.thinking_idx.wrapping_sub(1) % DONE_LABELS.len();
         DONE_LABELS[idx]
+    }
+
+    /// Toggle real-time tool output and reasoning visibility.
+    /// Both are controlled by Ctrl+O (verbose mode).
+    pub fn toggle_tool_output(&mut self) {
+        self.show_tool_output = !self.show_tool_output;
+        self.show_reasoning = !self.show_reasoning;
+    }
+
+    /// Toggle verbose mode (alias for toggle_tool_output).
+    /// Shows/hides both tool output and reasoning content.
+    pub fn toggle_verbose(&mut self) {
+        self.toggle_tool_output();
     }
 
     pub fn tick_spinner(&mut self) -> &'static str {
@@ -427,5 +491,35 @@ mod tests {
         s.on_submit();
         s.on_error();
         assert_eq!(s.phase, UiPhase::Idle);
+    }
+
+    #[test]
+    fn agent_mode_default_is_build() {
+        assert_eq!(AgentMode::default(), AgentMode::Build);
+    }
+
+    #[test]
+    fn agent_mode_build_label() {
+        assert_eq!(AgentMode::Build.label(), "Build");
+    }
+
+    #[test]
+    fn agent_mode_plan_label() {
+        assert_eq!(AgentMode::Plan.label(), "Plan");
+    }
+
+    #[test]
+    fn agent_mode_build_toggles_to_plan() {
+        assert_eq!(AgentMode::Build.toggle(), AgentMode::Plan);
+    }
+
+    #[test]
+    fn agent_mode_plan_toggles_to_build() {
+        assert_eq!(AgentMode::Plan.toggle(), AgentMode::Build);
+    }
+
+    #[test]
+    fn agent_mode_double_toggle_returns_to_original() {
+        assert_eq!(AgentMode::Build.toggle().toggle(), AgentMode::Build);
     }
 }

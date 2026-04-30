@@ -279,8 +279,8 @@ pub struct RetainedRenderer<W: Write + Send> {
     /// Cleared by `ToolCallCommit`, which freezes the row to a static
     /// `▸` icon (no longer live) so the next push_body_row appends
     /// cleanly below it and the spinner can resume on the next tick.
-    /// (name, detail).
-    inflight_tool: Option<(String, String)>,
+    /// (call_id, name, detail).
+    inflight_tool: Option<(String, String, String)>,
 }
 
 impl RetainedRenderer<BufWriter<Stdout>> {
@@ -396,7 +396,8 @@ impl<W: Write + Send> RetainedRenderer<W> {
         } else {
             format!("{}({})", safe_name, safe_detail)
         };
-        push_str_cells(&mut row, &" ".repeat(PAD_COL), &pad);
+        // No left padding - tool call rows sit flush-left at col 0
+        // to align with the input-box chevron and approval prompts.
         push_str_cells(&mut row, icon, &muted);
         push_str_cells(&mut row, " ", &pad);
         push_str_cells(&mut row, &body_str, &tool_name_style);
@@ -1483,7 +1484,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 // When a tool call is in flight, the live row instead
                 // carries the tool-call shape (`<frame> Bash(cmd)`),
                 // so the same animation cadence drives the tool icon.
-                let cells = if let Some((name, detail)) = self.inflight_tool.clone() {
+                let cells = if let Some((_id, name, detail)) = self.inflight_tool.clone() {
                     self.build_inflight_tool_row(frame, &name, &detail)
                 } else {
                     self.build_spinner_body_row(frame, &label)
@@ -1491,7 +1492,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 self.push_or_update_live_spinner(cells);
             }
             UiLine::Spinner { frame, label } => {
-                let cells = if let Some((name, detail)) = self.inflight_tool.clone() {
+                let cells = if let Some((_id, name, detail)) = self.inflight_tool.clone() {
                     self.build_inflight_tool_row(frame, &name, &detail)
                 } else {
                     self.build_spinner_body_row(frame, &label)
@@ -1566,6 +1567,13 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 self.assistant_line_buf.push_str(&scrub_controls(&text));
                 self.flush_assistant_lines();
             }
+            UiLine::ReasoningText(text) => {
+                // Display reasoning in gray/dimmed style with word wrapping
+                let text = scrub_controls(&text);
+                // Use ANSI dim/gray escape codes
+                let dimmed = format!("\x1b[2m{}\x1b[0m", text);
+                self.push_body_text(&dimmed, &CellStyle::default());
+            }
             UiLine::AssistantLineBreak => {
                 self.flush_assistant_remainder();
             }
@@ -1576,7 +1584,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 // protocol bug) would otherwise leave inflight_tool
                 // set and the next user turn's spinner would mistake
                 // the stale tool detail for the in-flight payload.
-                if let Some((name, detail)) = self.inflight_tool.take() {
+                if let Some((_id, name, detail)) = self.inflight_tool.take() {
                     let frozen = self.build_inflight_tool_row("\u{25b8}", &name, &detail);
                     self.push_or_update_live_spinner(frozen);
                     self.live_spinner_active = false;
@@ -1584,7 +1592,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
             }
             UiLine::TurnCancelled => {
                 self.flush_assistant_remainder();
-                if let Some((name, detail)) = self.inflight_tool.take() {
+                if let Some((_id, name, detail)) = self.inflight_tool.take() {
                     let frozen = self.build_inflight_tool_row("\u{25b8}", &name, &detail);
                     self.push_or_update_live_spinner(frozen);
                     self.live_spinner_active = false;
@@ -1596,17 +1604,25 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
             }
 
             // ── body: tools & diffs ──
-            UiLine::ToolCallInFlight { name, detail } => {
+            UiLine::ToolCallInFlight { id, name, detail } => {
                 self.flush_assistant_remainder();
                 // Parallel tool calls are rare but not impossible. If
                 // one is already animating, freeze it before starting
                 // a new one — single-at-a-time animation is a deliberate
                 // simplification (see field doc).
+                //
+                // When freezing the previous tool and immediately starting
+                // a new one, we want to REPLACE the spinner row in-place
+                // rather than pushing a new row. This keeps the UI compact
+                // and avoids duplicate lines when the agent retries the
+                // same call or moves to the next tool.
+                let was_live = self.live_spinner_active;
                 if self.inflight_tool.is_some() {
-                    let prev = std::mem::take(&mut self.inflight_tool).unwrap();
-                    let frozen = self.build_inflight_tool_row("\u{25b8}", &prev.0, &prev.1);
-                    self.push_or_update_live_spinner(frozen);
-                    self.live_spinner_active = false;
+                    // Don't render the frozen row separately - just clear
+                    // the old inflight_tool and let the new one take over
+                    // the spinner slot. This prevents duplicate lines when
+                    // tool calls are retried or chained quickly.
+                    self.inflight_tool = None;
                 }
                 // Use a plausible "still" frame for the initial paint;
                 // the next Spinner / StreamingBox tick (within ~80ms)
@@ -1614,18 +1630,43 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 // animation seamlessly.
                 let initial = if self.caps.unicode_symbols { "\u{2819}" } else { "*" };
                 let row = self.build_inflight_tool_row(initial, &name, &detail);
-                self.inflight_tool = Some((name, detail));
-                self.push_or_update_live_spinner(row);
+                self.inflight_tool = Some((id, name, detail));
+                // If we had a live spinner, update it in-place.
+                // Otherwise push a new row.
+                if was_live {
+                    if let Some(last) = self.body_lines.last_mut() {
+                        *last = row.clone();
+                    }
+                    self.ensure_scroll_region();
+                    let bottom = self.body_bottom_row();
+                    if bottom > 0 {
+                        let seq = format!("\x1b[{};1H\x1b[K", bottom);
+                        let _ = self.out.write_all(seq.as_bytes());
+                        let bytes = serialize_row(&row);
+                        let _ = self.out.write_all(&bytes);
+                    }
+                } else {
+                    self.push_or_update_live_spinner(row);
+                }
             }
-            UiLine::ToolCallCommit => {
-                if let Some((name, detail)) = self.inflight_tool.take() {
-                    let frozen = self.build_inflight_tool_row("\u{25b8}", &name, &detail);
-                    self.push_or_update_live_spinner(frozen);
-                    // Drop the live flag so the next push_body_row
-                    // appends BELOW this frozen row instead of popping
-                    // it — the in-flight indicator becomes a permanent
-                    // historical paragraph header.
-                    self.live_spinner_active = false;
+            UiLine::ToolCallCommit { call_id } => {
+                // Only commit if the inflight_tool matches the expected call_id,
+                // or if no call_id was provided (legacy behavior).
+                let should_commit = match (call_id, &self.inflight_tool) {
+                    (Some(expected_id), Some((actual_id, _, _))) => &expected_id == actual_id,
+                    (None, Some(_)) => true,
+                    _ => false,
+                };
+                if should_commit {
+                    if let Some((_id, name, detail)) = self.inflight_tool.take() {
+                        let frozen = self.build_inflight_tool_row("\u{25b8}", &name, &detail);
+                        self.push_or_update_live_spinner(frozen);
+                        // Drop the live flag so the next push_body_row
+                        // appends BELOW this frozen row instead of popping
+                        // it — the in-flight indicator becomes a permanent
+                        // historical paragraph header.
+                        self.live_spinner_active = false;
+                    }
                 }
             }
             UiLine::ToolCall { name, detail } => {
@@ -1658,7 +1699,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 // merge collapse), freeze the in-flight row now so
                 // the upcoming `⎿ ...` body push doesn't itself become
                 // the next animation target on the next spinner tick.
-                if let Some((name, detail)) = self.inflight_tool.take() {
+                if let Some((_id, name, detail)) = self.inflight_tool.take() {
                     let frozen = self.build_inflight_tool_row("\u{25b8}", &name, &detail);
                     self.push_or_update_live_spinner(frozen);
                     self.live_spinner_active = false;
@@ -1771,22 +1812,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
 
             // ── body: approval / errors / command output ──
             UiLine::ApprovalPrompt { tool, detail } => {
-                // The preceding ToolCall body row already shows
-                // `▸ name(detail)`, so this row is a pure action prompt
-                // with colour-chip key hints (legacy-tuix style).
-                //
-                // Header was Role::Warning (SGR 93 / yellow) — invisible
-                // on light themes (#fce94f-class pastels on white). It's
-                // semantically a blocking state ("must act before
-                // continuing"), so Error red + bold is more appropriate
-                // and reads on every theme. The ▶ glyph keeps it
-                // visually distinct from regular Error rows.
-                let _ = (tool, detail);
-                // "Waiting for approval" is a pending action, not a
-                // failure — using Role::Error (red) made it read as a
-                // tool failure and collide with real Error rows nearby.
-                // Warning (yellow) restores the pending/attention-needed
-                // semantic and keeps red reserved for actual errors.
+                let _ = (tool, detail);  // ToolCall row already shows the command
                 let warn = self.style_bold(Role::Warning);
                 let plain = CellStyle::default();
                 let chip = |c: Color| CellStyle {
@@ -1951,10 +1977,30 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
     }
 
     fn suspend_for_external(&mut self) {
-        // Release any DECSTBM we set, disable bracketed paste + raw
-        // mode for the child process.
-        let _ = self.out.write_all(b"\x1b[r\x1b[?7h\r\n");
+        // Position cursor at the top of where the footer (input box +
+        // status + menu) used to be, then clear from there to end of
+        // screen. Without this, cursor stays wherever the last paint
+        // left it — usually inside the footer area — and the child's
+        // first stdout write lands ON TOP of footer rows, with later
+        // writes scrolling existing body content up through the
+        // overlap. Symptom: `/login`'s OAuth URL printed at row 1
+        // overlapping prior scrollback ("Press ESC to cancelh lines?"
+        // — our line glued onto an old conversation row).
+        //
+        // Sequence: release DECSTBM, CUP to (body_bottom+1, col 1),
+        // ED 0 (cursor → end of screen), enable autowrap. After this
+        // the child writes into a clean rectangle below the body,
+        // and as it produces more lines the terminal scrolls naturally
+        // (no scroll region active, autowrap on) — which is exactly
+        // the cooked-mode shell experience users expect.
+        let body_bottom = self.body_bottom_row();
+        let position_row = body_bottom.saturating_add(1);
+        let seq = format!("\x1b[r\x1b[{};1H\x1b[J\x1b[?7h", position_row);
+        let _ = self.out.write_all(seq.as_bytes());
         self.scroll_region_bottom = None;
+        // Footer is wiped — record that so the next paint after
+        // resume doesn't try to diff against stale footer state.
+        self.last_painted_footer_rows = 0;
         let _ = self.out.flush();
         // Pop Kitty keyboard enhancement flags if they were pushed at
         // startup. Without this, the child (OAuth browser output, a

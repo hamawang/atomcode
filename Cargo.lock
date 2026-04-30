@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode"
-version = "4.20.4"
+version = "4.21.0"
 dependencies = [
  "anyhow",
  "atomcode-core",
@@ -178,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-core"
-version = "4.20.4"
+version = "4.21.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-daemon"
-version = "4.20.4"
+version = "4.21.0"
 dependencies = [
  "anyhow",
  "atomcode-core",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-telemetry"
-version = "4.20.4"
+version = "4.21.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -257,13 +257,14 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "url",
  "uuid",
  "wiremock",
 ]
 
 [[package]]
 name = "atomcode-tuix"
-version = "4.20.4"
+version = "4.21.0"
 dependencies = [
  "anyhow",
  "atomcode-core",
@@ -271,6 +272,7 @@ dependencies = [
  "crossterm",
  "dirs 6.0.0",
  "libc",
+ "qrcode",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1738,6 +1740,12 @@ checksum = "8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quinn"
