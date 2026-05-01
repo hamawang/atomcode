@@ -1,5 +1,6 @@
 default_provider = "deepseek"
- 
+
+# ─── Single-model provider (compatible with old configs) ─────────────
 [providers.deepseek]
 type = "openai"
 api_key = "sk-..."
@@ -12,6 +13,28 @@ context_window = 64000
 # a 400 like "reasoning_content ... must be passed back to the API" or
 # "reasoning_content is missing in assistant tool call message".
 # reasoning_history = "include"  # or "exclude"
+
+# ─── Multi-model provider ───────────────────────────────────────────
+# One provider entry can host multiple models.  Each model shares the
+# same type / api_key / base_url / skip_tls_verify but gets its own
+# name / context_window / max_tokens.
+#
+# When `models` is present, top-level `model` / `context_window` /
+# `max_tokens` are used as fallback defaults only.  The active model
+# is selected by the TUI `/model` command or the daemon API.
+#
+#[providers.deepseek-multi]
+#type = "openai"
+#api_key = "sk-..."
+#model = "deepseek-chat"          # fallback if models list is empty
+#base_url = "https://api.deepseek.com/v1"
+#context_window = 64000           # fallback if sub-model omits context_window
+#
+#models = [
+#  { name = "deepseek-chat",       context_window = 64000 },
+#  { name = "deepseek-reasoner",   context_window = 64000 },
+#  { name = "deepseek-v4-0401",    context_window = 128000, max_tokens = 8192 },
+#]
 
 # Per-turn datalog. Each turn writes a markdown summary; each LLM
 # round writes a JSON request/response pair under `<dir>/<project>/llm/`.
