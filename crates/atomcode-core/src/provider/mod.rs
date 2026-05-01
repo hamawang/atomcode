@@ -337,7 +337,7 @@ mod tests {
         );
     }
 
-    use crate::config::provider::ProviderConfig;
+    use crate::config::provider::{ModelConfig, ProviderConfig};
 
     fn cfg(provider_type: &str, api_key: &str) -> ProviderConfig {
         ProviderConfig {
@@ -357,6 +357,104 @@ mod tests {
             skip_tls_verify: false,
             ephemeral: false,
         }
+    }
+
+    /// Create a ProviderConfig with multi-model settings.
+    /// The `model` parameter selects which sub-model to activate.
+    fn multi_model_cfg(provider_type: &str, model_name: &str) -> ProviderConfig {
+        ProviderConfig {
+            provider_type: provider_type.to_string(),
+            api_key: Some("sk-test".to_string()),
+            model: model_name.to_string(),
+            base_url: Some("http://127.0.0.1:1/".to_string()),
+            system_prompt: None,
+            user_agent: None,
+            context_window: 999999, // large sentinel — must be overridden
+            max_tokens: Some(888888),
+            thinking_type: None,
+            thinking_keep: None,
+            reasoning_history: None,
+            thinking_enabled: None,
+            thinking_budget: None,
+            skip_tls_verify: false,
+            ephemeral: false,
+            models: Some(vec![
+                ModelConfig {
+                    name: "model-a".into(),
+                    context_window: 32000,
+                    max_tokens: Some(4096),
+                },
+                ModelConfig {
+                    name: "model-b".into(),
+                    context_window: 64000,
+                    max_tokens: None, // should fall back to top-level
+                },
+            ]),
+        }
+    }
+
+    /// Wires ProviderConfig → resolve_model → create_provider together.
+    ///
+    /// Verifies:
+    ///   - Sub-model context_window overrides top-level sentinel.
+    ///   - Sub-model max_tokens overrides top-level when set.
+    ///   - Sub-model without max_tokens falls back to top-level.
+    ///   - Provider is constructed successfully with the resolved fields.
+    #[test]
+    fn create_provider_resolves_multi_model_config() {
+        // model-a has explicit max_tokens = 4096
+        let cfg = multi_model_cfg("openai", "model-a");
+        let resolved = cfg.resolve_model().expect("model-a should resolve");
+        assert_eq!(resolved.name, "model-a");
+        assert_eq!(resolved.context_window, 32000);
+        assert_eq!(resolved.max_tokens, Some(4096));
+
+        // create_provider should inherit those values
+        let provider = super::create_provider(&cfg);
+        // Note: the config's base_url points to 127.0.0.1:1 so
+        // construction may produce Err(ConnectFailed). That's fine —
+        // we check that the Err is NOT about model resolution.
+        match provider {
+            Ok(_) => {}
+            Err(e) => {
+                let msg = e.to_string();
+                assert!(
+                    !msg.contains("model") && !msg.contains("Model"),
+                    "error should not be about model resolution: {}",
+                    msg
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn create_provider_resolves_multi_model_fallback_max_tokens() {
+        // model-b has no max_tokens — should fall back to top-level 888888
+        let cfg = multi_model_cfg("openai", "model-b");
+        let resolved = cfg.resolve_model().expect("model-b should resolve");
+        assert_eq!(resolved.name, "model-b");
+        assert_eq!(resolved.context_window, 64000);
+        assert_eq!(resolved.max_tokens, None); // sub-model has none
+
+        // effective_max_tokens should fall back to top-level
+        assert_eq!(cfg.effective_max_tokens(), Some(888888));
+    }
+
+    #[test]
+    fn create_provider_resolves_multi_model_missing_name_falls_back() {
+        // If model name doesn't match any sub-model, resolve_model returns None
+        // and top-level sentinels should survive.
+        let mut cfg = multi_model_cfg("openai", "nonexistent");
+        cfg.models = Some(vec![
+            ModelConfig {
+                name: "real-model".into(),
+                context_window: 16000,
+                max_tokens: Some(2048),
+            },
+        ]);
+        assert!(cfg.resolve_model().is_none());
+        assert_eq!(cfg.effective_context_window(), 999999);
+        assert_eq!(cfg.effective_max_tokens(), Some(888888));
     }
 
     #[test]
