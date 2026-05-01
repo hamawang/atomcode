@@ -169,7 +169,7 @@ impl ProviderConfig {
     ///
     /// Returns `None` when `self.models` is `None`, empty, or the name is not
     /// found — callers fall back to the top-level fields.
-    fn resolve_model(&self) -> Option<&ModelConfig> {
+    pub(crate) fn resolve_model(&self) -> Option<&ModelConfig> {
         let models = self.models.as_ref()?;
         if models.is_empty() {
             return None;

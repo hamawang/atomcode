@@ -128,6 +128,18 @@ pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> 
             config.api_key = Some(trimmed.to_string());
         }
     }
+    // Resolve sub-model settings from `models` list into the top-level
+    // fields so downstream provider constructors work unchanged.
+    if let Some(active) = config.resolve_model() {
+        let name = active.name.clone();
+        let ctx = active.context_window;
+        let mt = active.max_tokens;
+        config.model = name;
+        config.context_window = ctx;
+        if mt.is_some() {
+            config.max_tokens = mt;
+        }
+    }
     match config.provider_type.as_str() {
         "claude" => Ok(Box::new(claude::ClaudeProvider::new(&config)?)),
         "openai" => Ok(Box::new(openai::OpenAiProvider::new(&config)?)),
