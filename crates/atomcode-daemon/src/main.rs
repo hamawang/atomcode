@@ -1860,6 +1860,7 @@ async fn process_chat_request(
                 user_agent: None,
                 context_window: 128_000,
                 max_tokens: None,
+                models: None,
                 thinking_type: None,
                 thinking_keep: None,
                 reasoning_history: None,

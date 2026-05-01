@@ -138,6 +138,7 @@ pub(crate) async fn create_provider(Json(req): Json<CreateProviderRequest>) -> i
         user_agent: req.user_agent,
         context_window,
         max_tokens: req.max_tokens,
+        models: None,
         thinking_type: req.thinking_type,
         thinking_keep: req.thinking_keep,
         reasoning_history: req.reasoning_history,
