@@ -9,7 +9,7 @@
 // palette. Esc cancels at any point.
 
 use anyhow::Result;
-use atomcode_core::config::provider::ProviderConfig;
+use atomcode_core::config::provider::{ModelConfig, ProviderConfig};
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::{Modal, ModalAction};
@@ -59,6 +59,9 @@ pub enum WizardStep {
     BaseUrl,
     ApiKey,
     Model,
+    /// Ask user to add additional models (multi-model provider).
+    /// Captures (name, context_window) pairs per model.
+    Models,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -68,6 +71,9 @@ pub struct DraftProvider {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    /// Additional models for multi-model provider. Each element is a
+    /// comma-separated "name,context_window" string from user input.
+    pub models: Vec<ModelConfig>,
 }
 
 impl DraftProvider {
@@ -86,11 +92,19 @@ impl DraftProvider {
         if !self.model.is_empty() {
             base.model = self.model.clone();
         }
+        if !self.models.is_empty() {
+            base.models = Some(self.models.clone());
+        }
     }
 
     fn into_config(self) -> ProviderConfig {
         use atomcode_core::config::provider::default_context_window_for;
         let provider_type = self.provider_type.clone();
+        let models = if self.models.is_empty() {
+            None
+        } else {
+            Some(self.models)
+        };
         ProviderConfig {
             provider_type: provider_type.clone(),
             api_key: if self.api_key.is_empty() {
@@ -108,7 +122,7 @@ impl DraftProvider {
             user_agent: None,
             context_window: default_context_window_for(&provider_type),
             max_tokens: None,
-            models: None,
+            models,
             thinking_type: None,
             thinking_keep: None,
             reasoning_history: None,
@@ -565,6 +579,10 @@ fn step_prompt_text(step: WizardStep, existing: Option<&ProviderConfig>) -> Stri
         }
         (WizardStep::Model, None) => "Model?".into(),
         (WizardStep::Model, Some(p)) => format!("Model? [{}] (blank to keep)", p.model),
+        (WizardStep::Models, _) => {
+            "Additional models? Comma-separated: name1,ctx1;name2,ctx2 (blank to skip)"
+                .into()
+        }
     }
 }
 
@@ -622,6 +640,10 @@ fn advance_add(
                 return Some(WizardStep::Model);
             }
             draft.model = ans.to_string();
+            Some(WizardStep::Models)
+        }
+        WizardStep::Models => {
+            parse_models(ans, &mut draft.models, renderer);
             None // signal: ready to commit
         }
     }
@@ -663,6 +685,10 @@ fn advance_edit(
         }
         WizardStep::Model => {
             draft.model = ans.to_string();
+            Some(WizardStep::Models)
+        }
+        WizardStep::Models => {
+            parse_models(ans, &mut draft.models, renderer);
             None
         }
     }
@@ -673,4 +699,49 @@ fn advance_edit(
 fn forward_to_buffer(code: KeyCode, modifiers: KeyModifiers, buf: &mut Buffer, ctx: &LoopCtx) {
     let action = classify(code, modifiers);
     let _ = buf.apply(action, ctx.history.entries(), &ctx.commands);
+}
+
+/// Parse a user-entered string into `ModelConfig` entries.
+///
+/// Format: `name1,ctx1;name2,ctx2;name3,ctx3,max_tokens3`
+/// - Each segment separated by `;`.
+/// - Within a segment: bare `name`, or `name,context_window`, or
+///   `name,context_window,max_tokens`.
+/// - Leading/trailing whitespace is stripped from each token.
+fn parse_models(input: &str, models: &mut Vec<ModelConfig>, renderer: &mut dyn Renderer) {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    for segment in trimmed.split(';') {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = segment.split(',').map(|s| s.trim()).collect();
+        if parts.is_empty() || parts[0].is_empty() {
+            push(renderer, &format!("  (skipped empty entry: \"{}\")", segment));
+            continue;
+        }
+        let name = parts[0].to_string();
+        let context_window: usize = parts
+            .get(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(64000);
+        let max_tokens: Option<usize> = parts.get(2).and_then(|s| s.parse().ok());
+        models.push(ModelConfig {
+            name,
+            context_window,
+            max_tokens,
+        });
+    }
+    if models.is_empty() {
+        push(renderer, "  (no valid models parsed — skipping)");
+    } else {
+        let count = models.len();
+        push(
+            renderer,
+            &format!("  (parsed {} additional model{})", count, if count == 1 { "" } else { "s" }),
+        );
+    }
 }
