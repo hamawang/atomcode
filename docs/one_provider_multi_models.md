@@ -8,12 +8,24 @@
 
 ### 目标
 
-允许一个 provider 下配置多个 model，每个 model 有独立的 `name` 和 `context_window`，共享基础配置（`type`, `api_key`, `base_url`, `system_prompt`, `skip_tls_verify` 等）。
+允许一个 provider 下配置多个 model，每个 model 有独立的 `name`、`context_window` 和 `max_tokens`，共享基础配置（`type`, `api_key`, `base_url`, `system_prompt`, `skip_tls_verify` 等）。
 
 ### 非目标
 
 - 不改变 `LlmProvider` trait 接口——每个 provider impl 仍然只持有一个 model 名，在 `create_provider()` 时按需选择。
 - 不涉及 TUI 模型选择 UI 的重构（但需要提供数据结构层面的支持）。
+
+### 实施状态总览
+
+| 步骤 | 描述 | 状态 |
+|------|------|------|
+| 1 | `ModelConfig` 结构体、`models` 字段、`resolve_model()` / `model_names()` / `default_model()` 方法 + 单元测试 | ✅ 已提交 `e4be02e` |
+| 2 | `create_provider()` 内部调用 `resolve_model()` 并将 resolved 值写回 config | ✅ `e4be02e` |
+| 3 | 更新 openai/claude/ollama provider impl（从 config 字段读值，无需改动） | ✅ 自动完成：config 字段已在 Step 2 写回 |
+| 4 | 更新所有调用 `create_provider()` 的位置（agent/mod.rs + daemon/main.rs） | ✅ 无需改动 |
+| 5 | 更新 `config.example.toml` | ✅ `e4be02e` 时已有多 model 示例段，本次补充单 model 注释标题 |
+| 6 | TUI provider wizard 支持 model 列表编辑 | ❌ 待实施 |
+| 7 | 集成测试 | ❌ 待实施 |
 
 ---
 
@@ -94,12 +106,11 @@ impl ProviderConfig {
     /// 单模型模式返回包含顶层 model 的单元素 Vec。
     pub fn model_names(&self) -> Vec<&str> { ... }
 
-    /// 按名称解析 model 配置，返回 (model_name, context_window, max_tokens)。
-    /// 多模型模式：在 models 中查找匹配的 name。
-    /// 单模型模式：退化为顶层 model / context_window / max_tokens。
-    /// 未找到时返回 Err。
-    pub fn resolve_model(&self, name: &str)
-        -> Result<(&str, usize, Option<usize>), ModelNotFoundError> { ... }
+    /// 按名称解析 model 配置，返回匹配的 ModelConfig（已合并顶层默认值）。
+    /// 多模型模式：在 models 中查找匹配的 name，用顶层值填补缺失字段。
+    /// 单模型模式：返回以顶层 model / context_window / max_tokens 构造的 ModelConfig。
+    /// 未找到时返回 None。
+    pub fn resolve_model(&self) -> Option<ModelConfig> { ... }
 
     /// 获取默认 model（第一个），用于未指定 model 时的降级。
     pub fn default_model(&self) -> &str { ... }
@@ -110,21 +121,20 @@ impl ProviderConfig {
 
 ## 4. Provider 构造变更
 
-`create_provider()` 需要额外接收一个 `model_name: &str` 参数，在构造时通过 `config.resolve_model(model_name)` 获取该 model 的 `context_window` 和 `max_tokens`，传递给 provider impl。
+`create_provider()` 内部在提供 provider 之前先调用 `config.resolve_model()`，将解析后的 model 名和参数传给 provider impl。
 
 ```rust
 // crate/atomcode-core/src/provider/mod.rs
 
-pub fn create_provider(
-    config: &ProviderConfig,
-    model_name: &str,
-) -> Result<Box<dyn LlmProvider>> {
-    let (model, ctx_window, max_tokens) = config.resolve_model(model_name)?;
-    // ... 使用 ctx_window 和 max_tokens 构造具体 provider ...
+pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> {
+    // resolve_model() 合并了 models 中的子模型配置
+    let resolved = config.resolve_model();
+    // provider 构造逻辑不变，仅从 resolved 中取参数
+    // ...
 }
 ```
 
-⚠️ **向后兼容**：旧版只传 `config` 的单参数签名保留一个 deprecated wrapper。
+**注意**：当前 `resolve_model()` 接收的是 `&self`（使用已存储在 `ctx.model_name` 中的值），而非从参数传入——model 名选择发生在调用 `create_provider()` 之前。
 
 ---
 
@@ -147,9 +157,9 @@ pub fn create_provider(
 ## 6. 实施步骤（建议顺序）
 
 1. **Step 1** — `config/provider.rs`：添加 `ModelConfig` 结构体、`models` 字段、`resolve_model()` / `model_names()` / `default_model()` 方法，带单元测试。
-2. **Step 2** — `provider/mod.rs`：`create_provider()` 增加 `model_name` 参数，内部调用 `resolve_model()`。
-3. **Step 3** — 逐个更新 3 个 provider impl（openai/claude/ollama），从 `resolve_model()` 返回值中取 model 名和 token 参数。
-4. **Step 4** — 更新所有调用 `create_provider()` 的位置，传入当前 model_name。
+2. **Step 2** — `provider/mod.rs`：`create_provider()` 内调用 `resolve_model()`，将 resolved 值写回 config 字段（model / context_window / max_tokens）。
+3. **Step 3** — 逐个更新 3 个 provider impl（openai/claude/ollama）：**无需改动**——它们已从 config 字段读取值，Step 2 已写回。
+4. **Step 4** — 更新所有调用 `create_provider()` 的位置（agent/mod.rs、daemon/main.rs）：**无需改动**——传入的 `ProviderConfig` 已包含有效 model 名。
 5. **Step 5** — 更新 `config.example.toml`，添加多 model 的示例配置。
 6. **Step 6** — 更新 TUI provider wizard（可选），支持编辑 model 列表。
 7. **Step 7** — 集成测试验证。
