@@ -257,12 +257,18 @@ fn render_instructions_section() -> String {
     out.push_str("# AtomCode loads instructions from three levels (low → high priority):\n");
     out.push_str("#\n");
     out.push_str("#   1. ~/.atomcode/ATOMCODE.md           (global — your personal defaults)\n");
-    out.push_str("#   2. <project>/.atomcode.md            (project — team-shared, commit to git)\n");
+    out.push_str(
+        "#   2. <project>/.atomcode.md            (project — team-shared, commit to git)\n",
+    );
     out.push_str("#      or <project>/ATOMCODE.md\n");
-    out.push_str("#   3. <project>/.atomcode.user.md       (user — personal per-project, .gitignore)\n");
+    out.push_str(
+        "#   3. <project>/.atomcode.user.md       (user — personal per-project, .gitignore)\n",
+    );
     out.push_str("#\n");
     out.push_str("# Higher priority files appear later in the prompt (recency effect).\n");
-    out.push_str("# Use /status to see which files are loaded. Use /init to generate a template.\n");
+    out.push_str(
+        "# Use /status to see which files are loaded. Use /init to generate a template.\n",
+    );
     out.push_str("#\n");
     out.push_str("# Example ~/.atomcode/ATOMCODE.md:\n");
     out.push_str("#   ## Global Preferences\n");
@@ -658,7 +664,6 @@ mod tests {
             "unexpected error: {err}"
         );
     }
-
 }
 
 #[cfg(test)]

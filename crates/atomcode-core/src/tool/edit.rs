@@ -118,7 +118,8 @@ async fn validate_write_check(
 
     // Notify LSP that file changed (if LSP is enabled).
     let path = std::path::Path::new(file_path);
-    ctx.notify_lsp_file_changed(path, &validated.fixed_content).await;
+    ctx.notify_lsp_file_changed(path, &validated.fixed_content)
+        .await;
 
     // 4. Post-write syntax check (needs file on disk)
     let syntax_warn = auto_fix::post_edit_syntax_check(file_path).await;
@@ -253,9 +254,10 @@ impl Tool for EditFileTool {
         };
 
         if super::is_sensitive_input_path(&parsed.file_path) {
-            return ApprovalRequirement::RequireApproval(
-                format!("Editing sensitive system path: {}", parsed.file_path),
-            );
+            return ApprovalRequirement::RequireApproval(format!(
+                "Editing sensitive system path: {}",
+                parsed.file_path
+            ));
         }
 
         ApprovalRequirement::AutoApprove
@@ -985,9 +987,15 @@ impl EditFileTool {
                 edit_count, file_path, summary_parts.join(", "), short_name),
             success: true,
         };
-        let (result, _final_content) =
-            validate_write_check(&new_content, file_path, &all_new_strings, content, result, ctx)
-                .await?;
+        let (result, _final_content) = validate_write_check(
+            &new_content,
+            file_path,
+            &all_new_strings,
+            content,
+            result,
+            ctx,
+        )
+        .await?;
         Ok(result)
     }
 }
@@ -1559,7 +1567,10 @@ mod security_tests {
         })
         .to_string();
 
-        assert!(matches!(tool.approval(&args), ApprovalRequirement::AutoApprove));
+        assert!(matches!(
+            tool.approval(&args),
+            ApprovalRequirement::AutoApprove
+        ));
     }
 
     #[test]

@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.18.1-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-4.21.2-blue" alt="version">
   <img src="https://img.shields.io/badge/rust-1.75%2B-orange" alt="rust">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20HarmonyOS PC%20%7C%20Windows-lightgrey" alt="platform">
@@ -281,7 +281,7 @@ atomcode --prompt-file task.md
 
 ## 架构
 
-AtomCode 是一个 Rust workspace，由四个 crate 组成：
+AtomCode 是一个 Rust workspace，由五个 crate 组成：
 
 ```
 atomcode/
@@ -293,6 +293,11 @@ atomcode/
       conversation/    # 消息类型、窗口化上下文
       provider/        # LlmProvider trait + OpenAI/Claude/Ollama
       tool/            # Tool trait + 内置工具实现
+      mcp/             # MCP 客户端：stdio/HTTP 传输
+      lsp/             # Language Server Protocol 集成
+      graph/           # 代码图谱：调用链、影响分析
+      plugin/          # 插件系统：marketplace、安装器
+      hook/            # Pre/post tool 钩子
       session/         # 持久化会话
       skill.rs         # 用户自定义 skill
 
@@ -306,6 +311,11 @@ atomcode/
       auth/            # AtomGit OAuth 客户端
 
     atomcode-daemon/   # 基于 atomcode-core 的 HTTP/SSE API 服务
+
+    atomcode-telemetry/ # 匿名使用遥测（隐私安全、可退出）
+
+  extensions/
+    vscode/            # VS Code 扩展（TypeScript + React webview）
 ```
 
 ### 设计原则

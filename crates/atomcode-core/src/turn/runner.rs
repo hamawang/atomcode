@@ -182,10 +182,7 @@ impl TurnRunner {
         //                   default-host table lives next to the schema.
         //   model         = LlmProvider::model_name() — the wire-level model
         //                   string sent to the API.
-        let pcfg = self
-            .config
-            .providers
-            .get(&self.config.default_provider);
+        let pcfg = self.config.providers.get(&self.config.default_provider);
         let vendor = pcfg.map(|p| p.provider_type.clone());
         let host = pcfg.and_then(|p| {
             atomcode_telemetry::resolve_provider_host(&p.provider_type, p.base_url.as_deref())
@@ -353,11 +350,11 @@ impl TurnRunner {
                 let result = $result;
                 let messages_count = $conv.messages.len() as u32;
                 // system_tokens: estimate from the system prompt string
-                let system_tokens: u32 =
-                    crate::conversation::message::Message::new(
-                        crate::conversation::message::Role::System,
-                        system_prompt,
-                    ).estimate_tokens() as u32;
+                let system_tokens: u32 = crate::conversation::message::Message::new(
+                    crate::conversation::message::Role::System,
+                    system_prompt,
+                )
+                .estimate_tokens() as u32;
                 // tool_def_tokens: direct measurement from tool definitions sent to the LLM.
                 // Each ToolDef contributes name + description + JSON-serialized parameters.
                 let tool_def_tokens: u32 = tool_defs
@@ -379,11 +376,13 @@ impl TurnRunner {
                 let message_tokens: u32 = $conv
                     .messages
                     .iter()
-                    .filter(|m| matches!(
-                        m.role,
-                        crate::conversation::message::Role::User
-                            | crate::conversation::message::Role::Assistant
-                    ))
+                    .filter(|m| {
+                        matches!(
+                            m.role,
+                            crate::conversation::message::Role::User
+                                | crate::conversation::message::Role::Assistant
+                        )
+                    })
                     .map(|m| m.estimate_tokens() as u32)
                     .sum();
                 let event = TelemetryEvent::LlmChat {
@@ -768,7 +767,7 @@ impl TurnRunner {
             if cancel.is_cancelled() {
                 tel_return!(TurnResult::Cancelled, tool_count);
             }
-            
+
             // Send ToolCallStarted event when the tool actually starts executing.
             // This ensures tool call and result are paired correctly in the UI.
             let _ = event_tx.send(TurnEvent::ToolCallStarted {
@@ -776,7 +775,7 @@ impl TurnRunner {
                 name: call.name.clone(),
                 arguments: call.arguments.clone(),
             });
-            
+
             // Enforce tool filter at execution time — LLM may call tools
             // not in the provided tool_defs (e.g., during diagnosis read-only phase).
             if let Some(filter) = allowed_tools {
@@ -948,7 +947,10 @@ impl TurnRunner {
             // No alias match — try case-insensitive lookup in registry
             if self.tools.get(&call.name).await.is_some() {
                 call.name.clone()
-            } else if let Some(name) = self.tools.iter().await
+            } else if let Some(name) = self
+                .tools
+                .iter()
+                .await
                 .find(|(k, _)| k.eq_ignore_ascii_case(&call.name))
                 .map(|(k, _)| k)
             {
@@ -964,7 +966,10 @@ impl TurnRunner {
         let tool = match self.tools.get(&corrected_name).await {
             Some(t) => t,
             None => {
-                let available: String = self.tools.iter().await
+                let available: String = self
+                    .tools
+                    .iter()
+                    .await
                     .map(|(name, _)| name)
                     .collect::<Vec<String>>()
                     .join(", ");
@@ -1065,7 +1070,10 @@ impl TurnRunner {
                 None,
                 None,
             );
-            let pre_result = self.hook_executor.run_pre_tool_use(&call.name, &hook_ctx).await;
+            let pre_result = self
+                .hook_executor
+                .run_pre_tool_use(&call.name, &hook_ctx)
+                .await;
             match pre_result {
                 crate::hook::PreHookResult::Block { reason } => {
                     let output = format!("Blocked by hook: {}", reason);
@@ -1167,7 +1175,9 @@ impl TurnRunner {
                 Some(&tool_result.output),
                 Some(tool_result.success),
             );
-            self.hook_executor.run_post_tool_use(&call.name, &hook_ctx).await;
+            self.hook_executor
+                .run_post_tool_use(&call.name, &hook_ctx)
+                .await;
         }
 
         let _ = event_tx.send(TurnEvent::ToolCallResult {
@@ -1386,7 +1396,8 @@ fn name_looks_corrupt(name: &str) -> bool {
     if name.len() > 96 {
         return true;
     }
-    name.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '=' | '<' | '>'))
+    name.chars()
+        .any(|c| c.is_whitespace() || matches!(c, '"' | '=' | '<' | '>'))
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -1727,7 +1738,10 @@ mod loop_hash_tests {
             Some(dir.path()),
         );
 
-        assert_eq!(rel, abs, "relative and absolute path to same file must collapse");
+        assert_eq!(
+            rel, abs,
+            "relative and absolute path to same file must collapse"
+        );
     }
 
     #[test]
@@ -1749,7 +1763,10 @@ mod loop_hash_tests {
             Some(dir.path()),
         );
 
-        assert_ne!(key_a, key_b, "same basename in different dirs must not share a read bucket");
+        assert_ne!(
+            key_a, key_b,
+            "same basename in different dirs must not share a read bucket"
+        );
     }
 
     #[test]

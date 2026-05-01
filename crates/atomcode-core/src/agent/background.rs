@@ -41,7 +41,10 @@ pub async fn run_background_task(
     {
         Ok(result) => result,
         Err(_) => AgentEvent::BackgroundComplete {
-            summary: format!("Background task timed out after {}s.", BACKGROUND_TIMEOUT.as_secs()),
+            summary: format!(
+                "Background task timed out after {}s.",
+                BACKGROUND_TIMEOUT.as_secs()
+            ),
             files_edited: vec![],
             turns: 0,
             success: false,
@@ -66,14 +69,23 @@ async fn run_background_inner(
     // api_key, base_url, model, and context_window from it. Only the tool
     // set is restricted; config fields are read-only and pose no risk.
     let bg_tools = crate::tool::ToolRegistry::new();
-    let essential = ["read_file", "write_file", "edit_file", "glob", "grep", "list_directory", "search_replace"];
+    let essential = [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "glob",
+        "grep",
+        "list_directory",
+        "search_replace",
+    ];
     for name in &essential {
         if let Some(tool) = tools.get(name).await {
             bg_tools.register_arc(name.to_string(), tool).await;
         }
     }
 
-    let bg_working_dir = bg_context.working_dir
+    let bg_working_dir = bg_context
+        .working_dir
         .try_read()
         .map(|g| g.clone())
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
@@ -89,9 +101,7 @@ async fn run_background_inner(
         recently_edited_files: Vec::new(),
         recent_calls: Vec::new(),
         file_read_counts: std::collections::HashMap::new(),
-        hook_executor: std::sync::Arc::new(
-            crate::hook::executor::HookExecutor::new(hooks)
-        ),
+        hook_executor: std::sync::Arc::new(crate::hook::executor::HookExecutor::new(hooks)),
     };
 
     let mut conversation = Conversation::new();

@@ -171,10 +171,7 @@ pub(super) fn execute_slash_command(
                     )));
                 }
                 Err(e) => {
-                    renderer.render(UiLine::Error(format!(
-                        "重新加载失败: {}（保持原配置）",
-                        e
-                    )));
+                    renderer.render(UiLine::Error(format!("重新加载失败: {}（保持原配置）", e)));
                 }
             }
             renderer.flush();
@@ -256,8 +253,7 @@ pub(super) fn execute_slash_command(
         "provider" => {
             *active_modal = Some(Box::new(ProviderWizard::MainMenu { selected: 0 }));
             renderer.render(UiLine::CommandOutput(
-                "  Provider 管理 — 添加 / 编辑 / 删除 / 设置默认。Esc 取消。\n"
-                    .into(),
+                "  Provider 管理 — 添加 / 编辑 / 删除 / 设置默认。Esc 取消。\n".into(),
             ));
             renderer.flush();
         }
@@ -308,9 +304,7 @@ pub(super) fn execute_slash_command(
             renderer.flush();
         }
         "undo" => {
-            renderer.render(UiLine::CommandOutput(
-                "  撤销功能尚未支持。\n".into(),
-            ));
+            renderer.render(UiLine::CommandOutput("  撤销功能尚未支持。\n".into()));
             renderer.flush();
         }
         "cost" => {
@@ -321,7 +315,10 @@ pub(super) fn execute_slash_command(
                 0
             };
             let cost = atomcode_core::pricing::calculate_cost(
-                &ctx.model_name, state.prompt_tokens, state.completion_tokens, state.cached_tokens,
+                &ctx.model_name,
+                state.prompt_tokens,
+                state.completion_tokens,
+                state.cached_tokens,
             );
             let cost_str = atomcode_core::pricing::format_cost(cost);
             renderer.render(UiLine::CommandOutput(format!(
@@ -370,7 +367,9 @@ pub(super) fn execute_slash_command(
         "remember" => {
             let text = arg.trim();
             if text.is_empty() {
-                renderer.render(UiLine::Error("用法: /remember <要记住的内容>  (--global 表示全局范围)".to_string()));
+                renderer.render(UiLine::Error(
+                    "用法: /remember <要记住的内容>  (--global 表示全局范围)".to_string(),
+                ));
                 renderer.flush();
             } else {
                 let (content, global) = if text.starts_with("--global ") {
@@ -379,10 +378,15 @@ pub(super) fn execute_slash_command(
                     (text.to_string(), false)
                 };
                 if content.is_empty() {
-                    renderer.render(UiLine::Error("用法: /remember <要记住的内容>  (--global 表示全局范围)".to_string()));
+                    renderer.render(UiLine::Error(
+                        "用法: /remember <要记住的内容>  (--global 表示全局范围)".to_string(),
+                    ));
                     renderer.flush();
                 } else {
-                    ctx.agent.cmd_tx.send(AgentCommand::Remember { content, global }).ok();
+                    ctx.agent
+                        .cmd_tx
+                        .send(AgentCommand::Remember { content, global })
+                        .ok();
                 }
             }
         }
@@ -392,7 +396,12 @@ pub(super) fn execute_slash_command(
                 renderer.render(UiLine::Error("用法: /forget <关键词>".to_string()));
                 renderer.flush();
             } else {
-                ctx.agent.cmd_tx.send(AgentCommand::Forget { keyword: keyword.to_string() }).ok();
+                ctx.agent
+                    .cmd_tx
+                    .send(AgentCommand::Forget {
+                        keyword: keyword.to_string(),
+                    })
+                    .ok();
             }
         }
         "memory" => {
@@ -576,7 +585,9 @@ pub(super) fn execute_slash_command(
             }
             ctx.agent
                 .cmd_tx
-                .send(AgentCommand::Background { task: task.to_string() })
+                .send(AgentCommand::Background {
+                    task: task.to_string(),
+                })
                 .ok();
         }
         "init" => {
@@ -626,7 +637,8 @@ pub(super) fn execute_slash_command(
                     }
                 };
 
-                let mut header = format!("  正在重载 MCP 服务器... (已配置 {} 个)\n", configs.len());
+                let mut header =
+                    format!("  正在重载 MCP 服务器... (已配置 {} 个)\n", configs.len());
                 if !configs.is_empty() {
                     header.push_str("  连接中:\n");
                     for c in &configs {
@@ -759,9 +771,7 @@ pub(super) fn execute_slash_command(
                     tokio::runtime::Handle::current().block_on(registry.server_statuses())
                 });
                 if statuses.is_empty() {
-                    renderer.render(UiLine::CommandOutput(
-                        "  没有配置 MCP 服务器。\n".into(),
-                    ));
+                    renderer.render(UiLine::CommandOutput("  没有配置 MCP 服务器。\n".into()));
                 } else {
                     let mut txt = String::from("  MCP 服务器:\n");
                     for (name, status) in statuses {
@@ -770,9 +780,7 @@ pub(super) fn execute_slash_command(
                     renderer.render(UiLine::CommandOutput(txt));
                 }
             } else {
-                renderer.render(UiLine::CommandOutput(
-                    "  没有配置 MCP 服务器。\n".into(),
-                ));
+                renderer.render(UiLine::CommandOutput("  没有配置 MCP 服务器。\n".into()));
             }
             renderer.flush();
         }
@@ -813,9 +821,7 @@ pub(super) fn execute_slash_command(
                     } else if sub == "off" {
                         p.thinking_enabled = Some(false);
                         save_and_reload(ctx, renderer);
-                        renderer.render(UiLine::CommandOutput(
-                            "  深度思考已禁用。\n".into(),
-                        ));
+                        renderer.render(UiLine::CommandOutput("  深度思考已禁用。\n".into()));
                         renderer.flush();
                     } else if let Some(rest) = sub.strip_prefix("budget") {
                         let num_str = rest.trim();
@@ -837,9 +843,7 @@ pub(super) fn execute_slash_command(
                                 renderer.flush();
                             }
                             Err(_) => {
-                                renderer.render(UiLine::Error(
-                                    "用法: /think budget <数字>".into(),
-                                ));
+                                renderer.render(UiLine::Error("用法: /think budget <数字>".into()));
                                 renderer.flush();
                             }
                         }
@@ -1177,15 +1181,17 @@ fn handle_worktree(arg: &str, ctx: &mut LoopCtx, renderer: &mut dyn Renderer) ->
             match mgr.list() {
                 Ok(worktrees) => {
                     if worktrees.is_empty() {
-                        renderer.render(UiLine::CommandOutput(
-                            "  没有活跃的工作树。\n".into(),
-                        ));
+                        renderer.render(UiLine::CommandOutput("  没有活跃的工作树。\n".into()));
                     } else {
                         let mut txt = String::from("  活跃工作树:\n");
                         for (branch, path, has_changes) in &worktrees {
                             let is_current = path == &ctx.working_dir;
                             let marker = if is_current { "\u{25cf}" } else { "\u{25cb}" };
-                            let change_label = if *has_changes { "(有变更)" } else { "(clean)" };
+                            let change_label = if *has_changes {
+                                "(有变更)"
+                            } else {
+                                "(clean)"
+                            };
                             let current_hint = if is_current { " \u{2190} 当前" } else { "" };
                             txt.push_str(&format!(
                                 "    {} {:<16} {}  {}{}\n",
@@ -1749,12 +1755,7 @@ fn compose_login_chrome(url: &str, unicode: bool) -> String {
 /// passed through `decide_qr_style` so the decision logic stays unit
 /// testable.
 fn pick_qr_style(unicode: bool) -> Option<crate::render::qr::QrStyle> {
-    let env_flag = |k: &str| {
-        std::env::var(k)
-            .ok()
-            .filter(|v| !v.is_empty())
-            .is_some()
-    };
+    let env_flag = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).is_some();
     let is_jediterm = std::env::var("TERMINAL_EMULATOR")
         .map(|v| v == "JetBrains-JediTerm")
         .unwrap_or(false);

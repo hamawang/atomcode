@@ -1033,11 +1033,7 @@ mod tests {
             "preamble missing: {}",
             msg
         );
-        assert!(
-            msg.contains("Recovery"),
-            "recovery hint missing: {}",
-            msg
-        );
+        assert!(msg.contains("Recovery"), "recovery hint missing: {}", msg);
     }
 
     #[test]

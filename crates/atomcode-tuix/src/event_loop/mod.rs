@@ -147,7 +147,8 @@ pub struct LoopCtx {
     pub mcp_registry: Option<std::sync::Arc<atomcode_core::mcp::McpRegistry>>,
     /// Channel for receiving MCP connection status events (Connected/Failed).
     /// Events are rendered into scrollback as they arrive during startup.
-    pub mcp_connect_rx: Option<tokio::sync::mpsc::UnboundedReceiver<atomcode_core::mcp::McpConnectEvent>>,
+    pub mcp_connect_rx:
+        Option<tokio::sync::mpsc::UnboundedReceiver<atomcode_core::mcp::McpConnectEvent>>,
     /// When `/mcp reload` is invoked, we track progress until every configured
     /// server reports Connected/Failed, then emit a one-line summary.
     pub mcp_reload: Option<McpReloadProgress>,
@@ -730,7 +731,9 @@ mod menu_tests {
         skills.register(skill_fixture("skills:brainstorming", "Brainstorm", true));
         let lock = std::sync::RwLock::new(skills);
 
-        assert!(build_menu_items("/skills brainstorming why", &reg, &custom, Some(&lock)).is_none());
+        assert!(
+            build_menu_items("/skills brainstorming why", &reg, &custom, Some(&lock)).is_none()
+        );
     }
 
     #[test]
@@ -1967,9 +1970,7 @@ fn handle_input(
             // before — those rely on the host terminal's native
             // scrollback). We intercept BEFORE phase dispatch so
             // scrolling works in Idle / Streaming alike.
-            if let Some(handled) =
-                handle_scroll_key(code, modifiers, renderer, &app.buf)
-            {
+            if let Some(handled) = handle_scroll_key(code, modifiers, renderer, &app.buf) {
                 if handled {
                     return Ok(());
                 }
@@ -2178,7 +2179,12 @@ fn handle_idle_key(
     let menu_items = if app.buf.is_in_history() {
         None
     } else {
-        build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry))
+        build_menu_items(
+            &app.buf.text,
+            &ctx.commands,
+            &ctx.custom_commands,
+            Some(&ctx.skill_registry),
+        )
     };
     if let Some(items) = &menu_items {
         // Clamp selection in range.
@@ -2260,14 +2266,7 @@ fn handle_idle_key(
                             Some(&ctx.skill_registry),
                         ) {
                             app.menu.selected = 0;
-                            redraw_with_menu(
-                                &app.buf,
-                                &items,
-                                0,
-                                &app.state,
-                                ctx,
-                                renderer,
-                            );
+                            redraw_with_menu(&app.buf, &items, 0, &app.state, ctx, renderer);
                             return Ok(());
                         }
                     }
@@ -2369,7 +2368,12 @@ fn handle_idle_key(
             let items = if app.buf.is_in_history() {
                 None
             } else {
-                build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry))
+                build_menu_items(
+                    &app.buf.text,
+                    &ctx.commands,
+                    &ctx.custom_commands,
+                    Some(&ctx.skill_registry),
+                )
             };
             if let Some(items) = items {
                 if app.menu.selected >= items.len() {
@@ -2561,8 +2565,7 @@ pub(crate) fn reload_plugins(ctx: &mut LoopCtx) -> (usize, Vec<String>) {
         warnings = guard.reload(&ctx.working_dir);
         loaded = guard.all().count();
     }
-    ctx.custom_commands =
-        atomcode_core::commands::CustomCommandRegistry::load(&ctx.working_dir);
+    ctx.custom_commands = atomcode_core::commands::CustomCommandRegistry::load(&ctx.working_dir);
     // Hook executor lives on the agent loop. Send a one-shot rebuild signal
     // so plugin-contributed hooks (especially UserPromptSubmit) fire on the
     // next user message rather than waiting for /cd or restart.
@@ -2671,7 +2674,12 @@ fn handle_streaming_key(
     // so the user can browse candidate commands mid-stream. Execution
     // is still blocked below — Enter falls through to the commit arm,
     // which emits the "disabled while a turn is running" hint.
-    let menu_items = build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry));
+    let menu_items = build_menu_items(
+        &app.buf.text,
+        &ctx.commands,
+        &ctx.custom_commands,
+        Some(&ctx.skill_registry),
+    );
     if let Some(items) = &menu_items {
         if app.menu.selected >= items.len() {
             app.menu.selected = items.len() - 1;
@@ -2727,7 +2735,12 @@ fn handle_streaming_key(
         BufferResult::Redraw => {
             // Menu shape may have changed — reset selection if it
             // now points past the (possibly shorter) list.
-            if let Some(items) = build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry)) {
+            if let Some(items) = build_menu_items(
+                &app.buf.text,
+                &ctx.commands,
+                &ctx.custom_commands,
+                Some(&ctx.skill_registry),
+            ) {
                 if app.menu.selected >= items.len() {
                     app.menu.selected = 0;
                 }
@@ -3130,7 +3143,7 @@ fn handle_agent_event(
             // Display AFTER the result so user sees the command first
             if name == "bash" && !state.show_tool_output {
                 renderer.render(UiLine::CommandOutput(
-                    "  ◯ Press Ctrl+O to show real-time output\n".to_string()
+                    "  ◯ Press Ctrl+O to show real-time output\n".to_string(),
                 ));
             }
             renderer.flush();
@@ -3143,7 +3156,7 @@ fn handle_agent_event(
             // so the user sees what they're approving.
             let display = display_tool_name(&tool_name);
             let detail = format_tool_detail(&tool_name, &call.arguments);
-            
+
             // Check if ToolCallStarted already rendered this tool call as a
             // dynamic ToolCallInFlight spinner. If so, we need to freeze it
             // to a static `▸` row before showing the approval prompt.
@@ -3172,7 +3185,7 @@ fn handle_agent_event(
                 });
                 pending_tools.insert(call.id.clone(), (display.clone(), detail.clone(), true));
             }
-            
+
             renderer.render(UiLine::ApprovalPrompt {
                 tool: display.clone(),
                 detail: detail.clone(),
@@ -3387,11 +3400,24 @@ fn handle_agent_event(
             }
         }
         AgentEvent::SubAgentProgress { .. } => {}
-        AgentEvent::BackgroundComplete { summary, files_edited, turns, success } => {
+        AgentEvent::BackgroundComplete {
+            summary,
+            files_edited,
+            turns,
+            success,
+        } => {
             let header = if success {
-                format!("  Background task complete ({} turn{}):\n", turns, if turns == 1 { "" } else { "s" })
+                format!(
+                    "  Background task complete ({} turn{}):\n",
+                    turns,
+                    if turns == 1 { "" } else { "s" }
+                )
             } else {
-                format!("  Background task failed after {} turn{}:\n", turns, if turns == 1 { "" } else { "s" })
+                format!(
+                    "  Background task failed after {} turn{}:\n",
+                    turns,
+                    if turns == 1 { "" } else { "s" }
+                )
             };
             let mut body = String::from(&header);
             body.push_str("  ");
@@ -3477,7 +3503,9 @@ mod session_naming_tests {
 
     #[test]
     fn synthetic_system_meta_is_detected() {
-        assert!(is_synthetic_user_text("[System meta · not a user message]\n12 calls..."));
+        assert!(is_synthetic_user_text(
+            "[System meta · not a user message]\n12 calls..."
+        ));
     }
 
     #[test]
@@ -3573,7 +3601,13 @@ fn draw_spinner_now(
     let frame = state.tick_spinner();
     let label = format_spinner_label(state, queue_len);
     let status = build_status(state, ctx);
-    let menu = build_menu_items(&buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry)).map(|items| {
+    let menu = build_menu_items(
+        &buf.text,
+        &ctx.commands,
+        &ctx.custom_commands,
+        Some(&ctx.skill_registry),
+    )
+    .map(|items| {
         let selected = menu_selected.min(items.len().saturating_sub(1));
         crate::render::MenuPayload { items, selected }
     });

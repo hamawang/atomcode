@@ -172,7 +172,9 @@ pub async fn run(
     working_dir: std::path::PathBuf,
     session_to_continue: Option<atomcode_core::session::Session>,
     mcp_registry: Option<std::sync::Arc<atomcode_core::mcp::McpRegistry>>,
-    mcp_connect_rx: Option<tokio::sync::mpsc::UnboundedReceiver<atomcode_core::mcp::McpConnectEvent>>,
+    mcp_connect_rx: Option<
+        tokio::sync::mpsc::UnboundedReceiver<atomcode_core::mcp::McpConnectEvent>,
+    >,
     telemetry: std::sync::Arc<atomcode_telemetry::Telemetry>,
 ) -> Result<()> {
     let mut caps = TerminalCaps::probe();
@@ -260,9 +262,7 @@ pub async fn run(
     // Phase 5 upgrades the auto-fallback to alt-screen so users
     // get the full UI).
     let force_plain = force_plain_env;
-    let auto_alt_screen = !force_plain_env
-        && !force_retain
-        && (is_jediterm || is_legacy_conhost);
+    let auto_alt_screen = !force_plain_env && !force_retain && (is_jediterm || is_legacy_conhost);
 
     // Marker env vars so the event loop can render a one-line hint
     // explaining what just happened and how to recover. Only set
@@ -296,8 +296,7 @@ pub async fn run(
     // setting any env var. Manual `ATOMCODE_RETAIN=1` still bypasses
     // (lets the curious try retained on those terminals despite the
     // known DECSTBM issues).
-    let want_alt_screen =
-        (force_alt_env || auto_alt_screen) && !force_plain_env && was_real_tty;
+    let want_alt_screen = (force_alt_env || auto_alt_screen) && !force_plain_env && was_real_tty;
 
     // When force_plain wins, strip raw-mode-related capabilities so
     // every downstream branch (TerminalGuard activate, reader spawn,
@@ -473,8 +472,7 @@ pub async fn run(
         dirs
     };
 
-    let custom_commands =
-        atomcode_core::commands::CustomCommandRegistry::load(&working_dir);
+    let custom_commands = atomcode_core::commands::CustomCommandRegistry::load(&working_dir);
     // Same Arc the agent loop holds — reload() calls there propagate
     // here automatically, so the slash menu reflects newly-installed
     // skills without re-plumbing.

@@ -611,7 +611,11 @@ mod tests {
         let base = PathBuf::from("/tmp/work");
         let p = DatalogWriter::resolve_log_dir(&base, Some("/var/logs/atomcode"));
         assert!(p.starts_with("/var/logs/atomcode"));
-        assert!(p.file_name().unwrap().to_string_lossy().starts_with("work-"));
+        assert!(p
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("work-"));
     }
 
     #[test]
@@ -619,7 +623,11 @@ mod tests {
         let base = PathBuf::from("/tmp/work");
         let p = DatalogWriter::resolve_log_dir(&base, Some("logs/ac"));
         assert!(p.starts_with("/tmp/work/logs/ac"));
-        assert!(p.file_name().unwrap().to_string_lossy().starts_with("work-"));
+        assert!(p
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("work-"));
     }
 
     #[test]
@@ -628,7 +636,11 @@ mod tests {
         let p = DatalogWriter::resolve_log_dir(&base, Some("~/.atomcode/logs"));
         let expected_root = crate::tool::real_home_dir().unwrap().join(".atomcode/logs");
         assert!(p.starts_with(&expected_root));
-        assert!(p.file_name().unwrap().to_string_lossy().starts_with("work-"));
+        assert!(p
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("work-"));
     }
 
     #[test]
@@ -697,7 +709,10 @@ mod tests {
         log.log_text("response");
         log.end_turn(0, 0);
         assert!(log.file_path.is_none());
-        assert!(!dir.exists(), "disabled writer must not create the root dir");
+        assert!(
+            !dir.exists(),
+            "disabled writer must not create the root dir"
+        );
     }
 
     #[test]

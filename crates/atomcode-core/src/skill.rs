@@ -402,21 +402,53 @@ impl SkillRegistry {
 
         // Load Claude Code compat paths from system home (always)
         if let Some(ref home) = system_home {
-            self.load_flat_commands(&home.join(".claude").join("commands"), LOOSE_NS, &mut warnings);
-            self.load_skills_dir(&home.join(".claude").join("skills"), LOOSE_NS, &mut warnings);
+            self.load_flat_commands(
+                &home.join(".claude").join("commands"),
+                LOOSE_NS,
+                &mut warnings,
+            );
+            self.load_skills_dir(
+                &home.join(".claude").join("skills"),
+                LOOSE_NS,
+                &mut warnings,
+            );
         }
 
         // Load atomcode native paths from ATOMCODE_HOME (or system home as fallback)
         if let Some(ref home) = atomcode_home {
-            self.load_flat_commands(&home.join(".atomcode").join("commands"), LOOSE_NS, &mut warnings);
-            self.load_skills_dir(&home.join(".atomcode").join("skills"), LOOSE_NS, &mut warnings);
+            self.load_flat_commands(
+                &home.join(".atomcode").join("commands"),
+                LOOSE_NS,
+                &mut warnings,
+            );
+            self.load_skills_dir(
+                &home.join(".atomcode").join("skills"),
+                LOOSE_NS,
+                &mut warnings,
+            );
         }
 
         // Project-level skills (always from working dir)
-        self.load_flat_commands(&working_dir.join(".claude").join("commands"), LOOSE_NS, &mut warnings);
-        self.load_flat_commands(&working_dir.join(".atomcode").join("commands"), LOOSE_NS, &mut warnings);
-        self.load_skills_dir(&working_dir.join(".claude").join("skills"), LOOSE_NS, &mut warnings);
-        self.load_skills_dir(&working_dir.join(".atomcode").join("skills"), LOOSE_NS, &mut warnings);
+        self.load_flat_commands(
+            &working_dir.join(".claude").join("commands"),
+            LOOSE_NS,
+            &mut warnings,
+        );
+        self.load_flat_commands(
+            &working_dir.join(".atomcode").join("commands"),
+            LOOSE_NS,
+            &mut warnings,
+        );
+        self.load_skills_dir(
+            &working_dir.join(".claude").join("skills"),
+            LOOSE_NS,
+            &mut warnings,
+        );
+        self.load_skills_dir(
+            &working_dir.join(".atomcode").join("skills"),
+            LOOSE_NS,
+            &mut warnings,
+        );
 
         // Plugin layer — installed plugins contribute namespaced skills.
         for assets in crate::plugin::loader::iter_installed_plugin_assets() {
@@ -483,7 +515,12 @@ impl SkillRegistry {
     // -----------------------------------------------------------------------
 
     /// Load all `.md` files from a flat `commands/` directory.
-    fn load_flat_commands(&mut self, dir: &Path, namespace: Option<&str>, warnings: &mut Vec<String>) {
+    fn load_flat_commands(
+        &mut self,
+        dir: &Path,
+        namespace: Option<&str>,
+        warnings: &mut Vec<String>,
+    ) {
         if !dir.is_dir() {
             return;
         }
@@ -818,7 +855,10 @@ mod tests {
         let working = tempfile::tempdir().unwrap();
         let mut reg = SkillRegistry::new();
         reg.reload(working.path());
-        assert!(reg.get("p:hello").is_some(), "expected namespaced plugin skill");
+        assert!(
+            reg.get("p:hello").is_some(),
+            "expected namespaced plugin skill"
+        );
 
         std::env::remove_var("ATOMCODE_HOME");
     }

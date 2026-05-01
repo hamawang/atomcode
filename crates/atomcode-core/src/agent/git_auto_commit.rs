@@ -49,7 +49,11 @@ pub fn auto_commit_edited_files(working_dir: &Path, edited_files: &[String]) -> 
 
     // Stage only the files that were actually edited.
     let mut add_cmd = Command::new("git");
-    add_cmd.arg("add").arg("--").args(&file_paths).current_dir(working_dir);
+    add_cmd
+        .arg("add")
+        .arg("--")
+        .args(&file_paths)
+        .current_dir(working_dir);
     let output = match add_cmd.output() {
         Ok(output) => output,
         Err(e) => {

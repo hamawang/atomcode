@@ -8,8 +8,8 @@ use tokio::sync::{mpsc, RwLock};
 
 use super::client::{McpClient, McpToolInfo};
 use super::config::{load_mcp_config, McpServerConfig};
-use super::transport_stdio::StdioClient;
 use super::transport_http::HttpClient;
+use super::transport_stdio::StdioClient;
 use super::types::ServerStatus;
 
 /// Connection status event sent to listeners when servers connect or fail.

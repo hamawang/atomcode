@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
@@ -70,9 +70,15 @@ impl HttpClient {
         // Some MCP servers (notably JS SDK-based) can hang when they receive `"params": null`
         // for methods where params should be absent (e.g. tools/list).
         let mut request = serde_json::Map::new();
-        request.insert("jsonrpc".to_string(), serde_json::Value::String("2.0".to_string()));
+        request.insert(
+            "jsonrpc".to_string(),
+            serde_json::Value::String("2.0".to_string()),
+        );
         request.insert("id".to_string(), serde_json::Value::Number(id.into()));
-        request.insert("method".to_string(), serde_json::Value::String(method.to_string()));
+        request.insert(
+            "method".to_string(),
+            serde_json::Value::String(method.to_string()),
+        );
         if let Some(p) = params {
             request.insert("params".to_string(), p);
         }
@@ -126,9 +132,10 @@ impl HttpClient {
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
 
-        let body = response.text().await.with_context(|| {
-            format!("Failed to read MCP HTTP body from {}", self.server_name)
-        })?;
+        let body = response
+            .text()
+            .await
+            .with_context(|| format!("Failed to read MCP HTTP body from {}", self.server_name))?;
 
         let result: super::types::JsonRpcResponse = if content_type.contains("text/event-stream") {
             parse_sse_jsonrpc(&body, id).with_context(|| {
@@ -151,12 +158,7 @@ impl HttpClient {
         };
 
         if let Some(error) = result.error {
-            bail!(
-                "MCP error {} (code {}): {}",
-                error.message,
-                error.code,
-                ""
-            );
+            bail!("MCP error {} (code {}): {}", error.message, error.code, "");
         }
 
         result
@@ -185,8 +187,8 @@ impl McpClient for HttpClient {
 
         let result = self.send_request("initialize", Some(params)).await?;
 
-        let init_result: InitializeResult = serde_json::from_value(result)
-            .context("Failed to parse initialize result")?;
+        let init_result: InitializeResult =
+            serde_json::from_value(result).context("Failed to parse initialize result")?;
 
         let mut status = self.status.lock().await;
         *status = ServerStatus::Connected;
@@ -199,7 +201,11 @@ impl McpClient for HttpClient {
         serde_json::from_value(result).context("Failed to parse tools/list result")
     }
 
-    async fn call_tool(&self, tool_name: &str, arguments: serde_json::Value) -> Result<CallToolResult> {
+    async fn call_tool(
+        &self,
+        tool_name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<CallToolResult> {
         let params = serde_json::json!({
             "name": tool_name,
             "arguments": arguments
@@ -294,12 +300,16 @@ mod sse_tests {
 
     #[test]
     fn single_data_frame_with_event_header() {
-        let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n";
+        let body =
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n";
         let resp = parse_sse_jsonrpc(body, 1).expect("parse");
         assert_eq!(resp.id, 1);
         assert!(resp.error.is_none());
         assert_eq!(
-            resp.result.as_ref().and_then(|v| v.get("ok")).and_then(|v| v.as_bool()),
+            resp.result
+                .as_ref()
+                .and_then(|v| v.get("ok"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
     }
@@ -321,7 +331,10 @@ mod sse_tests {
         let resp = parse_sse_jsonrpc(body, 42).expect("parse");
         assert_eq!(resp.id, 42);
         assert_eq!(
-            resp.result.as_ref().and_then(|v| v.get("hit")).and_then(|v| v.as_bool()),
+            resp.result
+                .as_ref()
+                .and_then(|v| v.get("hit"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
     }

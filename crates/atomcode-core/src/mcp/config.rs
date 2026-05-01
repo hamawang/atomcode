@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
-use serde_json::{Map, Value, json};
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Map, Value};
 
 /// MCP server transport configuration.
 #[derive(Debug, Clone)]
@@ -80,11 +80,8 @@ pub fn load_mcp_config(project_dir: &Path) -> Result<Vec<McpServerConfig>> {
     )
     .unwrap_or_default();
 
-    let project_config = load_config_file(
-        &project_dir.join(".mcp.json"),
-        McpConfigSource::Project,
-    )
-    .unwrap_or_default();
+    let project_config = load_config_file(&project_dir.join(".mcp.json"), McpConfigSource::Project)
+        .unwrap_or_default();
 
     // Merge: project overrides user
     let mut merged: BTreeMap<String, McpServerConfig> = BTreeMap::new();
@@ -221,10 +218,7 @@ pub fn merge_stdio_mcp_server_into_json_file(
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).with_context(|| {
-                format!(
-                    "Failed to create parent directory for {}",
-                    path.display()
-                )
+                format!("Failed to create parent directory for {}", path.display())
             })?;
         }
     }
@@ -374,10 +368,8 @@ mod tests {
 
     #[test]
     fn mcp_config_file_accepts_mcp_servers_key() {
-        let raw: McpConfigFile = serde_json::from_str(
-            r#"{"mcpServers":{"a":{"command":"echo","args":[]}}}"#,
-        )
-        .unwrap();
+        let raw: McpConfigFile =
+            serde_json::from_str(r#"{"mcpServers":{"a":{"command":"echo","args":[]}}}"#).unwrap();
         assert!(raw.mcp_servers.contains_key("a"));
     }
 
@@ -392,15 +384,11 @@ mod tests {
     fn merge_stdio_creates_mcp_servers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mcp.json");
-        merge_stdio_mcp_server_into_json_file(&path, "p", "npx", &["@x/y".to_string()])
-            .unwrap();
+        merge_stdio_mcp_server_into_json_file(&path, "p", "npx", &["@x/y".to_string()]).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let p = v["mcpServers"]["p"].as_object().unwrap();
         assert_eq!(p["command"].as_str(), Some("npx"));
-        assert_eq!(
-            p["args"].as_array().unwrap()[0].as_str(),
-            Some("@x/y")
-        );
+        assert_eq!(p["args"].as_array().unwrap()[0].as_str(), Some("@x/y"));
     }
 
     #[test]

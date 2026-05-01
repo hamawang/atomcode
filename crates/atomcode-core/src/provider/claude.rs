@@ -399,7 +399,8 @@ impl LlmProvider for ClaudeProvider {
                                     }
                                     "thinking_delta" => {
                                         if let Some(text) = &delta.text {
-                                            let _ = tx.send(Ok(StreamEvent::Reasoning(text.clone())));
+                                            let _ =
+                                                tx.send(Ok(StreamEvent::Reasoning(text.clone())));
                                         }
                                     }
                                     "input_json_delta" => {
@@ -604,7 +605,15 @@ mod tests {
             parameters: json!({"type": "object"}),
         }];
 
-        let body = ClaudeProvider::build_request_body("model", 8192, None, vec![], Some(&tools), false, 10000);
+        let body = ClaudeProvider::build_request_body(
+            "model",
+            8192,
+            None,
+            vec![],
+            Some(&tools),
+            false,
+            10000,
+        );
 
         let arr = body["tools"].as_array().unwrap();
         assert_eq!(arr.len(), 1);
@@ -614,7 +623,15 @@ mod tests {
     #[test]
     fn test_empty_tools_no_tools_field() {
         let tools: Vec<ToolDef> = vec![];
-        let body = ClaudeProvider::build_request_body("model", 8192, None, vec![], Some(&tools), false, 10000);
+        let body = ClaudeProvider::build_request_body(
+            "model",
+            8192,
+            None,
+            vec![],
+            Some(&tools),
+            false,
+            10000,
+        );
         assert!(
             body.get("tools").is_none(),
             "Empty tools should not add tools field"
@@ -623,7 +640,8 @@ mod tests {
 
     #[test]
     fn test_no_system_no_system_field() {
-        let body = ClaudeProvider::build_request_body("model", 8192, None, vec![], None, false, 10000);
+        let body =
+            ClaudeProvider::build_request_body("model", 8192, None, vec![], None, false, 10000);
         assert!(
             body.get("system").is_none(),
             "No system prompt should not add system field"
@@ -633,9 +651,13 @@ mod tests {
     #[test]
     fn build_request_body_with_thinking() {
         let body = ClaudeProvider::build_request_body(
-            "claude-sonnet-4", 16384,
-            Some("system".into()), vec![json!({"role":"user","content":"hi"})],
-            None, true, 10000,
+            "claude-sonnet-4",
+            16384,
+            Some("system".into()),
+            vec![json!({"role":"user","content":"hi"})],
+            None,
+            true,
+            10000,
         );
         assert_eq!(body["thinking"]["type"], "enabled");
         assert_eq!(body["thinking"]["budget_tokens"], 10000);
@@ -645,8 +667,13 @@ mod tests {
     #[test]
     fn build_request_body_adjusts_max_tokens_for_thinking() {
         let body = ClaudeProvider::build_request_body(
-            "claude-sonnet-4", 8000,
-            None, vec![], None, true, 10000,
+            "claude-sonnet-4",
+            8000,
+            None,
+            vec![],
+            None,
+            true,
+            10000,
         );
         assert_eq!(body["max_tokens"], 14096); // bumped: 10000+4096 > 8000
     }
@@ -654,8 +681,13 @@ mod tests {
     #[test]
     fn build_request_body_without_thinking() {
         let body = ClaudeProvider::build_request_body(
-            "claude-sonnet-4", 16384,
-            None, vec![], None, false, 10000,
+            "claude-sonnet-4",
+            16384,
+            None,
+            vec![],
+            None,
+            false,
+            10000,
         );
         assert!(body.get("thinking").is_none());
     }

@@ -495,14 +495,26 @@ fn format_duration_secs(secs: i64) -> String {
     }
     let (m, sr) = (s / 60, s % 60);
     if m < 60 {
-        return if sr == 0 { format!("{}m", m) } else { format!("{}m {}s", m, sr) };
+        return if sr == 0 {
+            format!("{}m", m)
+        } else {
+            format!("{}m {}s", m, sr)
+        };
     }
     let (h, mr) = (m / 60, m % 60);
     if h < 24 {
-        return if mr == 0 { format!("{}h", h) } else { format!("{}h {}m", h, mr) };
+        return if mr == 0 {
+            format!("{}h", h)
+        } else {
+            format!("{}h {}m", h, mr)
+        };
     }
     let (d, hr) = (h / 24, h % 24);
-    if hr == 0 { format!("{}d", d) } else { format!("{}d {}h", d, hr) }
+    if hr == 0 {
+        format!("{}d", d)
+    } else {
+        format!("{}d {}h", d, hr)
+    }
 }
 
 /// Decide the config-key name for each model. Single model → bare
@@ -790,9 +802,18 @@ mod tests {
         let out = report.render();
         assert!(out.contains("✘ Login failed"));
         // Cascade rows must NOT appear.
-        assert!(!out.contains("CodingPlan claim"), "no cascade claim row on login fail");
-        assert!(!out.contains("Models step"), "no cascade models row on login fail");
-        assert!(!out.contains("Status fetch"), "no cascade status row on login fail");
+        assert!(
+            !out.contains("CodingPlan claim"),
+            "no cascade claim row on login fail"
+        );
+        assert!(
+            !out.contains("Models step"),
+            "no cascade models row on login fail"
+        );
+        assert!(
+            !out.contains("Status fetch"),
+            "no cascade status row on login fail"
+        );
         // Login Err ⇒ should_persist_config = false (login.is_ok_or_skipped() is false).
         assert!(
             !report.should_persist_config(),
@@ -854,9 +875,18 @@ mod tests {
         assert!(out.contains("✘ CodingPlan claim failed"));
         assert!(out.contains("今日codingplan申请额度已满"));
         // The cascade rows must NOT appear.
-        assert!(!out.contains("Models step skipped"), "no cascade row for models");
-        assert!(!out.contains("Status fetch skipped"), "no cascade row for status");
-        assert!(!out.contains("Added "), "must not say 'Added N providers' on claim fail");
+        assert!(
+            !out.contains("Models step skipped"),
+            "no cascade row for models"
+        );
+        assert!(
+            !out.contains("Status fetch skipped"),
+            "no cascade row for status"
+        );
+        assert!(
+            !out.contains("Added "),
+            "must not say 'Added N providers' on claim fail"
+        );
         // The huge JSON body that used to leak through here must NOT appear.
         assert!(!out.contains("invalid type: null"));
         assert!(!out.contains("plan_name"));
@@ -900,9 +930,16 @@ mod tests {
         };
         let out = report.render();
         // Find the status line and check its length is bounded.
-        let line = out.lines().find(|l| l.contains("Status fetch failed")).unwrap();
+        let line = out
+            .lines()
+            .find(|l| l.contains("Status fetch failed"))
+            .unwrap();
         // 150 chars + ellipsis + prefix + leading spaces ⇒ comfortably under 250.
-        assert!(line.chars().count() < 250, "line still ~{} chars long", line.chars().count());
+        assert!(
+            line.chars().count() < 250,
+            "line still ~{} chars long",
+            line.chars().count()
+        );
         assert!(line.contains('…'), "truncation marker present");
     }
 
