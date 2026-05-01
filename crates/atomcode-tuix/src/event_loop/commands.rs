@@ -20,36 +20,16 @@ use crate::render::{Renderer, UiLine};
 use crate::state::{AgentMode, UiState};
 use anyhow::Result;
 use atomcode_core::agent::AgentCommand;
-use atomcode_core::config::provider::ProviderConfig;
 use atomcode_core::config::Config;
 
 /// Maximum recent project dirs we keep in memory + persist to disk.
 const MAX_RECENT_DIRS: usize = 5;
 
-fn build_oauth_provider() -> ProviderConfig {
-    ProviderConfig {
-        provider_type: "openai".to_string(),
-        api_key: None,
-        model: "MiniMax-M2.7".to_string(),
-        base_url: Some("https://api-ai.gitcode.com/v1".to_string()),
-        system_prompt: None,
-        user_agent: None,
-        context_window: 64_000,
-        max_tokens: None,
-        thinking_type: None,
-        thinking_keep: None,
-        reasoning_history: None,
-        thinking_enabled: None,
-        thinking_budget: None,
-        skip_tls_verify: false,
-        ephemeral: false,
-    }
-}
-
-// Historical note: there was a `const OAUTH_PROVIDER_NAME = "AtomGit"`
-// and a `build_oauth_provider` helper here. Both are owned by
-// `coding_plan::setup` now — `/login` is identity-only, provider
-// registration is the job of `/codingplan`.
+// `/login` is identity-only — it authenticates the user via OAuth but does
+// not register providers. Provider setup with api_key + base_url is done
+// via `/provider`, the Welcome Wizard, or editing config.toml directly.
+// `/codingplan` still supports the platform-integrated flow for users
+// who want AtomGit free tokens.
 
 pub(super) fn execute_slash_command(
     cmd: &str,
@@ -121,7 +101,7 @@ pub(super) fn execute_slash_command(
             state.agent_mode = AgentMode::Plan;
             ctx.agent.cmd_tx.send(AgentCommand::SetPlanMode(true)).ok();
             renderer.render(UiLine::CommandOutput(
-                "  Switched to Plan mode (read-only exploration).\n".into(),
+                "  已切换到 Plan 模式（只读探索）。\n".into(),
             ));
             renderer.flush();
         }
@@ -129,7 +109,7 @@ pub(super) fn execute_slash_command(
             state.agent_mode = AgentMode::Build;
             ctx.agent.cmd_tx.send(AgentCommand::SetPlanMode(false)).ok();
             renderer.render(UiLine::CommandOutput(
-                "  Switched to Build mode (full execution).\n".into(),
+                "  已切换到 Build 模式（完整执行）。\n".into(),
             ));
             renderer.flush();
         }
@@ -145,7 +125,7 @@ pub(super) fn execute_slash_command(
             // reference so users know where to get Claude / OpenAI /
             // Ollama variants without flooding the terminal here.
             txt.push_str(
-                "  Example:\n\
+                "  示例:\n\
                  \n\
                  ```toml\n\
                  default_provider = \"deepseek\"\n\
@@ -158,8 +138,8 @@ pub(super) fn execute_slash_command(
                  context_window = 64000\n\
                  ```\n\
                  \n\
-                 Full reference: docs/config.example.toml (every field, every provider flavour).\n\
-                 Edit the file, then run /reload — no restart needed.\n",
+                 完整参考: docs/config.example.toml（包含所有字段和 provider 类型）。\n\
+                 编辑文件后运行 /reload 即可生效，无需重启。\n",
             );
             renderer.render(UiLine::CommandOutput(txt));
             renderer.flush();
@@ -186,13 +166,13 @@ pub(super) fn execute_slash_command(
                         .send(AgentCommand::ReloadConfig(new_cfg))
                         .ok();
                     renderer.render(UiLine::CommandOutput(format!(
-                        "  Config reloaded. Active: {} · {}\n",
+                        "  配置已重新加载。当前: {} · {}\n",
                         new_default, new_model,
                     )));
                 }
                 Err(e) => {
                     renderer.render(UiLine::Error(format!(
-                        "reload failed: {} (kept previous config)",
+                        "重新加载失败: {}（保持原配置）",
                         e
                     )));
                 }
@@ -245,12 +225,12 @@ pub(super) fn execute_slash_command(
                 model: ctx.model_name.clone(),
                 working_dir: dir_display,
             });
-            renderer.render(UiLine::CommandOutput("  New session started.\n".into()));
+            renderer.render(UiLine::CommandOutput("  新会话已开始。\n".into()));
             renderer.flush();
         }
         "model" => {
             if ctx.config.providers.is_empty() {
-                renderer.render(UiLine::CommandOutput("  No providers configured.\n".into()));
+                renderer.render(UiLine::CommandOutput("  尚未配置 provider。\n".into()));
                 renderer.flush();
             } else {
                 *active_modal = Some(Box::new(ModelPicker::open(&ctx.config)));
@@ -261,7 +241,7 @@ pub(super) fn execute_slash_command(
                 let sessions: Vec<_> = all.into_iter().filter(|s| s.message_count > 0).collect();
                 if sessions.is_empty() {
                     renderer.render(UiLine::CommandOutput(
-                        "  No previous sessions found. Start a conversation first.\n".into(),
+                        "  没有找到历史会话，请先开始对话。\n".into(),
                     ));
                     renderer.flush();
                 } else {
@@ -269,21 +249,21 @@ pub(super) fn execute_slash_command(
                 }
             }
             Err(e) => {
-                renderer.render(UiLine::Error(format!("list sessions failed: {}", e)));
+                renderer.render(UiLine::Error(format!("列出会话失败: {}", e)));
                 renderer.flush();
             }
         },
         "provider" => {
             *active_modal = Some(Box::new(ProviderWizard::MainMenu { selected: 0 }));
             renderer.render(UiLine::CommandOutput(
-                "  Provider management — Add / Edit / Delete / Set default. Esc to cancel.\n"
+                "  Provider 管理 — 添加 / 编辑 / 删除 / 设置默认。Esc 取消。\n"
                     .into(),
             ));
             renderer.flush();
         }
         "status" => {
             let mut txt = format!(
-                "  Model:  {}\n  Dir:    {}\n  Config: {}\n  Tokens: {}\n",
+                "  模型:  {}\n  目录:    {}\n  配置: {}\n  Token: {}\n",
                 ctx.model_name,
                 ctx.working_dir.display(),
                 Config::default_path().display(),
@@ -294,13 +274,13 @@ pub(super) fn execute_slash_command(
             // Instruction files status
             let instructions =
                 atomcode_core::config::instructions::LayeredInstructions::load(&ctx.working_dir);
-            txt.push_str("\n  Instruction files:\n");
+            txt.push_str("\n  指令文件:\n");
             for (level, path) in instructions.status_lines() {
                 match path {
                     Some(p) => {
                         txt.push_str(&format!("    ✓ {} ({})\n", p.display(), level.label()))
                     }
-                    None => txt.push_str(&format!("    ✗ {} — not found\n", level.label())),
+                    None => txt.push_str(&format!("    ✗ {} — 未找到\n", level.label())),
                 }
             }
 
@@ -316,20 +296,20 @@ pub(super) fn execute_slash_command(
                 Ok(o) => {
                     let s = String::from_utf8_lossy(&o.stdout).to_string();
                     renderer.render(UiLine::CommandOutput(if s.is_empty() {
-                        "  (no changes)\n".into()
+                        "  (无变更)\n".into()
                     } else {
                         s
                     }));
                 }
                 Err(e) => {
-                    renderer.render(UiLine::Error(format!("git diff failed: {}", e)));
+                    renderer.render(UiLine::Error(format!("git diff 失败: {}", e)));
                 }
             }
             renderer.flush();
         }
         "undo" => {
             renderer.render(UiLine::CommandOutput(
-                "  Undo is not yet supported.\n".into(),
+                "  撤销功能尚未支持。\n".into(),
             ));
             renderer.flush();
         }
@@ -345,7 +325,7 @@ pub(super) fn execute_slash_command(
             );
             let cost_str = atomcode_core::pricing::format_cost(cost);
             renderer.render(UiLine::CommandOutput(format!(
-                "  Prompt tokens:     {}\n  Completion tokens: {}\n  Cached tokens:     {} ({}% hit rate)\n  Total tokens:      {}\n  Estimated cost:    {}\n",
+                "  Prompt tokens:     {}\n  Completion tokens: {}\n  Cached tokens:     {} (命中率 {}%)\n  Token 总计:      {}\n  预估费用:    {}\n",
                 state.prompt_tokens,
                 state.completion_tokens,
                 state.cached_tokens,
@@ -390,7 +370,7 @@ pub(super) fn execute_slash_command(
         "remember" => {
             let text = arg.trim();
             if text.is_empty() {
-                renderer.render(UiLine::Error("Usage: /remember <fact to remember>  (--global for global scope)".to_string()));
+                renderer.render(UiLine::Error("用法: /remember <要记住的内容>  (--global 表示全局范围)".to_string()));
                 renderer.flush();
             } else {
                 let (content, global) = if text.starts_with("--global ") {
@@ -399,7 +379,7 @@ pub(super) fn execute_slash_command(
                     (text.to_string(), false)
                 };
                 if content.is_empty() {
-                    renderer.render(UiLine::Error("Usage: /remember <fact to remember>  (--global for global scope)".to_string()));
+                    renderer.render(UiLine::Error("用法: /remember <要记住的内容>  (--global 表示全局范围)".to_string()));
                     renderer.flush();
                 } else {
                     ctx.agent.cmd_tx.send(AgentCommand::Remember { content, global }).ok();
@@ -409,7 +389,7 @@ pub(super) fn execute_slash_command(
         "forget" => {
             let keyword = arg.trim();
             if keyword.is_empty() {
-                renderer.render(UiLine::Error("Usage: /forget <keyword>".to_string()));
+                renderer.render(UiLine::Error("用法: /forget <关键词>".to_string()));
                 renderer.flush();
             } else {
                 ctx.agent.cmd_tx.send(AgentCommand::Forget { keyword: keyword.to_string() }).ok();
@@ -439,11 +419,11 @@ pub(super) fn execute_slash_command(
                         .cmd_tx
                         .send(AgentCommand::ReloadConfig(ctx.config.clone()));
                     renderer.render(UiLine::CommandOutput(
-                        "  Signed out of AtomGit. Permissions refreshed.\n".into(),
+                        "  已退出 AtomGit 登录。权限已刷新。\n".into(),
                     ));
                 }
                 Err(e) => {
-                    renderer.render(UiLine::Error(format!("logout failed: {}", e)));
+                    renderer.render(UiLine::Error(format!("退出登录失败: {}", e)));
                 }
             }
             renderer.flush();
@@ -460,7 +440,7 @@ pub(super) fn execute_slash_command(
                     atomcode_core::auth::auth_file_path().display(),
                 )
             } else {
-                "  Not signed in. Use /login to authenticate.\n".into()
+                "  未登录。请使用 /login 进行认证。\n".into()
             };
             renderer.render(UiLine::CommandOutput(txt));
             renderer.flush();
@@ -499,7 +479,7 @@ pub(super) fn execute_slash_command(
                 let force = arg_norm == "--force" || arg_norm == "-f";
                 if !force && !arg_norm.is_empty() {
                     renderer.render(UiLine::Error(format!(
-                        "unknown /upgrade argument: {}\n  usage: /upgrade [rollback|--force]",
+                        "未知的 /upgrade 参数: {}\n  用法: /upgrade [rollback|--force]",
                         arg
                     )));
                     renderer.flush();
@@ -553,7 +533,7 @@ pub(super) fn execute_slash_command(
             if arg.is_empty() {
                 if ctx.recent_dirs.is_empty() {
                     renderer.render(UiLine::CommandOutput(format!(
-                        "  Working directory: {}\n  No recent projects. Use `/cd <path>` to switch.\n",
+                        "  工作目录: {}\n  没有最近使用的项目。使用 `/cd <路径>` 切换。\n",
                         ctx.working_dir.display()
                     )));
                     renderer.flush();
@@ -589,7 +569,7 @@ pub(super) fn execute_slash_command(
             let task = arg.trim();
             if task.is_empty() {
                 renderer.render(UiLine::CommandOutput(
-                    "  Usage: /background <task description>\n".to_string(),
+                    "  Background: /background <任务描述>\n".to_string(),
                 ));
                 renderer.flush();
                 return Ok(());
@@ -608,7 +588,7 @@ pub(super) fn execute_slash_command(
             let force = matches!(arg.trim(), "--force" | "force");
             if target.exists() && !force {
                 renderer.render(UiLine::CommandOutput(format!(
-                    "  {} already exists. Use `/init --force` to overwrite.\n",
+                    "  {} 已存在。使用 `/init --force` 覆盖。\n",
                     target.display()
                 )));
                 renderer.flush();
@@ -618,13 +598,13 @@ pub(super) fn execute_slash_command(
             match std::fs::write(&target, &content) {
                 Ok(()) => {
                     renderer.render(UiLine::CommandOutput(format!(
-                        "  Wrote {} ({} bytes). Edit to customise; takes effect on next session.\n",
+                        "  已写入 {} ({} 字节)。编辑后可自定义；下次会话生效。\n",
                         target.display(),
                         content.len()
                     )));
                 }
                 Err(e) => {
-                    renderer.render(UiLine::Error(format!("  /init failed: {}\n", e)));
+                    renderer.render(UiLine::Error(format!("  /init 失败: {}\n", e)));
                 }
             }
             renderer.flush();
@@ -646,14 +626,14 @@ pub(super) fn execute_slash_command(
                     }
                 };
 
-                let mut header = format!("  Reloading MCP servers... ({} configured)\n", configs.len());
+                let mut header = format!("  正在重载 MCP 服务器... (已配置 {} 个)\n", configs.len());
                 if !configs.is_empty() {
-                    header.push_str("  Connecting:\n");
+                    header.push_str("  连接中:\n");
                     for c in &configs {
-                        header.push_str(&format!("    - {}  connecting...\n", c.name));
+                        header.push_str(&format!("    - {}  连接中...\n", c.name));
                     }
                 } else {
-                    header.push_str("  (no MCP servers configured)\n");
+                    header.push_str("  (没有配置 MCP 服务器)\n");
                 }
                 renderer.render(UiLine::CommandOutput(header));
                 renderer.flush();
@@ -674,7 +654,7 @@ pub(super) fn execute_slash_command(
                 // If no servers are configured, we're done after cleanup.
                 if configs.is_empty() {
                     renderer.render(UiLine::CommandOutput(format!(
-                        "  ✓ Cleared {} MCP tools. No servers to connect.\n",
+                        "  ✓ 已清除 {} 个 MCP 工具。没有服务器需要连接。\n",
                         removed
                     )));
                     renderer.flush();
@@ -702,7 +682,7 @@ pub(super) fn execute_slash_command(
                 ctx.mcp_connect_rx = Some(rx);
 
                 renderer.render(UiLine::CommandOutput(format!(
-                    "  ✓ Cleared {} MCP tools. Reconnecting in background...\n",
+                    "  ✓ 已清除 {} 个 MCP 工具。后台重新连接中...\n",
                     removed
                 )));
                 renderer.flush();
@@ -715,7 +695,7 @@ pub(super) fn execute_slash_command(
                 let server = rest.trim();
                 if server.is_empty() {
                     renderer.render(UiLine::CommandOutput(
-                        "  Usage: /mcp tools <server>\n  Example: /mcp tools filesystem\n".into(),
+                        "  用法: /mcp tools <服务器名>\n  示例: /mcp tools filesystem\n".into(),
                     ));
                     renderer.flush();
                     return Ok(());
@@ -761,12 +741,12 @@ pub(super) fn execute_slash_command(
                         }
                     });
                     renderer.render(UiLine::CommandOutput(format!(
-                        "  Listing MCP tools for '{}'...\n",
+                        "  正在列出 '{}' 的 MCP 工具...\n",
                         server_for_msg
                     )));
                 } else {
                     renderer.render(UiLine::CommandOutput(
-                        "  No MCP registry loaded. Run /mcp reload first.\n".into(),
+                        "  没有加载 MCP 注册表。请先运行 /mcp reload。\n".into(),
                     ));
                 }
                 renderer.flush();
@@ -780,10 +760,10 @@ pub(super) fn execute_slash_command(
                 });
                 if statuses.is_empty() {
                     renderer.render(UiLine::CommandOutput(
-                        "  No MCP servers configured.\n".into(),
+                        "  没有配置 MCP 服务器。\n".into(),
                     ));
                 } else {
-                    let mut txt = String::from("  MCP Servers:\n");
+                    let mut txt = String::from("  MCP 服务器:\n");
                     for (name, status) in statuses {
                         txt.push_str(&format!("    {}  {}\n", name, status));
                     }
@@ -791,7 +771,7 @@ pub(super) fn execute_slash_command(
                 }
             } else {
                 renderer.render(UiLine::CommandOutput(
-                    "  No MCP servers configured.\n".into(),
+                    "  没有配置 MCP 服务器。\n".into(),
                 ));
             }
             renderer.flush();
@@ -806,7 +786,7 @@ pub(super) fn execute_slash_command(
             match provider {
                 None => {
                     renderer.render(UiLine::Error(
-                        "No active provider configured. Use /provider to add one.".into(),
+                        "没有配置 provider。请使用 /provider 添加。".into(),
                     ));
                     renderer.flush();
                 }
@@ -815,9 +795,9 @@ pub(super) fn execute_slash_command(
                         // Show current status
                         let enabled = p.thinking_enabled.unwrap_or(false);
                         let budget = p.thinking_budget.unwrap_or(10_000);
-                        let status = if enabled { "enabled" } else { "disabled" };
+                        let status = if enabled { "已启用" } else { "已禁用" };
                         renderer.render(UiLine::CommandOutput(format!(
-                            "  Extended thinking: {}\n  Budget: {} tokens\n  Provider: {}\n\n  Usage: /think on | off | budget <N>\n",
+                            "  深度思考: {}\n  预算: {} tokens\n  Provider: {}\n\n  用法: /think on | off | budget <N>\n",
                             status, budget, provider_name,
                         )));
                         renderer.flush();
@@ -826,7 +806,7 @@ pub(super) fn execute_slash_command(
                         let budget = p.thinking_budget.unwrap_or(10_000);
                         save_and_reload(ctx, renderer);
                         renderer.render(UiLine::CommandOutput(format!(
-                            "  Extended thinking enabled (budget: {} tokens).\n",
+                            "  深度思考已启用（预算: {} tokens）。\n",
                             budget,
                         )));
                         renderer.flush();
@@ -834,7 +814,7 @@ pub(super) fn execute_slash_command(
                         p.thinking_enabled = Some(false);
                         save_and_reload(ctx, renderer);
                         renderer.render(UiLine::CommandOutput(
-                            "  Extended thinking disabled.\n".into(),
+                            "  深度思考已禁用。\n".into(),
                         ));
                         renderer.flush();
                     } else if let Some(rest) = sub.strip_prefix("budget") {
@@ -844,28 +824,28 @@ pub(super) fn execute_slash_command(
                                 p.thinking_budget = Some(n);
                                 save_and_reload(ctx, renderer);
                                 renderer.render(UiLine::CommandOutput(format!(
-                                    "  Thinking budget set to {} tokens.\n",
+                                    "  思考预算已设置为 {} tokens。\n",
                                     n,
                                 )));
                                 renderer.flush();
                             }
                             Ok(n) => {
                                 renderer.render(UiLine::Error(format!(
-                                    "Budget must be >= 1024 (got {})",
+                                    "预算必须 >= 1024（当前 {}）",
                                     n
                                 )));
                                 renderer.flush();
                             }
                             Err(_) => {
                                 renderer.render(UiLine::Error(
-                                    "Usage: /think budget <number>".into(),
+                                    "用法: /think budget <数字>".into(),
                                 ));
                                 renderer.flush();
                             }
                         }
                     } else {
                         renderer.render(UiLine::CommandOutput(
-                            "  Usage: /think [on | off | budget <N>]\n".into(),
+                            "  用法: /think [on | off | budget <N>]\n".into(),
                         ));
                         renderer.flush();
                     }
@@ -906,11 +886,11 @@ pub(super) fn execute_slash_command(
                     .unwrap_or_default();
                 if lines.is_empty() {
                     renderer.render(UiLine::CommandOutput(
-                        "  No user-invocable skills loaded.\n".into(),
+                        "  没有加载任何可调用的 skill。\n".into(),
                     ));
                 } else {
                     renderer.render(UiLine::CommandOutput(format!(
-                        "  Available skills:\n{}\n",
+                        "  可用 skills:\n{}\n",
                         lines.join("\n")
                     )));
                 }
@@ -933,7 +913,7 @@ pub(super) fn execute_slash_command(
                     state.on_submit();
                 } else {
                     renderer.render(UiLine::Error(format!(
-                        "Unknown skill: {} (try /skills to list)",
+                        "未知 skill: {} (使用 /skills 查看列表)",
                         skill_name
                     )));
                     renderer.flush();
@@ -958,7 +938,7 @@ pub(super) fn execute_slash_command(
                     .ok();
                 state.on_submit();
             } else {
-                renderer.render(UiLine::Error(format!("Unknown command: /{}", other)));
+                renderer.render(UiLine::Error(format!("未知命令: /{}", other)));
                 renderer.flush();
             }
         }
@@ -1007,7 +987,7 @@ fn handle_plugin(arg: &str, ctx: &mut super::LoopCtx, renderer: &mut dyn Rendere
                     // consumed by handle_plugin_job_event and rendered there.
                     let url = arg.to_string();
                     let tx = ctx.plugin_job_tx.clone();
-                    ok(renderer, format!("cloning marketplace from {}…", url));
+                    ok(renderer, format!("正在从 {} 克隆 marketplace…", url));
                     tokio::task::spawn_blocking(move || {
                         let ev = match atomcode_core::plugin::marketplace::add_marketplace(&url) {
                             Ok(info) => atomcode_core::plugin::PluginJobEvent::MarketplaceAdded(info),
@@ -1022,14 +1002,14 @@ fn handle_plugin(arg: &str, ctx: &mut super::LoopCtx, renderer: &mut dyn Rendere
                 "remove" => match atomcode_core::plugin::marketplace::remove_marketplace(arg) {
                     Ok(()) => {
                         super::reload_plugins(ctx);
-                        ok(renderer, format!("marketplace `{}` removed", arg));
+                        ok(renderer, format!("已删除 marketplace `{}`", arg));
                     }
-                    Err(e) => err(renderer, format!("remove marketplace: {}", e)),
+                    Err(e) => err(renderer, format!("删除 marketplace 失败: {}", e)),
                 },
                 "update" => {
                     let name = arg.to_string();
                     let tx = ctx.plugin_job_tx.clone();
-                    ok(renderer, format!("updating marketplace `{}`…", name));
+                    ok(renderer, format!("正在更新 marketplace `{}`…", name));
                     tokio::task::spawn_blocking(move || {
                         let ev = match atomcode_core::plugin::marketplace::update_marketplace(&name) {
                             Ok(info) => atomcode_core::plugin::PluginJobEvent::MarketplaceUpdated(info),
@@ -1043,13 +1023,13 @@ fn handle_plugin(arg: &str, ctx: &mut super::LoopCtx, renderer: &mut dyn Rendere
                 }
                 "list" => match atomcode_core::plugin::marketplace::list_marketplaces() {
                     Ok(items) if items.is_empty() => {
-                        ok(renderer, "no marketplaces registered".into());
+                        ok(renderer, "没有注册的 marketplace".into());
                     }
                     Ok(items) => {
-                        let mut lines = vec!["registered marketplaces:".to_string()];
+                        let mut lines = vec!["已注册的 marketplaces:".to_string()];
                         for m in items {
                             lines.push(format!(
-                                "  {}  {}  {}  ({} plugins)",
+                                "  {}  {}  {}  ({} 个插件)",
                                 m.name,
                                 m.source,
                                 &m.git_commit[..7.min(m.git_commit.len())],
@@ -1062,11 +1042,11 @@ fn handle_plugin(arg: &str, ctx: &mut super::LoopCtx, renderer: &mut dyn Rendere
                         )));
                         renderer.flush();
                     }
-                    Err(e) => err(renderer, format!("list marketplaces: {}", e)),
+                    Err(e) => err(renderer, format!("列出 marketplace 失败: {}", e)),
                 },
                 _ => err(
                     renderer,
-                    "usage: /plugin marketplace [add|remove|update|list] <args>".into(),
+                    "用法: /plugin marketplace [add|remove|update|list] <参数>".into(),
                 ),
             }
         }
@@ -1077,7 +1057,7 @@ fn handle_plugin(arg: &str, ctx: &mut super::LoopCtx, renderer: &mut dyn Rendere
                 // (state-file edit only) but still go through the same
                 // codepath for consistency.
                 let tx = ctx.plugin_job_tx.clone();
-                ok(renderer, format!("installing `{}@{}`…", plugin, mp));
+                ok(renderer, format!("正在安装 `{}@{}`…", plugin, mp));
                 tokio::task::spawn_blocking(move || {
                     let ev = match atomcode_core::plugin::installer::install(&plugin, &mp) {
                         Ok(info) => atomcode_core::plugin::PluginJobEvent::PluginInstalled(info),
@@ -1089,27 +1069,27 @@ fn handle_plugin(arg: &str, ctx: &mut super::LoopCtx, renderer: &mut dyn Rendere
                     let _ = tx.send(ev);
                 });
             }
-            None => err(renderer, "usage: /plugin install <plugin>@<marketplace>".into()),
+            None => err(renderer, "用法: /plugin install <插件>@<marketplace>".into()),
         },
         "uninstall" => match parse_plugin_at_marketplace(parts.next().unwrap_or("").trim()) {
             Some((plugin, mp)) => match atomcode_core::plugin::installer::uninstall(&plugin, &mp) {
                 Ok(()) => {
                     super::reload_plugins(ctx);
-                    ok(renderer, format!("uninstalled `{}@{}`", plugin, mp));
+                    ok(renderer, format!("已卸载 `{}@{}`", plugin, mp));
                 }
-                Err(e) => err(renderer, format!("uninstall: {}", e)),
+                Err(e) => err(renderer, format!("卸载失败: {}", e)),
             },
             None => err(
                 renderer,
-                "usage: /plugin uninstall <plugin>@<marketplace>".into(),
+                "用法: /plugin uninstall <插件>@<marketplace>".into(),
             ),
         },
         "list" => match atomcode_core::plugin::installer::list_installed() {
             Ok(items) if items.is_empty() => {
-                ok(renderer, "no installed plugins".into());
+                ok(renderer, "没有安装的插件".into());
             }
             Ok(items) => {
-                let mut lines = vec!["installed plugins:".to_string()];
+                let mut lines = vec!["已安装的插件:".to_string()];
                 for p in items {
                     lines.push(format!("  {}@{}  {}", p.plugin, p.marketplace, p.plugin_dir));
                 }
@@ -1119,11 +1099,11 @@ fn handle_plugin(arg: &str, ctx: &mut super::LoopCtx, renderer: &mut dyn Rendere
                 )));
                 renderer.flush();
             }
-            Err(e) => err(renderer, format!("list plugins: {}", e)),
+            Err(e) => err(renderer, format!("列出插件失败: {}", e)),
         },
         _ => err(
             renderer,
-            "usage: /plugin [marketplace add|remove|update|list | install <p>@<m> | uninstall <p>@<m> | list]"
+            "用法: /plugin [marketplace add|remove|update|list | install <p>@<m> | uninstall <p>@<m> | list]"
                 .into(),
         ),
     }
@@ -1383,19 +1363,19 @@ fn render_codingplan_status_for_status_cmd() -> String {
     let client = match Client::from_stored_auth() {
         Ok(c) => c,
         Err(_) => {
-            return "  CodingPlan: (not signed in — run /codingplan to set up)\n".into();
+            return "  CodingPlan: (未登录 — 运行 /codingplan 进行设置)\n".into();
         }
     };
     let status = match client.status() {
         Ok(s) => s,
         Err(e) => {
-            return format!("  CodingPlan: (status fetch failed — {:#})\n", e);
+            return format!("  CodingPlan: (状态查询失败 — {:#})\n", e);
         }
     };
     let plan = match &status.codingplan_free {
         Some(p) => p,
         None => {
-            return "  CodingPlan: (no active plan — run /codingplan)\n".into();
+            return "  CodingPlan: (暂无生效计划 — 运行 /codingplan)\n".into();
         }
     };
 
@@ -1957,42 +1937,30 @@ pub(crate) fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> 
 
     match result {
         Ok(auth) => {
-            // /login is identity-only. Provider / model setup lives in
-            // /codingplan — that flow pulls the authoritative model list
-            // from the CodingPlan API and writes matching providers.
-            // Conflating the two paths was the source of a stale
-            // MiniMax-M2.7 entry being hardcoded here.
+            // /login is identity-only. Users must configure a provider
+            // with api_key + base_url via /provider or config.toml.
             let name = auth
                 .user
                 .name
                 .as_deref()
                 .unwrap_or(&auth.user.username)
                 .to_string();
-            let had_provider = !ctx.config.providers.is_empty()
+            let has_providers = !ctx.config.providers.is_empty()
                 && ctx
                     .config
                     .providers
                     .contains_key(&ctx.config.default_provider);
-            if !had_provider {
-                let provider_name = "AtomGit".to_string();
-                let provider = build_oauth_provider();
-                ctx.model_name = provider.model.clone();
-                ctx.config.providers.insert(provider_name.clone(), provider);
-                ctx.config.default_provider = provider_name;
-                save_and_reload(ctx, renderer);
+            if !has_providers {
+                renderer.render(UiLine::CommandOutput(format!(
+                    "  Signed in as {}. No providers configured yet — use /provider to add one.\n",
+                    name
+                )));
             } else {
-                if let Some(provider) = ctx.config.providers.get(&ctx.config.default_provider) {
-                    ctx.model_name = provider.model.clone();
-                }
-                let _ = ctx
-                    .agent
-                    .cmd_tx
-                    .send(AgentCommand::ReloadConfig(ctx.config.clone()));
+                renderer.render(UiLine::CommandOutput(format!(
+                    "  Signed in as {} ({}).\n",
+                    name, auth.user.username
+                )));
             }
-            renderer.render(UiLine::CommandOutput(format!(
-                "  Signed in as {} ({}). You can chat now; run /codingplan to sync the latest model access.\n",
-                name, auth.user.username
-            )));
             renderer.flush();
         }
         Err(e) => {

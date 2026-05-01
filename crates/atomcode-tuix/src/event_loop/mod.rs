@@ -1187,8 +1187,8 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
         // Kept compact (5 lines) so on small terminals the menu still
         // fits without scrolling the welcome banner off-screen.
         renderer.render(UiLine::CommandOutput(
-            "\n  Welcome to AtomCode. Pick an option to get started:\n  \
-             (↑↓ to navigate, Enter to confirm, Esc to skip)\n\n"
+            "\n  欢迎使用 AtomCode。请选择开始方式:\n  \
+             (↑↓ 导航, Enter 确认, Esc 跳过)\n\n"
                 .into(),
         ));
         app.active_modal = Some(Box::new(crate::modals::WelcomeWizard::new()));
@@ -3521,7 +3521,7 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
     // Only one hint can render at a time (right-aligned on the status row).
     let hint: Option<(String, crate::render::HintSeverity)> = if no_provider {
         Some((
-            "no provider · /provider to configure".into(),
+            "未配置 provider · 使用 /provider 添加".into(),
             crate::render::HintSeverity::Warning,
         ))
     } else if let Some(warning) = ctx.monitor_warning.lock().ok().and_then(|g| g.clone()) {
@@ -3533,7 +3533,7 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
             .and_then(|g| g.clone())
             .map(|v| {
                 (
-                    format!("↑ {} 使用/upgrade升级", v),
+                    format!("↑ {} 使用 /upgrade 升级", v),
                     crate::render::HintSeverity::Info,
                 )
             })
@@ -3543,7 +3543,7 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
     // line reads as a glitch. Replace with an explicit placeholder so the
     // user sees the state, not a rendering artifact.
     let model = if no_provider {
-        "(not configured)".to_string()
+        "(未配置)".to_string()
     } else {
         ctx.model_name.clone()
     };
