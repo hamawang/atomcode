@@ -916,7 +916,11 @@ async fn run() -> Result<i32> {
     };
 
     let unavailable_reason = if config.providers.is_empty() {
-        Some("未配置 provider。请使用 /provider 添加 provider 后再试。".to_string())
+        Some(
+            "No providers configured. Use /provider to add one, \
+             or edit ~/.atomcode/config.toml to set up api_key + model + base_url."
+                .to_string(),
+        )
     } else {
         None
     };
@@ -949,27 +953,17 @@ async fn run() -> Result<i32> {
                 p.model = model.clone();
             }
         }
-        // Keep api_key as None here so `create_provider()` auto-loads
-        // from `~/.atomcode/auth.toml`. Setting "not-configured" would
-        // bypass that path and force the user to manually provide a key.
+        // Keep api_key as set in config.toml — create_provider() will
+        // validate it and return a clear error if it's missing.
         let pc = config.active_provider(cli.provider.as_deref())?.clone();
         let name = pc.model.clone();
         (pc, name)
     };
 
-    // `create_provider` may need to load an OAuth token from
-    // `~/.atomcode/auth.toml`. Pre-v4.20 this was a fatal startup
-    // error — if the user had a config.toml with an `AtomGit*` entry
-    // (from an older `/login` that auto-registered one) but no
-    // auth.toml (fresh machine, or auth.toml was deleted), the CLI
-    // bailed before the TUI could load, leaving the user stuck:
-    // they wanted to `/login` but couldn't start the app to run it.
-    //
-    // Graceful fallback: if provider construction fails because the
-    // token is unavailable, swap in the same dummy used on first-run
-    // so the TUI boots. The Welcome-wizard / status-row hints will
-    // nudge the user to `/login` or `/codingplan`, and a successful
-    // auth flow rebuilds the real provider via `rebuild_provider`.
+    // `create_provider` requires an API key in config.toml for non-ollama
+    // providers. If the provider cannot be created (e.g. missing api_key),
+    // launch the TUI in onboarding mode so the user can set up via /provider
+    // or editing config.toml directly.
     let (provider, model_name) = if let Some(reason) = unavailable_reason {
         (unavailable_provider(reason), model_name)
     } else {
@@ -977,18 +971,17 @@ async fn run() -> Result<i32> {
             Ok(p) => (p, model_name),
             Err(e) => {
                 let msg = format!("{:#}", e);
-                let is_auth_gap = msg.contains("Not logged in")
-                    || msg.contains("Invalid auth.toml")
-                    || msg.contains("Token expired");
-                if is_auth_gap {
+                let is_config_gap = msg.contains("No API key configured")
+                    || msg.contains("api_key");
+                if is_config_gap {
                     eprintln!(
-                        "Note: provider credentials not available ({}). \
-                         Launching TUI in onboarding mode — use /login or /codingplan to set up.",
+                        "Note: provider not ready ({}). \
+                         Launching TUI in onboarding mode — use /provider or edit config.toml to set up.",
                         msg
                     );
                     (
                         unavailable_provider(format!(
-                            "Provider 凭证不可用：{}。请使用 /login 或 /codingplan 完成配置后再试。",
+                            "Provider not configured: {} — use /provider or edit ~/.atomcode/config.toml.",
                             msg
                         )),
                         String::new(),

@@ -88,13 +88,16 @@ pub(super) fn build_http_client(ua_override: Option<&str>, skip_tls_verify: bool
 }
 
 /// Factory: create the right provider from config.
-/// If `api_key` is `None`, automatically loads from `~/.atomcode/auth.toml`
-/// (with token refresh if expired).
+/// Requires `api_key` to be set for non-ollama providers.
+/// Configure your API key in `~/.atomcode/config.toml` or via `/provider` in the TUI.
 pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> {
     let mut config = if config.api_key.is_none() && config.provider_type != "ollama" {
-        let mut c = config.clone();
-        c.api_key = Some(load_auth_token()?);
-        c
+        anyhow::bail!(
+            "provider '{}' 未配置 API 密钥。\
+             请在 ~/.atomcode/config.toml 的 [providers.<名称>] 下设置 `api_key`，\
+             或在 TUI 中使用 /provider 添加/编辑 provider。",
+            config.model
+        );
     } else {
         config.clone()
     };
@@ -109,16 +112,15 @@ pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> 
         let trimmed = key.trim();
         if trimmed.is_empty() {
             anyhow::bail!(
-                "API key for provider type '{}' is empty (or whitespace only) \
-                 — check the value in your config.toml",
+                "provider 类型 '{}' 的 API 密钥为空（或只包含空白字符）——\
+                 请检查 config.toml 中的值",
                 config.provider_type
             );
         }
         if trimmed.chars().any(|c| c.is_control()) {
             anyhow::bail!(
-                "API key for provider type '{}' contains control characters \
-                 (newline/tab/etc.) — re-copy the key without surrounding \
-                 whitespace",
+                "provider 类型 '{}' 的 API 密钥包含控制字符（换行/制表等）——\
+                 请重新复制密钥，去掉首尾空白",
                 config.provider_type
             );
         }
@@ -132,7 +134,7 @@ pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> 
         "claude" => Ok(Box::new(claude::ClaudeProvider::new(&config)?)),
         "openai" => Ok(Box::new(openai::OpenAiProvider::new(&config)?)),
         "ollama" => Ok(Box::new(ollama::OllamaProvider::new(&config)?)),
-        other => anyhow::bail!("Unknown provider type: {}", other),
+        other => anyhow::bail!("未知的 provider 类型: {}", other),
     }
 }
 
@@ -165,135 +167,7 @@ impl LlmProvider for UnavailableProvider {
     }
 }
 
-// ── auth.toml token loading ──
 
-/// Platform OAuth refresh endpoint
-const PLATFORM_REFRESH_URL: &str = "https://acs.atomgit.com/oauth/refresh";
-/// Minimal auth.toml representation.
-#[derive(serde::Deserialize)]
-struct StoredAuth {
-    access_token: String,
-    #[serde(default)]
-    refresh_token: Option<String>,
-    #[serde(default)]
-    expires_in: Option<i64>,
-    #[serde(default)]
-    created_at: i64,
-}
-
-/// Read a valid access token from `~/.atomcode/auth.toml`.
-/// Automatically refreshes expired tokens via the OAuth refresh_token flow.
-fn load_auth_token() -> Result<String> {
-    let auth_path = crate::auth::auth_file_path();
-    let content = std::fs::read_to_string(&auth_path)
-        .map_err(|_| anyhow::anyhow!("Not logged in — please use /login"))?;
-    let auth: StoredAuth = toml::from_str(&content)
-        .map_err(|_| anyhow::anyhow!("Invalid auth.toml — please use /login"))?;
-
-    // Check expiry (5-minute safety margin)
-    if let Some(expires_in) = auth.expires_in {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        if now >= auth.created_at + expires_in - 300 {
-            // Token expired — try refresh
-            if let Some(ref rt) = auth.refresh_token {
-                return refresh_and_save(rt, &auth_path);
-            }
-            anyhow::bail!("Token expired — please use /login");
-        }
-    }
-
-    Ok(auth.access_token)
-}
-
-/// Exchange refresh_token for a new access_token via Platform, save updated auth.toml.
-fn refresh_and_save(refresh_token: &str, auth_path: &std::path::Path) -> Result<String> {
-    // Same 5s/10s budget as `auth::oauth::blocking_client` — this runs on
-    // the TUI thread via `get_valid_token`, so an unreachable OAuth host
-    // must never hang the UI.
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .unwrap_or_else(|_| reqwest::blocking::Client::new());
-    let builder = client
-        .post(PLATFORM_REFRESH_URL)
-        .json(&serde_json::json!({ "refresh_token": refresh_token, "provider": "atomgit" }));
-    let policy = crate::provider::retry::RetryPolicy::default_policy();
-    let resp = crate::provider::retry::send_with_retry_blocking(builder, &policy)
-        .map_err(|e| anyhow::anyhow!("Token refresh failed: {} — please /login", e))?;
-
-    if !resp.status().is_success() {
-        anyhow::bail!("Token refresh failed ({}) — please /login", resp.status());
-    }
-
-    #[derive(serde::Deserialize)]
-    struct RefreshedAuth {
-        access_token: String,
-        #[serde(default)]
-        token_type: Option<String>,
-        #[serde(default)]
-        refresh_token: Option<String>,
-        #[serde(default)]
-        expires_in: Option<i64>,
-        #[serde(default)]
-        user: Option<RefreshedUser>,
-    }
-
-    #[derive(serde::Deserialize)]
-    struct RefreshedUser {
-        id: String,
-        username: String,
-        #[serde(default)]
-        name: Option<String>,
-        #[serde(default)]
-        email: Option<String>,
-        #[serde(default)]
-        avatar_url: Option<String>,
-    }
-
-    let token: RefreshedAuth = resp
-        .json()
-        .map_err(|e| anyhow::anyhow!("Token refresh parse error: {} — please /login", e))?;
-
-    // Preserve original token_type or use default
-    let token_type = token.token_type.as_deref().unwrap_or("Bearer");
-
-    // Save updated auth.toml
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let new_rt = token.refresh_token.as_deref().unwrap_or(refresh_token);
-    let mut content = format!(
-        "access_token = \"{}\"\ncreated_at = {}\nrefresh_token = \"{}\"\n",
-        token.access_token, now, new_rt,
-    );
-    if let Some(e) = token.expires_in {
-        content.push_str(&format!("expires_in = {}\n", e));
-    }
-    content.push_str(&format!("token_type = \"{}\"\n", token_type));
-    if let Some(user) = token.user {
-        content.push_str(&format!(
-            "\n[user]\nid = \"{}\"\nusername = \"{}\"\n",
-            user.id, user.username,
-        ));
-        if let Some(name) = user.name {
-            content.push_str(&format!("name = \"{}\"\n", name));
-        }
-        if let Some(email) = user.email {
-            content.push_str(&format!("email = \"{}\"\n", email));
-        }
-        if let Some(avatar_url) = user.avatar_url {
-            content.push_str(&format!("avatar_url = \"{}\"\n", avatar_url));
-        }
-    }
-    let _ = crate::auth::write_auth_file_secure(auth_path, &content);
-
-    Ok(token.access_token)
-}
 
 #[cfg(test)]
 mod tests {
