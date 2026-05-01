@@ -1,4 +1,44 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Configuration for a single model within a provider.
+///
+/// Multiple `ModelConfig`s can be listed under a provider's `models` field
+/// to support switching between models without duplicating the provider's
+/// base configuration (api_key, base_url, etc.).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelConfig {
+    /// Model identifier sent in API requests (e.g. "deepseek-chat", "gpt-4o").
+    pub name: String,
+    /// Context window size for this model.
+    #[serde(default = "default_context_window")]
+    pub context_window: usize,
+    /// Maximum output tokens for this model.
+    /// Overrides the provider-level `max_tokens` when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<usize>,
+}
+
+/// Error returned when a model name cannot be resolved against a provider's
+/// configured model list.
+#[derive(Debug)]
+pub struct ModelNotFoundError {
+    pub provider: String,
+    pub requested: String,
+    pub available: String,
+}
+
+impl fmt::Display for ModelNotFoundError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Model '{}' not found in provider '{}'. Available models: {}",
+            self.requested, self.provider, self.available
+        )
+    }
+}
+
+impl std::error::Error for ModelNotFoundError {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
@@ -24,6 +64,19 @@ pub struct ProviderConfig {
     /// If not set, defaults to context_window / 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<usize>,
+    /// Multi-model support.
+    ///
+    /// When `Some` and non-empty, the provider supports multiple models that
+    /// share the same base configuration (api_key, base_url, etc.) but have
+    /// different `name`, `context_window`, and `max_tokens`.
+    ///
+    /// **Backward compatibility**: when `models` is `None` or empty, the
+    /// provider behaves exactly as before — reading `model` and `context_window`
+    /// from the top-level fields. When `models` is present and non-empty, the
+    /// top-level `model`/`context_window`/`max_tokens` are **ignored** in favor
+    /// of the per-model config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<ModelConfig>>,
     /// Kimi K2.5 / K2.6 thinking control — emitted as `thinking.type`
     /// in the request body. `"enabled"` | `"disabled"`. K2-thinking is
     /// always on and ignores this. Unset = don't forward the field.
@@ -73,6 +126,55 @@ pub fn default_context_window_for(provider_type: &str) -> usize {
     match provider_type {
         "ollama" => 8000,
         _ => 128000,
+    }
+}
+
+// ── Multi-model helpers on ProviderConfig ──────────────────────────
+
+impl ProviderConfig {
+    /// Return the effective `context_window` for the currently-active model.
+    ///
+    /// * If `self.models` is `Some` and non-empty, resolves by `self.model`.
+    /// * Otherwise returns `self.context_window`.
+    pub fn effective_context_window(&self) -> usize {
+        self.resolve_model()
+            .map(|m| m.context_window)
+            .unwrap_or(self.context_window)
+    }
+
+    /// Return the effective `max_tokens` for the currently-active model.
+    ///
+    /// * If `self.models` is `Some` and non-empty, resolves by `self.model`.
+    /// * Falls back to `self.max_tokens`, then `None`.
+    pub fn effective_max_tokens(&self) -> Option<usize> {
+        self.resolve_model()
+            .and_then(|m| m.max_tokens)
+            .or(self.max_tokens)
+    }
+
+    /// Return a list of all configured model names.
+    ///
+    /// * When `models` is `Some` and non-empty, returns the names from the list.
+    /// * Otherwise returns a single-element slice containing `self.model`.
+    pub fn model_names(&self) -> Vec<&str> {
+        if let Some(ref models) = self.models {
+            if !models.is_empty() {
+                return models.iter().map(|m| m.name.as_str()).collect();
+            }
+        }
+        vec![self.model.as_str()]
+    }
+
+    /// Resolve the `ModelConfig` whose `name` matches `self.model`.
+    ///
+    /// Returns `None` when `self.models` is `None`, empty, or the name is not
+    /// found — callers fall back to the top-level fields.
+    fn resolve_model(&self) -> Option<&ModelConfig> {
+        let models = self.models.as_ref()?;
+        if models.is_empty() {
+            return None;
+        }
+        models.iter().find(|m| m.name == self.model)
     }
 }
 
@@ -143,6 +245,7 @@ mod tests {
             user_agent: None,
             context_window: 128000,
             max_tokens: None,
+            models: None,
             thinking_type: None,
             thinking_keep: None,
             reasoning_history: None,
@@ -169,6 +272,7 @@ mod tests {
             user_agent: None,
             context_window: 128000,
             max_tokens: None,
+            models: None,
             thinking_type: None,
             thinking_keep: None,
             reasoning_history: None,

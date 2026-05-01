@@ -932,6 +932,7 @@ async fn run() -> Result<i32> {
                 user_agent: None,
                 context_window: default_context_window_for("openai"),
                 max_tokens: None,
+                models: None,
                 thinking_type: None,
                 thinking_keep: None,
                 reasoning_history: None,
