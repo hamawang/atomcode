@@ -24,7 +24,7 @@
 | 3 | 更新 openai/claude/ollama provider impl（从 config 字段读值，无需改动） | ✅ 自动完成：config 字段已在 Step 2 写回 |
 | 4 | 更新所有调用 `create_provider()` 的位置（agent/mod.rs + daemon/main.rs） | ✅ 无需改动 |
 | 5 | 更新 `config.example.toml` | ✅ `e4be02e` 时已有多 model 示例段，本次补充单 model 注释标题 |
-| 6 | TUI provider wizard 支持 model 列表编辑 | ❌ 待实施 |
+| 6 | TUI provider wizard 支持 model 列表编辑 | ✅ `29af47f` |
 | 7 | 集成测试 | ❌ 待实施 |
 
 ---
