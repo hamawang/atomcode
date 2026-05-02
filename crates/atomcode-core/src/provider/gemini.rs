@@ -82,6 +82,17 @@ impl GeminiProvider {
         let mut contents = Vec::new();
         let mut system_parts = Vec::new();
 
+        // 1. 先收集 call_id -> tool_name 映射（用于 ToolResult 关联）
+        let mut call_id_to_name: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for msg in messages {
+            if let MessageContent::AssistantWithToolCalls { tool_calls, .. } = &msg.content {
+                for tc in tool_calls {
+                    call_id_to_name.insert(tc.id.clone(), tc.name.clone());
+                }
+            }
+        }
+
         for msg in messages {
             match &msg.content {
                 MessageContent::Text(s) => {
@@ -139,11 +150,14 @@ impl GeminiProvider {
                     } else {
                         r.output.clone()
                     };
+                    // Use tool name (not call_id) so Gemini can match the response
+                    let tool_name = call_id_to_name.get(&r.call_id).cloned()
+                        .unwrap_or_else(|| "tool_result".to_string());
                     contents.push(json!({
                         "role": "user",
                         "parts": [{
                             "functionResponse": {
-                                "name": r.call_id,
+                                "name": tool_name,
                                 "response": {
                                     "content": output
                                 }
