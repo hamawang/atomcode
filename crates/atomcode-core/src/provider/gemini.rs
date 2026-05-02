@@ -140,10 +140,10 @@ impl GeminiProvider {
                         r.output.clone()
                     };
                     contents.push(json!({
-                        "role": "function",
+                        "role": "user",
                         "parts": [{
                             "functionResponse": {
-                                "name": "tool_result",
+                                "name": r.call_id,
                                 "response": {
                                     "content": output
                                 }
@@ -160,10 +160,10 @@ impl GeminiProvider {
                         r.summary.clone()
                     };
                     contents.push(json!({
-                        "role": "function",
+                        "role": "user",
                         "parts": [{
                             "functionResponse": {
-                                "name": "tool_result",
+                                "name": r.call_id,
                                 "response": {
                                     "content": summary
                                 }
@@ -171,7 +171,6 @@ impl GeminiProvider {
                         }]
                     }));
                 }
-            }
         }
 
         // Merge system parts into first user message, or prepend as first message
@@ -506,7 +505,7 @@ impl LlmProvider for GeminiProvider {
                                         let _ = tx.send(Ok(StreamEvent::Delta(text_val.to_string())));
                                     }
 
-                                    if let Some(_fc) = part.get("functionCall") {
+                                if let Some(_fc) = part.get("functionCall").or_else(|| part.get("function_call")) {
                                         // Starting a new tool call or continuing
                                         if let Some(name) = _fc
                                             .get("name")
@@ -523,6 +522,7 @@ impl LlmProvider for GeminiProvider {
                                                 current_tool_id = Some(call_id.clone());
                                                 current_tool_name = Some(name.to_string());
                                                 current_tool_args = String::new();
+                                                current_tool_args_json = String::new();
                                                 in_tool_call = true;
 
                                                 let _ = tx.send(Ok(StreamEvent::ToolCallStart {
@@ -532,20 +532,24 @@ impl LlmProvider for GeminiProvider {
                                             }
                                         }
 
-                                        // Accumulate args
+                                        // Accumulate args — track only the delta to handle
+                                        // Gemini's streaming where each chunk sends the full
+                                        // JSON object but with progressively more characters.
                                         if in_tool_call {
                                             if let Some(args) = _fc.get("args") {
                                                 let args_str = args.to_string();
-                                                current_tool_args.push_str(&args_str);
-                                                let _ = tx.send(Ok(StreamEvent::ToolCallDelta(
-                                                    current_tool_args.clone(),
-                                                )));
+                                                let new_len = args_str.len();
+                                                let old_len = current_tool_args_json.len();
+                                                if new_len > old_len {
+                                                    let delta = &args_str[old_len..];
+                                                    current_tool_args_json.push_str(delta);
+                                                    current_tool_args = current_tool_args_json.clone();
+                                                    let _ = tx.send(Ok(StreamEvent::ToolCallDelta(
+                                                        current_tool_args.clone(),
+                                                    )));
+                                                }
                                             }
                                         }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }
