@@ -41,14 +41,14 @@ async fn test_simple_pattern() {
 async fn test_regex_or() {
     // First: verify rg works directly via Command
     let direct = tokio::process::Command::new("rg")
-        .args(&[
+        .args([
             "--line-number",
             "--no-heading",
             "--color=never",
             "GrepTool|BashTool",
             "src/tool",
         ])
-        .current_dir(&wd())
+        .current_dir(wd())
         .output()
         .await
         .unwrap();

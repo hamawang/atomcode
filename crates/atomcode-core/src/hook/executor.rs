@@ -235,7 +235,7 @@ impl HookExecutor {
             ))
         };
 
-        Ok(tokio::time::timeout(timeout, fut).await??)
+        tokio::time::timeout(timeout, fut).await?
     }
 
     /// Run all hooks matching a session-level event (fire-and-forget).

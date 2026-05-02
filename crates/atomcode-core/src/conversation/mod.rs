@@ -304,13 +304,7 @@ impl Conversation {
             }
 
             // Calculate new indices for surviving turns
-            let new_start = if turn.start_idx < remove_end {
-                // Turn partially overlaps the drain: restart at index 0
-                0
-            } else {
-                // Turn is entirely after remove_end: shift backwards
-                turn.start_idx - remove_end
-            };
+            let new_start = turn.start_idx.saturating_sub(remove_end);
 
             // Calculate new message count
             let new_count = if turn.start_idx < remove_end {
@@ -762,8 +756,8 @@ mod tests {
         conv.apply_compression(100, "Summary".to_string());
 
         // Should remove all messages
-        assert_eq!(conv.messages.is_empty(), true);
-        assert_eq!(conv.turn_tracker.turns.is_empty(), true);
+        assert!(conv.messages.is_empty());
+        assert!(conv.turn_tracker.turns.is_empty());
 
         // Add a new user message after clearing: should work
         conv.add_user_message("new message");

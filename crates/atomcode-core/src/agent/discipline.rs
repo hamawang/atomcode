@@ -102,7 +102,7 @@ impl AgentLoop {
     /// Returns false when no cap is set (unbounded — historical behavior).
     /// Mirrored by `check_turn_limit_impl` in turn/tests.rs; keep both in sync.
     pub(crate) fn check_turn_limit(&self) -> bool {
-        self.max_turns.map_or(false, |m| self.turn_count >= m)
+        self.max_turns.is_some_and(|m| self.turn_count >= m)
     }
 }
 

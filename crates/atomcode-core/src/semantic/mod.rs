@@ -30,6 +30,12 @@ pub struct SemanticSearcher {
     cache: ASTCache,
 }
 
+impl Default for SemanticSearcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SemanticSearcher {
     pub fn new() -> Self {
         Self {
@@ -669,7 +675,7 @@ impl SemanticSearcher {
             let trimmed = line.trim();
             if tags.iter().any(|t| trimmed.starts_with(t)) {
                 let name = trimmed
-                    .split(|c: char| c == '>' || c == ' ')
+                    .split(['>', ' '])
                     .next()
                     .unwrap_or(trimmed)
                     .to_string();
@@ -897,7 +903,7 @@ fn extract_indent_name(line: &str) -> String {
             && clean
                 .chars()
                 .next()
-                .map_or(false, |c| c.is_alphabetic() || c == '_')
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
         {
             return clean.to_string();
         }

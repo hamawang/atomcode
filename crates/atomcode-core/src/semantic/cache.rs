@@ -20,6 +20,12 @@ pub struct ASTCache {
     parser: Parser,
 }
 
+impl Default for ASTCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ASTCache {
     pub fn new() -> Self {
         Self {

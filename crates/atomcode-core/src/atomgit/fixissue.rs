@@ -116,9 +116,7 @@ fn build_prompt(
     r: &IssueRef,
 ) -> String {
     let mut out = String::new();
-    out.push_str(&format!(
-        "请分析并修复以下 AtomGit issue，直接在当前本地项目里改代码（不要 commit 或 push，改完即可）。\n\n"
-    ));
+    out.push_str("请分析并修复以下 AtomGit issue，直接在当前本地项目里改代码（不要 commit 或 push，改完即可）。\n\n");
     out.push_str("---\n");
     out.push_str(&format!("## Issue #{}: {}\n", issue.number, issue.title));
     if let Some(url) = &issue.html_url {

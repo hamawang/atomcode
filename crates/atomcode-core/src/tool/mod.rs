@@ -596,6 +596,12 @@ pub struct PermissionStore {
     session_grants: HashSet<String>,
 }
 
+impl Default for PermissionStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PermissionStore {
     pub fn new() -> Self {
         Self {
@@ -831,6 +837,12 @@ pub struct ToolRegistry {
     // This is important for OpenAI/DeepSeek auto prefix caching.
     // RwLock allows async registration from MCP connection events.
     tools: tokio::sync::RwLock<BTreeMap<String, Arc<dyn Tool>>>,
+}
+
+impl Default for ToolRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ToolRegistry {

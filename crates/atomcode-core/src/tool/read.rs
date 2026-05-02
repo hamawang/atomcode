@@ -355,7 +355,7 @@ impl Tool for ReadFileTool {
                     .iter()
                     .filter(|(_, s)| {
                         let body = s.end_line.saturating_sub(s.start_line) + 1;
-                        body >= 5 && body <= 50
+                        (5..=50).contains(&body)
                     })
                     .take(2)
                     .map(|(_, s)| *s)
@@ -609,11 +609,9 @@ fn binary_recovery_hint(path: &std::path::Path, full_path_str: &str) -> String {
              - or: `unrtf --text {q}`",
             q = quoted,
         ),
-        _ => format!(
-            "\n\n[Hint] The file is not UTF-8 and not a recognised text extension. \
+        _ => "\n\n[Hint] The file is not UTF-8 and not a recognised text extension. \
              If it's text in another encoding, ask the user; if it's a packaged format \
-             (archive, installer, media), there is no point reading it as text.",
-        ),
+             (archive, installer, media), there is no point reading it as text.".to_string(),
     }
 }
 

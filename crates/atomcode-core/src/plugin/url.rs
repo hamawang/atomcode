@@ -21,7 +21,7 @@ pub fn validate_git_url(url: &str) -> Result<()> {
 pub fn infer_marketplace_name_from_url(url: &str) -> Result<String> {
     let trimmed = url.trim_end_matches('/').trim_end_matches(".git");
     let last = trimmed
-        .rsplit(|c: char| c == '/' || c == ':')
+        .rsplit(['/', ':'])
         .next()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("cannot infer name from url: {}", url))?;

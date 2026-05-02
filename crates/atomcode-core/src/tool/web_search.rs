@@ -85,7 +85,7 @@ impl Tool for WebSearchTool {
             "curl"
         };
         let output = Command::new(curl_bin)
-            .args(&[
+            .args([
                 "-s", "-X", "POST",
                 "https://html.duckduckgo.com/html/",
                 "-d", &format!("q={}", query_encoded),

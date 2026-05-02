@@ -757,10 +757,10 @@ impl TurnRunner {
         let mut is_dup: Vec<bool> = vec![false; tool_calls_buf.len()];
         for (i, call) in tool_calls_buf.iter().enumerate() {
             let key = (call.name.clone(), call.arguments.clone());
-            if seen_calls.contains_key(&key) {
-                is_dup[i] = true;
+            if let std::collections::hash_map::Entry::Vacant(e) = seen_calls.entry(key) {
+                e.insert(i);
             } else {
-                seen_calls.insert(key, i);
+                is_dup[i] = true;
             }
         }
         let mut files_edited_this_batch: Vec<String> = Vec::new();

@@ -384,8 +384,8 @@ pub fn extract_edit_file_args(raw: &str) -> Option<serde_json::Value> {
     }
 
     let replace_all = raw.contains("\"replace_all\"")
-        && raw.rfind("true").map_or(false, |t| {
-            raw.rfind("\"replace_all\"").map_or(false, |r| t > r)
+        && raw.rfind("true").is_some_and(|t| {
+            raw.rfind("\"replace_all\"").is_some_and(|r| t > r)
         });
 
     Some(serde_json::json!({

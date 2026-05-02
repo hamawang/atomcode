@@ -74,7 +74,7 @@ impl Tool for FindReferencesTool {
         // Use ripgrep to find all occurrences (word boundary match)
         let pattern = format!(r"\b{}\b", regex::escape(&parsed.symbol));
         let output = Command::new("rg")
-            .args(&[
+            .args([
                 "--line-number",
                 "--no-heading",
                 "--color=never",

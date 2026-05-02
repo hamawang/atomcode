@@ -81,11 +81,7 @@ pub fn parse_repo_url(url: &str) -> Option<RepoRef> {
         rest
     } else if let Some(rest) = trimmed.strip_prefix("http://") {
         rest
-    } else if let Some(rest) = trimmed.strip_prefix("ssh://") {
-        rest
-    } else {
-        return None;
-    };
+    } else { trimmed.strip_prefix("ssh://")? };
 
     // Strip optional userinfo (`user[:password]@`). Git for Windows
     // credential helpers rewrite origin to embed the OAuth token, e.g.

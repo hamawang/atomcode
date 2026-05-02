@@ -556,6 +556,7 @@ mod tests {
                 user_agent: None,
                 context_window: 16000,
                 max_tokens: None,
+                models: None,
                 thinking_type: None,
                 thinking_keep: None,
                 reasoning_history: None,

@@ -11,7 +11,7 @@ async fn test_raw_rg_from_rust() {
     let search_path = format!("{}/backend/src", wd);
 
     let output = tokio::process::Command::new("rg")
-        .args(&[
+        .args([
             "--line-number",
             "--no-heading",
             "--color=never",
@@ -66,7 +66,7 @@ async fn test_raw_rg_regex_or() {
     let search_path = format!("{}/backend/src", wd);
 
     let output = tokio::process::Command::new("rg")
-        .args(&[
+        .args([
             "--line-number",
             "--no-heading",
             "--color=never",
@@ -99,7 +99,7 @@ async fn test_raw_rg_relative_path() {
     let wd = "/Users/yubangxu/project/devpress2.0";
 
     let output = tokio::process::Command::new("rg")
-        .args(&[
+        .args([
             "--line-number",
             "--no-heading",
             "--color=never",

@@ -6,7 +6,7 @@ pub fn plugins_root() -> Option<PathBuf> {
         .ok()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .or_else(|| crate::tool::real_home_dir())?;
+        .or_else(crate::tool::real_home_dir)?;
     Some(home.join(".atomcode").join("plugins"))
 }
 

@@ -275,7 +275,7 @@ mod tests {
         let json_files: Vec<_> = std::fs::read_dir(&log_dir)
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().map_or(false, |ext| ext == "json"))
+            .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
             .collect();
         assert_eq!(
             json_files.len(),
@@ -322,7 +322,7 @@ mod tests {
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| {
                 p.file_name()
-                    .map_or(false, |n| n.to_string_lossy().contains("orphan"))
+                    .is_some_and(|n| n.to_string_lossy().contains("orphan"))
             })
             .collect();
         assert_eq!(orphans.len(), 1);
@@ -379,10 +379,10 @@ mod tests {
                 .unwrap()
                 .filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| {
-                    p.extension().map_or(false, |ext| ext == "json")
+                    p.extension().is_some_and(|ext| ext == "json")
                         && !p
                             .file_name()
-                            .map_or(false, |n| n.to_string_lossy().contains("orphan"))
+                            .is_some_and(|n| n.to_string_lossy().contains("orphan"))
                 })
                 .collect();
             assert_eq!(files.len(), 1, "each session gets its own merged file");

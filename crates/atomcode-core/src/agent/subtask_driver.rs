@@ -26,6 +26,12 @@ pub struct SubtaskDriver {
     pub active: bool,
 }
 
+impl Default for SubtaskDriver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SubtaskDriver {
     pub fn new() -> Self {
         Self {

@@ -252,8 +252,7 @@ fn parse_sse_jsonrpc(body: &str, request_id: u64) -> Result<super::types::JsonRp
         let val: serde_json::Value = serde_json::from_str(buf).ok()?;
         let id_match = val
             .get("id")
-            .and_then(|v| v.as_u64())
-            .map_or(false, |id| id == request_id);
+            .and_then(|v| v.as_u64()) == Some(request_id);
         if !id_match {
             return None;
         }

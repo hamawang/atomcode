@@ -890,6 +890,7 @@ mod tests {
             user_agent: None,
             context_window: 128_000,
             max_tokens: None,
+            models: None,
             thinking_type: None,
             thinking_keep: None,
             reasoning_history: Some("exclude".into()),
@@ -928,6 +929,7 @@ mod tests {
             user_agent: None,
             context_window: 128_000,
             max_tokens: None,
+            models: None,
             thinking_type: None,
             thinking_keep: None,
             reasoning_history: Some("always".into()),
@@ -1024,7 +1026,7 @@ mod tests {
         assert_eq!(out.len(), 1);
         let rc = out[0]["reasoning_content"].as_str();
         assert!(
-            rc.map_or(false, |s| !s.is_empty()),
+            rc.is_some_and(|s| !s.is_empty()),
             "assistant Text under Include must carry a non-empty reasoning_content, got: {}",
             out[0]
         );

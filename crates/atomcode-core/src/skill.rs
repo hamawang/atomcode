@@ -210,7 +210,7 @@ fn parse_frontmatter(content: &str) -> (Frontmatter, String) {
         } else if let Some(val) = line.strip_prefix("allowed-tools:") {
             // AgentSkills spec: space-delimited. Also accept comma for Claude Code compat.
             fm.allowed_tools = val
-                .split(|c| c == ' ' || c == ',')
+                .split([' ', ','])
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
@@ -343,6 +343,12 @@ fn make_name(base: &str, namespace: Option<&str>) -> String {
 /// Registry of loaded skills, indexed by name.
 pub struct SkillRegistry {
     skills: HashMap<String, Skill>,
+}
+
+impl Default for SkillRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SkillRegistry {

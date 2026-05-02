@@ -39,7 +39,7 @@ fn load_last_event(name: &str) -> Value {
     let last = text
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .last()
+        .next_back()
         .unwrap_or_else(|| panic!("fixture {} is empty", name));
     serde_json::from_str(last).unwrap_or_else(|e| panic!("parse {}: {}", path.display(), e))
 }

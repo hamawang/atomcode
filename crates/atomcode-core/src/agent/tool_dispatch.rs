@@ -86,7 +86,7 @@ impl AgentLoop {
                     // Extract full path from "Edited /path/to/file ..." or "Edited /path/to/file\n..."
                     let rest = &output[pos + 7..];
                     let full_path_end = rest
-                        .find(|c: char| c == ' ' || c == '\n' || c == '(')
+                        .find([' ', '\n', '('])
                         .unwrap_or(rest.len());
                     let full_path_str = rest[..full_path_end].trim();
                     if !full_path_str.is_empty() {
@@ -109,7 +109,7 @@ impl AgentLoop {
                     };
                     let rest = &output[pos + keyword_len..];
                     let full_path_end = rest
-                        .find(|c: char| c == ' ' || c == '\n' || c == '(')
+                        .find([' ', '\n', '('])
                         .unwrap_or(rest.len());
                     let full_path_str = rest[..full_path_end].trim();
                     if !full_path_str.is_empty() {

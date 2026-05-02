@@ -490,8 +490,8 @@ fn compress_turn(turn_num: usize, turn_msgs: &[Message]) -> String {
 
     for msg in turn_msgs {
         match (&msg.role, &msg.content) {
-            (Role::User, MessageContent::Text(s)) => {
-                if !s.starts_with('[') {
+            (Role::User, MessageContent::Text(s))
+                if !s.starts_with('[') => {
                     // skip system-injected messages
                     user_text = if s.chars().count() > 60 {
                         format!("{}...", s.chars().take(57).collect::<String>())
@@ -499,7 +499,6 @@ fn compress_turn(turn_num: usize, turn_msgs: &[Message]) -> String {
                         s.clone()
                     };
                 }
-            }
             (
                 _,
                 MessageContent::AssistantWithToolCalls {
@@ -552,8 +551,8 @@ fn compress_turn(turn_num: usize, turn_msgs: &[Message]) -> String {
                     }
                 }
             }
-            (Role::Assistant, MessageContent::Text(s)) => {
-                if assistant_text.is_empty() {
+            (Role::Assistant, MessageContent::Text(s))
+                if assistant_text.is_empty() => {
                     let trimmed = s.trim();
                     if !trimmed.is_empty() {
                         assistant_text = if trimmed.chars().count() > 80 {
@@ -563,7 +562,6 @@ fn compress_turn(turn_num: usize, turn_msgs: &[Message]) -> String {
                         };
                     }
                 }
-            }
             (_, MessageContent::ToolResult(r)) if !r.success => {
                 tools.push("FAILED".to_string());
             }
@@ -1278,7 +1276,7 @@ mod tests {
         let (msgs, _stats) = build_messages(&conv, "sys", 100000, "");
         let has_cold = msgs.iter().any(|m| {
             m.text()
-                .map_or(false, |t| t.contains("Earlier conversation history"))
+                .is_some_and(|t| t.contains("Earlier conversation history"))
         });
         assert!(has_cold, "Cold zone summary should appear in output");
     }
@@ -1416,7 +1414,7 @@ mod tests {
         // The newest turn's tool result must survive in full (not condensed).
         let newest_still_full = msgs
             .iter()
-            .any(|m| m.text().map_or(false, |t| t.contains(&"x".repeat(100))));
+            .any(|m| m.text().is_some_and(|t| t.contains(&"x".repeat(100))));
         assert!(
             newest_still_full,
             "Newest turn's full-size tool result must be preserved",

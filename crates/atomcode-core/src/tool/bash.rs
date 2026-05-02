@@ -863,14 +863,13 @@ fn check_destructive_command(command: &str) -> Option<String> {
     }
 
     // parallel rm
-    if first_token_matches(&cmd, &["parallel", "xargs"]) {
-        if cmd.contains("rm") || cmd.contains("/rm") {
+    if first_token_matches(&cmd, &["parallel", "xargs"])
+        && (cmd.contains("rm") || cmd.contains("/rm")) {
             return Some(format!(
                 "Destructive command detected: parallel execution of rm. Command: {}",
                 command
             ));
         }
-    }
 
     // --- Phase 2: Subshell execution detection ---
     let shell_interpreters = [
@@ -1094,7 +1093,7 @@ fn check_destructive_command(command: &str) -> Option<String> {
         cmd.split_whitespace().any(|tok| get_base_command(tok) == dl)
     });
     let pipes_to_shell = all_shells.iter().any(|&s| cmd.contains(&format!("| {}", s)))
-        || cmd.contains("| /bin/") && cmd.split('|').last().map(|s| s.contains("sh")).unwrap_or(false);
+        || cmd.contains("| /bin/") && cmd.split('|').next_back().map(|s| s.contains("sh")).unwrap_or(false);
 
     if uses_downloader && pipes_to_shell {
         return Some(format!(

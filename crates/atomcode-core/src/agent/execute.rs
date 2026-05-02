@@ -314,13 +314,11 @@ fn find_file(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
         .max_depth(Some(8))
         .build();
 
-    for entry in walker {
-        if let Ok(e) = entry {
-            if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                if let Some(fname) = e.path().file_name() {
-                    if fname.to_string_lossy() == name {
-                        return Some(e.into_path());
-                    }
+    for e in walker.flatten() {
+        if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            if let Some(fname) = e.path().file_name() {
+                if fname.to_string_lossy() == name {
+                    return Some(e.into_path());
                 }
             }
         }

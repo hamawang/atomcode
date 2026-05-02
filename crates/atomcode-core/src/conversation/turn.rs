@@ -255,7 +255,7 @@ mod tests {
         // (user, atc, tool, assistant).
         let mut msgs: Vec<Message> = Vec::new();
         for t in 0..3 {
-            msgs.push(Message::new(Role::User, &format!("task {}", t)));
+            msgs.push(Message::new(Role::User, format!("task {}", t)));
             msgs.push(Message {
                 role: Role::Assistant,
                 content: MessageContent::AssistantWithToolCalls {
@@ -276,7 +276,7 @@ mod tests {
                     success: true,
                 }),
             });
-            msgs.push(Message::new(Role::Assistant, &format!("done {}", t)));
+            msgs.push(Message::new(Role::Assistant, format!("done {}", t)));
         }
         assert_eq!(msgs.len(), 12);
 

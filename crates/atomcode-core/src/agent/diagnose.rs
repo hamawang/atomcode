@@ -79,7 +79,7 @@ impl AgentLoop {
                 .unwrap_or(false);
 
             if let Ok(output) = tokio::process::Command::new("grep")
-                .args(&[
+                .args([
                     "-i",
                     "-E",
                     "error|exception|fail|caused by",
@@ -112,7 +112,7 @@ impl AgentLoop {
             let spring_log = wd.join("backend/logs/spring.log");
             if spring_log.exists() {
                 if let Ok(output) = tokio::process::Command::new("tail")
-                    .args(&["-50", &spring_log.to_string_lossy()])
+                    .args(["-50", &spring_log.to_string_lossy()])
                     .output()
                     .await
                 {

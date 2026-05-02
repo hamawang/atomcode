@@ -1490,7 +1490,7 @@ impl AgentLoop {
                                     // Track files for discipline
                                     if let Some(pos) = output.find("Edited ") {
                                         let rest = &output[pos + 7..];
-                                        let fp_end = rest.find(|c: char| c == ' ' || c == '\n' || c == '(').unwrap_or(rest.len());
+                                        let fp_end = rest.find([' ', '\n', '(']).unwrap_or(rest.len());
                                         let fp = rest[..fp_end].trim();
                                         if !fp.is_empty() {
                                             *active_file = Some(PathBuf::from(fp));
@@ -1507,7 +1507,7 @@ impl AgentLoop {
                                             else if output[pos..].starts_with("Created new file ") { 17 }
                                             else { 6 };
                                         let rest = &output[pos + keyword_len..];
-                                        let fp_end = rest.find(|c: char| c == ' ' || c == '\n' || c == '(').unwrap_or(rest.len());
+                                        let fp_end = rest.find([' ', '\n', '(']).unwrap_or(rest.len());
                                         let fp = rest[..fp_end].trim();
                                         if !fp.is_empty() {
                                             *active_file = Some(PathBuf::from(fp));
@@ -1742,7 +1742,7 @@ impl AgentLoop {
 
                                 for plan_file in &plan_files {
                                     // Find this file in graph and get its dependencies
-                                    for (path, _) in &graph.file_symbols {
+                                    for path in graph.file_symbols.keys() {
                                         let basename = path
                                             .file_name()
                                             .map(|f| f.to_string_lossy().to_string())
@@ -2497,11 +2497,10 @@ impl AgentLoop {
                 }
             }
             // Track edited files
-            if r.success {
-                if !self.files_edited_this_turn.contains(&r.file_path) {
+            if r.success
+                && !self.files_edited_this_turn.contains(&r.file_path) {
                     self.files_edited_this_turn.push(r.file_path.clone());
                 }
-            }
         }
 
         if all_success {
@@ -2558,13 +2557,11 @@ fn find_file_recursive(dir: &std::path::Path, file_name: &str) -> Option<std::pa
         .max_depth(Some(10))
         .build();
 
-    for entry in walker {
-        if let Ok(e) = entry {
-            if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                if let Some(name) = e.path().file_name() {
-                    if name.to_string_lossy() == file_name {
-                        return Some(e.into_path());
-                    }
+    for e in walker.flatten() {
+        if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            if let Some(name) = e.path().file_name() {
+                if name.to_string_lossy() == file_name {
+                    return Some(e.into_path());
                 }
             }
         }

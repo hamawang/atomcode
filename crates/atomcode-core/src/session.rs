@@ -169,7 +169,7 @@ impl SessionManager {
         }
 
         let new_dir = Self::sessions_root_dir();
-        if new_dir.exists() && std::fs::read_dir(&new_dir).map_or(false, |mut d| d.next().is_some())
+        if new_dir.exists() && std::fs::read_dir(&new_dir).is_ok_and(|mut d| d.next().is_some())
         {
             return; // New location already has data, skip migration
         }
@@ -246,7 +246,7 @@ impl SessionManager {
         self.ensure_dir()?;
         let path = self.project_dir().join(format!("{}.json", session.id));
         let json = serde_json::to_string_pretty(session)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            .map_err(std::io::Error::other)?;
         std::fs::write(path, json)
     }
 
@@ -254,7 +254,7 @@ impl SessionManager {
     pub fn load(&self, id: &SessionId) -> std::io::Result<Session> {
         let path = self.project_dir().join(format!("{}.json", id));
         let json = std::fs::read_to_string(path)?;
-        serde_json::from_str(&json).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+        serde_json::from_str(&json).map_err(std::io::Error::other)
     }
 
     /// List all sessions for this project (metadata only).
@@ -268,7 +268,7 @@ impl SessionManager {
         for entry in std::fs::read_dir(project_dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().map_or(false, |ext| ext == "json") {
+            if path.extension().is_some_and(|ext| ext == "json") {
                 let file_size = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 if let Ok(json) = std::fs::read_to_string(&path) {
                     if let Ok(session) = serde_json::from_str::<Session>(&json) {
@@ -295,7 +295,7 @@ impl SessionManager {
     pub fn has_sessions(&self) -> bool {
         let project_dir = self.project_dir();
         project_dir.exists()
-            && std::fs::read_dir(project_dir).map_or(false, |mut d| d.next().is_some())
+            && std::fs::read_dir(project_dir).is_ok_and(|mut d| d.next().is_some())
     }
 
     /// Get the most recently updated session.
@@ -362,7 +362,7 @@ fn format_timestamp(ts: u64) -> String {
     let dt = Utc
         .timestamp_opt(ts as i64, 0)
         .single()
-        .unwrap_or_else(|| Utc::now());
+        .unwrap_or_else(Utc::now);
     dt.format("%Y%m%d-%H%M%S").to_string()
 }
 

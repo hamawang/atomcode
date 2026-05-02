@@ -408,7 +408,7 @@ impl GraphIndexer {
                                 && s.start_line <= call_line
                                 && call_line <= s.end_line
                         })
-                        .last()
+                        .next_back()
                         .map(|s| s.name.clone());
 
                     if let Some(caller_name) = caller_name {

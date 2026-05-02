@@ -354,7 +354,7 @@ async fn test_turn_runner_emits_text_delta_events() {
 
 #[tokio::test]
 async fn test_turn_runner_executes_tool_call() {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     tools.register(Box::new(EchoTool { name: "grep" })).await;
 
     let provider = MockProvider::with_tool_call("grep", r#"{"pattern":"foo"}"#);
@@ -384,7 +384,7 @@ async fn test_turn_runner_executes_tool_call() {
 
 #[tokio::test]
 async fn test_turn_runner_emits_tool_events() {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     tools.register(Box::new(EchoTool { name: "grep" })).await;
 
     let provider = MockProvider::with_tool_call("grep", r#"{"pattern":"foo"}"#);
@@ -485,7 +485,7 @@ async fn test_turn_runner_cancellation() {
 
 #[tokio::test]
 async fn test_turn_runner_auto_deny_blocks_dangerous_tool() {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     tools.register(Box::new(DangerousTool)).await;
 
     let provider = MockProvider::with_tool_call("dangerous", "{}");
@@ -515,7 +515,7 @@ async fn test_turn_runner_auto_deny_blocks_dangerous_tool() {
 
 #[tokio::test]
 async fn test_turn_runner_auto_bypass_allows_dangerous_tool() {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     tools.register(Box::new(DangerousTool)).await;
 
     let provider = MockProvider::with_tool_call("dangerous", "{}");
@@ -544,7 +544,7 @@ async fn test_turn_runner_auto_bypass_allows_dangerous_tool() {
 
 #[tokio::test]
 async fn test_turn_runner_interactive_approval_allow() {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     tools.register(Box::new(DangerousTool)).await;
 
     let (req_tx, mut req_rx) = mpsc::unbounded_channel();
@@ -584,7 +584,7 @@ async fn test_turn_runner_interactive_approval_allow() {
 
 #[tokio::test]
 async fn test_turn_runner_interactive_approval_deny() {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     tools.register(Box::new(DangerousTool)).await;
 
     let (req_tx, mut req_rx) = mpsc::unbounded_channel();
@@ -625,7 +625,7 @@ async fn test_turn_runner_interactive_approval_deny() {
 
 #[tokio::test]
 async fn test_turn_runner_uses_context_aware_approval() {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     tools.register(Box::new(ContextDangerousTool)).await;
 
     let provider = MockProvider::with_tool_call("context_dangerous", "{}");
@@ -727,7 +727,7 @@ fn test_check_turn_limit_zero_stops_immediately() {
 /// Must match the formula used by AgentLoop::check_turn_limit in
 /// agent/discipline.rs. If you change one, change both.
 fn check_turn_limit_impl(turn_count: usize, max_turns: Option<usize>) -> bool {
-    max_turns.map_or(false, |m| turn_count >= m)
+    max_turns.is_some_and(|m| turn_count >= m)
 }
 
 #[test]
@@ -742,7 +742,7 @@ fn test_discipline_reminder_triggers_every_4_steps() {
 }
 
 fn should_inject_reminder(tool_call_count: usize) -> bool {
-    tool_call_count > 0 && tool_call_count % 4 == 0
+    tool_call_count > 0 && tool_call_count.is_multiple_of(4)
 }
 
 // ===========================================================================
@@ -807,7 +807,7 @@ async fn test_turn_runner_adds_assistant_message_on_text_response() {
 
 #[tokio::test]
 async fn test_turn_runner_adds_tool_call_and_result_messages() {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     tools.register(Box::new(EchoTool { name: "grep" })).await;
 
     let provider = MockProvider::with_tool_call("grep", "{}");
@@ -842,7 +842,7 @@ async fn test_turn_runner_adds_tool_call_and_result_messages() {
 /// conversation (AssistantWithToolCalls → matching ToolResult).
 #[tokio::test]
 async fn test_tool_result_content_in_llm_context() {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     tools.register(Box::new(EchoTool { name: "grep" })).await;
 
     let provider = MockProvider::with_tool_call("grep", r#"{"pattern":"foo"}"#);
@@ -918,7 +918,7 @@ async fn test_tool_result_content_in_llm_context() {
 /// with correct call_id linkage in the conversation.
 #[tokio::test]
 async fn test_multiple_tool_calls_results_in_context() {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     tools.register(Box::new(EchoTool { name: "grep" })).await;
     tools.register(Box::new(EchoTool { name: "read_file" })).await;
 
@@ -1009,7 +1009,7 @@ async fn test_multiple_tool_calls_results_in_context() {
 /// (with success=false), so the LLM knows the tool was denied and can adjust.
 #[tokio::test]
 async fn test_denied_tool_result_in_llm_context() {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     tools.register(Box::new(DangerousTool)).await;
 
     let provider = MockProvider::with_tool_call("dangerous", "{}");
@@ -1104,7 +1104,7 @@ async fn test_empty_turn_reminder_is_noop() {
 /// ToolRegistry should return definitions in stable (sorted) order.
 #[tokio::test]
 async fn test_tool_registry_stable_order() {
-    let mut registry = ToolRegistry::new();
+    let registry = ToolRegistry::new();
     // Register in reverse alphabetical order
     registry.register(Box::new(EchoTool { name: "write_file" })).await;
     registry.register(Box::new(EchoTool { name: "bash" })).await;
@@ -1408,7 +1408,7 @@ mod telemetry_tests {
 
     #[tokio::test]
     async fn turn_emits_llm_chat_with_tool_calls_count() {
-        let mut tools = ToolRegistry::new();
+        let tools = ToolRegistry::new();
         tools.register(Box::new(EchoTool { name: "echo" }));
 
         let (mut runner, captured) = make_runner_with_telemetry(

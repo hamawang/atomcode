@@ -676,7 +676,7 @@ fn test_depth_limit_respected() {
     let names = ["a", "b", "c", "d", "e", "f"];
     let mut ids = Vec::new();
     for (i, name) in names.iter().enumerate() {
-        let sym = make_test_symbol(&file, name, (i * 10 + 1) as usize);
+        let sym = make_test_symbol(&file, name, ((i * 10 + 1)));
         ids.push(sym.id);
         graph.add_symbol(sym);
     }
