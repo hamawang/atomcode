@@ -11,8 +11,10 @@ use uuid::Uuid;
 
 // ---------- SessionMode ----------
 
+// Like Java Lombok @Data + Jackson annotations
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
+// Like Java enum: TUI vs headless mode
 pub enum SessionMode {
     Headless,
     Tui,
@@ -20,7 +22,9 @@ pub enum SessionMode {
 
 // ---------- Envelope (common to every event) ----------
 
+// Like Java Lombok @Data + Jackson annotations
 #[derive(Debug, Clone, Serialize)]
+// Like Java class: common envelope fields shared by all events
 pub struct Envelope {
     pub device_id: Uuid,
     pub launch_id: Uuid,
@@ -51,6 +55,7 @@ pub struct Envelope {
 }
 
 #[derive(Debug, Clone, Serialize)]
+// Like Java class: repository origin information
 pub struct RepoOrigin {
     pub host: RepoHost,
     pub has_git: bool,
@@ -58,6 +63,7 @@ pub struct RepoOrigin {
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
+// Like Java enum: known repository hosting services
 pub enum RepoHost {
     Gitcode,
     Atomgit,
@@ -69,6 +75,7 @@ pub enum RepoHost {
 
 // ---------- Event payloads ----------
 
+// Like Java enum: coding plan execution result
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CodingplanResult {
@@ -78,6 +85,7 @@ pub enum CodingplanResult {
 
 // ---------- The Event enum (6 variants) ----------
 
+// Like Java Jackson @JsonTypeInfo annotated class hierarchy (tagged union via event_id)
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event_id", rename_all = "snake_case")]
 pub enum Event {
@@ -132,6 +140,7 @@ pub enum Event {
 
 // ---------- Record (wire format) ----------
 
+// Like Java class: combines Envelope + Event into one flattened JSON object (wire format)
 #[derive(Debug, Clone, Serialize)]
 pub struct Record {
     #[serde(flatten)]

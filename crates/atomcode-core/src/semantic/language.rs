@@ -2,7 +2,9 @@ use std::path::Path;
 use tree_sitter::Language;
 
 /// Supported languages with their tree-sitter grammars.
+// Like Java Lombok @Data: auto-generates Debug, Clone, Copy, Eq, Hash
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+// Like Java enum: Lang (language variants with associated grammar)
 pub enum Lang {
     Rust,
     Python,
@@ -19,10 +21,11 @@ pub enum Lang {
     Vue,
 }
 
+// Like Java enum method: Lang grammar lookup
 impl Lang {
     /// Get the tree-sitter Language grammar for this language.
     pub fn grammar(&self) -> Language {
-        match self {
+        match self { // Like Java switch expression (exhaustive) — every variant must be handled
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
             Lang::Python => tree_sitter_python::LANGUAGE.into(),
             Lang::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
@@ -86,9 +89,9 @@ pub struct LanguageRegistry;
 
 impl LanguageRegistry {
     /// Detect language from file path extension.
-    pub fn detect(path: &Path) -> Option<Lang> {
-        let ext = path.extension()?.to_str()?;
-        match ext {
+    pub fn detect(path: &Path) -> Option<Lang> { // Like Java Optional<Lang>
+        let ext = path.extension()?.to_str()?; // Like Java: throw on error (? propagates None)
+        match ext { // Like Java switch expression (exhaustive)
             "rs" => Some(Lang::Rust),
             "py" | "pyi" => Some(Lang::Python),
             "js" | "mjs" | "cjs" => Some(Lang::JavaScript),

@@ -2,15 +2,18 @@
 
 use std::fs;
 use std::io;
+// Like Java: PathBuf ≈ java.nio.file.Path — owned, mutable filesystem path (cross-platform)
 use std::path::PathBuf;
 
 pub const HISTORY_MAX: usize = 1000;
 
+// Like Java: struct ≈ final data class — PathBuf ≈ Path, Vec<String> ≈ ArrayList<String>
 pub struct History {
     path: PathBuf,
     entries: Vec<String>,
 }
 
+// Like Java: impl block ≈ class body — methods on struct; load ≈ static factory method
 impl History {
     pub fn load<P: Into<PathBuf>>(path: P) -> Self {
         let path = path.into();
@@ -34,6 +37,7 @@ impl History {
     /// Default history path: `~/.atomcode/history` on Unix,
     /// `%USERPROFILE%\.atomcode\history` on Windows (or a tempdir
     /// fallback if home is unknown).
+    // Like Java: Option<PathBuf> ≈ Optional<Path> — Some(path) or None if home dir can't be determined
     pub fn default_path() -> Option<PathBuf> {
         Some(crate::platform::history_path())
     }
@@ -42,6 +46,7 @@ impl History {
         &self.entries
     }
 
+    // Like Java: String ≈ java.lang.String (owned, heap-allocated) — &str (.trim()) ≈ CharSequence view (borrowed slice)
     pub fn push(&mut self, line: String) {
         if line.trim().is_empty() {
             return;
@@ -63,6 +68,7 @@ impl History {
         // JSON-encode each entry so multi-line submissions survive the
         // round-trip. A raw `entries.join("\n")` would split a single
         // `"1\n2\n3"` entry into three on the next `load()`.
+        // Like Java: String ≈ java.lang.String — collector pipeline here mirrors Stream.collect()
         let contents: String = self
             .entries
             .iter()

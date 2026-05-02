@@ -1,3 +1,4 @@
+// Like Java: checked exception (or Result<T,E>)
 use anyhow::Result;
 use async_trait::async_trait;
 use ignore::WalkBuilder;
@@ -7,11 +8,15 @@ use serde_json::json;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: class (unit struct — stateless singleton)
 pub struct GrepTool;
 
+// Like Java: @Annotation / Lombok
 #[derive(Deserialize)]
+// Like Java: class (DTO / record)
 struct GrepArgs {
     pattern: String,
+    // Like Java: Optional<String>
     path: Option<String>,
     #[serde(default = "default_max_results")]
     max_results: usize,
@@ -26,7 +31,9 @@ fn default_max_results() -> usize {
     50
 }
 
+// Like Java: async proxy / @FunctionalInterface
 #[async_trait]
+// Like Java: implements Tool interface
 impl Tool for GrepTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -83,10 +90,12 @@ impl Tool for GrepTool {
         }
     }
 
+    // Like Java: CompletableFuture<ToolResult> execute()
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: GrepArgs = serde_json::from_str(args)?;
         let path = parsed.path.as_deref().unwrap_or(".");
 
+        // Like Java: readLock.lock(); future.get() — RwLock read + .await
         let wd = ctx.working_dir.read().await.clone();
 
         // Graph enhancement: build a short header when pattern looks like an
@@ -152,6 +161,7 @@ impl Tool for GrepTool {
             .git_exclude(true)
             .build();
 
+        // Like Java: new ArrayList<String>()
         let mut matches: Vec<String> = Vec::new();
         let mut files_searched = 0usize;
         let mut match_count = 0usize;
@@ -180,15 +190,18 @@ impl Tool for GrepTool {
             }
 
             // Read file (skip binary)
+            // Like Java: try { ... } catch (IOException) { continue; }
             let content = match std::fs::read_to_string(file_path) {
                 Ok(c) => c,
                 Err(_) => continue, // binary or unreadable
             };
 
             files_searched += 1;
+            // Like Java: Arrays.asList(String.split("\\n"))
             let lines: Vec<&str> = content.lines().collect();
 
             // Find matching lines
+            // Like Java: new ArrayList<Integer>()
             let mut file_matches: Vec<usize> = Vec::new();
             for (i, line) in lines.iter().enumerate() {
                 if re.is_match(line) {
@@ -209,6 +222,7 @@ impl Tool for GrepTool {
                 .unwrap_or(file_path)
                 .to_string_lossy();
 
+            // Like Java: new HashSet<Integer>()
             let mut shown: std::collections::HashSet<usize> = std::collections::HashSet::new();
             for &match_line in &file_matches {
                 let start = match_line.saturating_sub(context_lines);
@@ -241,8 +255,10 @@ impl Tool for GrepTool {
         }
 
         // Annotate matching lines with enclosing function name (tree-sitter)
+        // Like Java: synchronized (mutex) { ... }; future.get()
         let mut searcher = ctx.semantic.lock().await;
         let mut annotated: Vec<String> = Vec::new();
+        // Like Java: new HashMap<String, ArrayList<Symbol>>()
         let mut sym_cache: std::collections::HashMap<String, Vec<crate::semantic::Symbol>> =
             std::collections::HashMap::new();
 
@@ -251,6 +267,7 @@ impl Tool for GrepTool {
             if parts.len() >= 3 {
                 if let Ok(line_no) = parts[1].parse::<usize>() {
                     let file = parts[0];
+                    // Like Java: java.nio.file.Path (PathBuf = mutable Path)
                     let abs_file = if std::path::Path::new(file).is_absolute() {
                         std::path::PathBuf::from(file)
                     } else {
@@ -301,10 +318,12 @@ impl Tool for GrepTool {
     }
 }
 
+// Like Java: helper method on class (not trait impl)
 impl GrepTool {
     /// Build a short graph-based header for the grep output.
     /// Returns None if graph is not ready, no identifier is extractable,
     /// or no symbols match.
+    // Like Java: private CompletableFuture<String> buildGraphHeader()
     async fn build_graph_header(
         &self,
         pattern: &str,
@@ -312,6 +331,7 @@ impl GrepTool {
         wd: &std::path::Path,
     ) -> Option<String> {
         let query_word = extract_graph_candidates(pattern)?;
+        // Like Java: readLock.lock().get()
         let graph = ctx.graph.read().await;
         if !graph.is_ready() {
             return None;

@@ -11,6 +11,7 @@ use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 /// Shared with `agent::tool_dispatch` so its first-read heuristic stays aligned.
 pub(crate) const SKELETON_LINE_THRESHOLD: usize = 300;
 
+// Like Java: a stateless singleton service class
 pub struct ReadFileTool;
 
 /// Deserialize a number that may arrive as a float string (weak models often send "50.0" instead of 50).
@@ -60,6 +61,7 @@ where
     deserializer.deserialize_any(V)
 }
 
+// Like Java: @Data DTO class with optional fields (Optional<Integer>)
 #[derive(Deserialize)]
 struct ReadFileArgs {
     file_path: String,
@@ -69,7 +71,9 @@ struct ReadFileArgs {
     limit: Option<usize>,
 }
 
+// Like Java: @Override with @Async — implements Tool interface
 #[async_trait]
+// Like Java: class ReadFileTool implements Tool
 impl Tool for ReadFileTool {
     fn definition(&self) -> ToolDef {
         ToolDef {

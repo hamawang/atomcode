@@ -1,6 +1,8 @@
 use super::*;
 
+// Like Java: class methods / implements (AgentLoop service initializer — /cd handler)
 impl AgentLoop {
+    // Like Java: returns CompletableFuture (async fn — changes working directory, reloads skills, graph, env)
     pub(crate) async fn change_dir(&mut self, path: &str) {
         let new_path = if path.starts_with('/') {
             std::path::PathBuf::from(path)

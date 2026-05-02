@@ -29,10 +29,13 @@ use std::io::Write as _;
 /// / italic is a future concern — adding fields is the mechanical part,
 /// but every field widens the diff equality surface and the SGR state
 /// machine's emit path, so we don't preemptively carry what we don't use.
+// Like Java: class (style bag / value object — Lombok @Data + @Builder)
+// Like Java: #[derive(Debug, Clone, Default, PartialEq, Eq)] = Lombok @ToString @Data @NoArgsConstructor @EqualsAndHashCode
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CellStyle {
     /// Foreground colour via crossterm SGR. `None` = terminal default
     /// foreground (emitted as `\x1b[39m` by the serialiser).
+    // Like Java: Optional<Color> fg; (None = Optional.empty() = terminal default)
     pub fg: Option<Color>,
     /// SGR bold (`\x1b[1m` / `\x1b[22m`).
     pub bold: bool,
@@ -51,17 +54,8 @@ pub struct CellStyle {
 /// One screen cell: glyph + its visual attributes. Cell equality is
 /// byte-perfect — two cells are equal iff their serialised bytes
 /// would be identical, which is the invariant the diff relies on.
-///
-/// `width` is the **display width** in terminal columns: 1 for ASCII
-/// and other narrow glyphs, 2 for CJK / emoji / other wide glyphs,
-/// and 0 for **continuation cells** — placeholder cells that follow a
-/// wide glyph to keep the invariant `cell_index == terminal_column`.
-/// Without continuation cells, typing "你是谁" (3 wide chars = 6 cols)
-/// into a row model that tracked only char count (3 cells) would emit
-/// patches at model cols 5/6/7 while the terminal had just advanced
-/// to actual col 11 after the first `你`, overwriting each preceding
-/// glyph's right half with the next glyph — the "you3-type-shows-only-
-/// last-char" bug.
+/// ...
+// Like Java: class (terminal pixel — char + style bag; like java.awt.image.Pixel + attributes)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cell {
     pub ch: char,
@@ -69,6 +63,7 @@ pub struct Cell {
     pub width: u8,
 }
 
+// Like Java: default constructor / factory (Default trait = @NoArgsConstructor)
 impl Default for Cell {
     /// Default blank cell = ASCII space, width 1, default style.
     fn default() -> Self {
@@ -159,6 +154,7 @@ pub fn push_str_cells(row: &mut Vec<Cell>, s: &str, style: &CellStyle) {
 /// (row, col)". Multiple adjacent patches with the same style serialise
 /// into one cursor move + a run of characters, so small clusters stay
 /// cheap. Rows/cols are 1-indexed to match ANSI (`\x1b[row;col H`).
+// Like Java: class (diff change record — like a Git diff hunk entry for terminal cells)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Patch {
     pub row: u16,

@@ -1,7 +1,9 @@
 // crates/atomcode-tuix/src/commands.rs
+// Like Java: Lombok @Data @Builder — auto-generates Debug, Clone, Copy implementations
 #[derive(Debug, Clone, Copy)]
+// Like Java: immutable data class / record with static String fields
 pub struct Command {
-    pub name: &'static str,
+    pub name: &'static str, // Like Java: compile-time String constant (lives in binary's static data)
     pub desc: &'static str,
     /// Commands that are *useless* without an argument (e.g. `/background <task>`).
     /// When the slash-menu Enter handler sees one, it auto-completes the name
@@ -12,10 +14,12 @@ pub struct Command {
     pub needs_args: bool,
 }
 
+// Like Java: registry/manager class holding a static command list
 pub struct CommandRegistry {
     commands: &'static [Command],
 }
 
+// Like Java: class method implementation for CommandRegistry
 impl CommandRegistry {
     pub fn builtin() -> Self {
         Self {
@@ -27,7 +31,7 @@ impl CommandRegistry {
         self.commands
     }
 
-    pub fn find(&self, name: &str) -> Option<Command> {
+    pub fn find(&self, name: &str) -> Option<Command> { // Like Java: Optional<Command> return
         // Built-in command names are all ASCII, so an ASCII
         // case-insensitive match is equivalent to a Unicode-correct
         // one here. `/SESSION` resolves to the same `session` entry
@@ -38,7 +42,7 @@ impl CommandRegistry {
             .copied()
     }
 
-    pub fn matching_prefix(&self, prefix: &str) -> Vec<Command> {
+    pub fn matching_prefix(&self, prefix: &str) -> Vec<Command> { // Like Java: ArrayList<Command> return
         let prefix_lower = prefix.to_ascii_lowercase();
         self.commands
             .iter()
@@ -47,7 +51,7 @@ impl CommandRegistry {
             .collect()
     }
 
-    pub fn help_text(&self) -> String {
+    pub fn help_text(&self) -> String { // Like Java: returns a mutable String (heap-allocated, growable)
         let max_name = self
             .commands
             .iter()
@@ -67,6 +71,7 @@ impl CommandRegistry {
     }
 }
 
+// Like Java: static final Command[] BUILTIN_COMMANDS (compile-time constant array)
 const BUILTIN_COMMANDS: &[Command] = &[
     Command {
         name: "codingplan",
@@ -247,9 +252,10 @@ const BUILTIN_COMMANDS: &[Command] = &[
 
 /// A completion candidate for slash-command Tab completion, merging built-in
 /// and user-defined custom commands.
+// Like Java: Lombok @Data — auto-generates Debug, Clone
 #[derive(Debug, Clone)]
 pub struct CompletionCandidate {
-    pub name: String,
+    pub name: String, // Like Java: String (owned, heap-allocated)
     pub description: String,
     pub is_custom: bool,
 }
@@ -261,7 +267,7 @@ pub struct CompletionCandidate {
 pub fn complete_commands(
     prefix: &str,
     custom_names: &[(String, String)],
-) -> Vec<CompletionCandidate> {
+) -> Vec<CompletionCandidate> { // Like Java: ArrayList<CompletionCandidate> return type
     let prefix = prefix.strip_prefix('/').unwrap_or(prefix);
     let mut candidates = Vec::new();
     for cmd in BUILTIN_COMMANDS {
@@ -295,7 +301,7 @@ pub fn complete_commands(
 /// whitespace or end-of-input. `/Users/me`, `/tmp`, `/https://...`,
 /// `/path/with/mixed/字符` all fail the shape test and fall through to
 /// agent dispatch.
-pub fn parse_slash_line(s: &str) -> Option<(&str, &str)> {
+pub fn parse_slash_line(s: &str) -> Option<(&str, &str)> { // Like Java: Optional<Pair<String,String>> — None means "not a command"
     let rest = s.strip_prefix('/')?;
     // Allow `:` in command names so namespaced skills like
     // `/skills:brainstorming` (loose skill, atomcode prefix) and
@@ -310,7 +316,7 @@ pub fn parse_slash_line(s: &str) -> Option<(&str, &str)> {
     }
     let name = &rest[..name_end];
     let after = &rest[name_end..];
-    match after.chars().next() {
+    match after.chars().next() { // Like Java: switch expression with pattern matching
         None => Some((name, "")),
         Some(c) if c.is_whitespace() => Some((name, after.trim_start())),
         // Non-space follow-on (`/`, `.`, etc.) means the `/` was

@@ -8,6 +8,7 @@
 // EditPick, DeletePick, SetDefaultPick) reuse the `MenuPayload` footer
 // palette. Esc cancels at any point.
 
+// Like Java: Result<T, E> ≈ checked-exception-as-a-type — like `T throws E` in method signatures
 use anyhow::Result;
 use atomcode_core::config::provider::ProviderConfig;
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -18,6 +19,7 @@ use crate::input::key_action::classify;
 use crate::render::{MenuPayload, Renderer, UiLine};
 use crate::state::UiState;
 
+// Like Java: enum variants with fields ≈ sealed class hierarchy — each arm is a distinct state that can hold data
 pub enum ProviderWizard {
     /// Initial picker: Add / Edit / Delete / Set Default.
     MainMenu { selected: usize },
@@ -52,6 +54,7 @@ pub enum ProviderWizard {
     },
 }
 
+// Like Java: #[derive] auto-generates trait implementations — comparable to Lombok annotations
 #[derive(Clone, Copy, Debug)]
 pub enum WizardStep {
     Name,
@@ -61,6 +64,7 @@ pub enum WizardStep {
     Model,
 }
 
+// Like Java: struct ≈ final data class with all-public fields — String ≈ java.lang.String (UTF-8 owned)
 #[derive(Clone, Debug, Default)]
 pub struct DraftProvider {
     pub name: String,
@@ -70,6 +74,7 @@ pub struct DraftProvider {
     pub model: String,
 }
 
+// Like Java: impl block ≈ class body — methods are like member functions
 impl DraftProvider {
     /// Merge this draft onto `base` — empty fields leave `base` untouched.
     /// Used by Edit so an empty Enter at a prompt keeps the existing value.
@@ -78,6 +83,7 @@ impl DraftProvider {
             base.provider_type = self.provider_type.clone();
         }
         if !self.base_url.is_empty() {
+            // Like Java: Option<String> ≈ Optional<String> — Some(x) wraps a value, None is empty
             base.base_url = Some(self.base_url.clone());
         }
         if !self.api_key.is_empty() {
@@ -160,6 +166,7 @@ fn handle_key(
     // Take the current state out so we can move fields; put it back
     // (or replace it) before returning Continue.
     let current = std::mem::replace(wizard, ProviderWizard::MainMenu { selected: 0 });
+    // Like Java: match on enum ≈ pattern-matching switch — each variant destructures its fields
     match current {
         // ── Menu states: Up / Down / Enter navigate; others ignored. ──
         ProviderWizard::MainMenu { mut selected } => {
@@ -176,6 +183,7 @@ fn handle_key(
                     *wizard = ProviderWizard::MainMenu { selected };
                 }
                 KeyCode::Enter => {
+                    // Like Java: Vec<String> ≈ ArrayList<String> — heap-allocated, resizable list
                     let providers: Vec<String> = {
                         let mut v: Vec<String> = ctx.config.providers.keys().cloned().collect();
                         v.sort();
@@ -444,6 +452,7 @@ fn handle_key(
                     }
                     None => {
                         // Commit edit: merge draft onto existing provider.
+                        // Like Java: if let ≈ pattern-match with single-arm — like Optional.ifPresent()
                         if let Some(existing) = ctx.config.providers.get_mut(&target) {
                             draft.apply_onto(existing);
                         }

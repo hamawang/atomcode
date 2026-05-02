@@ -7,17 +7,19 @@ pub const THINK_BUF_MAX: usize = 64 * 1024; // 64KB cap to prevent OOM
 pub struct ThinkStripper {
     /// Holds text that MIGHT be the start of a tag but we can't yet tell.
     /// Only contains bytes at char boundaries.
-    carry: String,
+    carry: String, // Like Java: StringBuilder (growable buffer)
     /// When true, we're inside a <think*> block and waiting for </>.
     inside: bool,
 }
 
+// Like Java: default constructor (provides new() with empty state)
 impl Default for ThinkStripper {
     fn default() -> Self {
         Self::new()
     }
 }
 
+// Like Java: class methods for ThinkStripper
 impl ThinkStripper {
     pub fn new() -> Self {
         Self {
@@ -65,6 +67,7 @@ impl ThinkStripper {
         loop {
             if self.inside {
                 // Look for closing tag.
+                // Like Java: switch expression with pattern matching on enum variants
                 match find_close_tag(&self.carry) {
                     Some((_close_start, close_end)) => {
                         self.carry.drain(..close_end);
@@ -83,6 +86,7 @@ impl ThinkStripper {
                     }
                 }
             } else {
+                // Like Java: switch expression with pattern matching on enum variants
                 match find_open_tag(&self.carry) {
                     TagScan::None => {
                         out.push_str(&self.carry);
@@ -105,6 +109,7 @@ impl ThinkStripper {
     }
 }
 
+// Like Java: enum — but Rust enums can carry data (Complete holds a tuple, PartialAt holds a usize)
 enum TagScan {
     None,
     Complete { start: usize, end: usize },
@@ -171,13 +176,14 @@ fn parse_open_tag(s: &str) -> Option<usize> {
 }
 
 /// Find the next `</think>` or `</thinking>` close tag (case-insensitive).
+// Like Java: Optional<Pair<Integer,Integer>> — None means no close tag found
 fn find_close_tag(s: &str) -> Option<(usize, usize)> {
     let lower: String = s.chars().map(|c| c.to_ascii_lowercase()).collect();
     let p1 = lower
         .find("</thinking>")
         .map(|p| (p, p + "</thinking>".len()));
     let p2 = lower.find("</think>").map(|p| (p, p + "</think>".len()));
-    match (p1, p2) {
+    match (p1, p2) { // Like Java: switch with tuple destructuring on two Optional values
         (Some(a), Some(b)) => Some(if a.0 < b.0 { a } else { b }),
         (Some(a), None) => Some(a),
         (None, Some(b)) => Some(b),

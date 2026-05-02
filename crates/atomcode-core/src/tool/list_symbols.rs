@@ -1,3 +1,4 @@
+// Like Java: checked exception (or Result<T,E>)
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -5,14 +6,19 @@ use serde_json::json;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: class (unit struct — stateless singleton)
 pub struct ListSymbolsTool;
 
+// Like Java: @Annotation / Lombok
 #[derive(Deserialize)]
+// Like Java: class (DTO / record)
 struct ListSymbolsArgs {
     file_path: String,
 }
 
+// Like Java: async proxy / @FunctionalInterface
 #[async_trait]
+// Like Java: implements Tool interface
 impl Tool for ListSymbolsTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -55,8 +61,10 @@ impl Tool for ListSymbolsTool {
         }
     }
 
+    // Like Java: CompletableFuture<ToolResult> execute()
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: ListSymbolsArgs = serde_json::from_str(args)?;
+        // Like Java: readLock.lock(); future.get() — RwLock read + .await
         let working_dir = ctx.working_dir.read().await.clone();
         let path = match super::inspect_path_access(&parsed.file_path, &working_dir) {
             Ok(access) => access.path,
@@ -77,8 +85,11 @@ impl Tool for ListSymbolsTool {
             });
         }
 
+        // Like Java: synchronized (mutex) { ... }; future.get()
         let mut searcher = ctx.semantic.lock().await;
+        // Like Java: switch expression (on Optional)
         match searcher.list_symbols(&path) {
+            // Like Java: Optional with filter predicate
             Some(symbols) if symbols.is_empty() => Ok(ToolResult {
                 call_id: String::new(),
                 output: format!("No symbols found in {}", parsed.file_path),

@@ -8,6 +8,7 @@
 use serde::Deserialize;
 
 /// `POST /api/v5/coding-plan/claim` response.
+// Like Java: struct with #[derive(Deserialize)] — Rust DTO for JSON deserialization, equivalent to Jackson @JsonProperty annotated Java record
 #[derive(Debug, Clone, Deserialize)]
 pub struct ClaimResponse {
     pub success: bool,
@@ -17,6 +18,7 @@ pub struct ClaimResponse {
 }
 
 /// `GET /api/v5/coding-plan/models` element.
+// Like Java: struct — DTO with #[serde(default)] fields to tolerate missing/null JSON values (like Jackson's @JsonInclude / @JsonProperty defaultValue)
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelEntry {
     #[serde(default)]
@@ -32,6 +34,8 @@ pub struct ModelEntry {
 }
 
 /// `GET /api/v5/coding-plan/status` response envelope.
+// Like Java: struct with Option<PlanInfo> — Option ~= Java's Optional for safely handling null/unset fields from JSON
+// Like Java: Option<String> — nullable temporal fields, safe alternative to @Nullable String in Java
 #[derive(Debug, Clone, Deserialize)]
 pub struct StatusResponse {
     /// Current CodingPlan summary. `None` when the user hasn't claimed
@@ -51,6 +55,7 @@ pub struct StatusResponse {
 }
 
 /// CodingPlan entitlement summary (inside `StatusResponse`).
+// Like Java: struct — DTO with all #[serde(default)] fields for resilient JSON deserialization (like Jackson's lenient deserialization)
 #[derive(Debug, Clone, Deserialize)]
 pub struct PlanInfo {
     #[serde(default)]
@@ -70,6 +75,7 @@ pub struct PlanInfo {
 }
 
 /// Rolling-window usage stats (inside `StatusResponse`).
+// Like Java: struct — DTO with impl block for behavior, equivalent to Java's domain object with business methods on a DTO
 #[derive(Debug, Clone, Deserialize)]
 pub struct UsageInfo {
     #[serde(default)]
@@ -94,6 +100,7 @@ pub struct UsageInfo {
     pub usage_status_desc: String,
 }
 
+// Like Java: impl — Rust method block on a data struct (separate from definition). String return ~= Java's String but Rust's is always UTF-8.
 impl UsageInfo {
     /// One-line description of the current window's usage, intended
     /// for the `Usage:` prefix on `/status` and `/codingplan` output.

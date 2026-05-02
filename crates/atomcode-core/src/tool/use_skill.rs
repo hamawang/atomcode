@@ -1,3 +1,4 @@
+// Like Java: java.util.concurrent.locks.ReentrantReadWriteLock — Arc = shared ownership, RwLock = read-write lock
 use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
@@ -14,17 +15,23 @@ use crate::skill::SkillRegistry;
 /// The skill content is returned as the tool result, which the LLM reads and
 /// then follows using its regular tools — no sub-agent needed.
 pub struct UseSkillTool {
+    // Like Java: AtomicReference<ReadWriteLock<SkillRegistry>> — thread-safe shared state
     pub registry: Arc<RwLock<SkillRegistry>>,
 }
 
+// Like Java: @JsonDeserialize — Jackson annotation for automatic deserialization
 #[derive(Deserialize)]
+// Like Java: POJO/DTO class for JSON deserialization
 struct UseSkillArgs {
+    // Like Java: String — owned UTF-8 text
     name: String,
     #[serde(default)]
     arguments: String,
 }
 
+// Like Java: @FunctionalInterface with default methods — enables async trait methods
 #[async_trait]
+// Like Java: class UseSkillTool implements Tool interface
 impl Tool for UseSkillTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -56,7 +63,9 @@ impl Tool for UseSkillTool {
         ApprovalRequirement::AutoApprove
     }
 
+    // Like Java: CompletableFuture<ToolResult> execute(String args, ToolContext ctx)
     async fn execute(&self, args: &str, _ctx: &ToolContext) -> Result<ToolResult> {
+        // Like Java: Jackson ObjectMapper.readValue(args, UseSkillArgs.class)
         let parsed: UseSkillArgs = serde_json::from_str(args)?;
 
         let expanded = {
@@ -72,6 +81,7 @@ impl Tool for UseSkillTool {
                 }
             });
 
+            // Like Java: switch expression with exhaustive case matching (Some/None)
             match skill {
                 Some(skill) => {
                     if skill.disable_model_invocation {
@@ -87,6 +97,7 @@ impl Tool for UseSkillTool {
                     skill.expand(&parsed.arguments, "")
                 }
                 None => {
+                    // Like Java: ArrayList<String> — collecting available skill names
                     let available: Vec<String> = registry
                         .invocable_by_llm()
                         .map(|s| s.name.clone())

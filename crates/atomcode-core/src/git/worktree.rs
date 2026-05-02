@@ -3,22 +3,25 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 
+// Like Java class: Worktree (data class for git worktree metadata)
 pub struct Worktree {
     pub path: PathBuf,
     pub branch: String,
     pub base_branch: String,
 }
 
+// Like Java class: WorktreeManager (service class for git worktree operations)
 pub struct WorktreeManager {
     repo_root: PathBuf,
 }
 
+// Like Java class method: WorktreeManager constructor + operations
 impl WorktreeManager {
     pub fn new(repo_root: PathBuf) -> Self {
         Self { repo_root }
     }
 
-    pub fn from_dir(dir: PathBuf) -> Result<Self> {
+    pub fn from_dir(dir: PathBuf) -> Result<Self> { // Like Java checked exception — returns Err on failure
         let output = Command::new("git")
             .args(["rev-parse", "--show-toplevel"])
             .current_dir(&dir)
@@ -37,7 +40,7 @@ impl WorktreeManager {
     }
 
     /// Create a new worktree with a new branch based on `base`.
-    pub fn create(&self, branch: &str, base: &str) -> Result<Worktree> {
+    pub fn create(&self, branch: &str, base: &str) -> Result<Worktree> { // Like Java checked exception — returns Err on failure
         let worktree_dir = self.worktree_base_dir();
         std::fs::create_dir_all(&worktree_dir)?;
         let worktree_path = worktree_dir.join(branch);
@@ -69,7 +72,7 @@ impl WorktreeManager {
     }
 
     /// List all worktrees with branch name, path, and change status.
-    pub fn list(&self) -> Result<Vec<(String, PathBuf, bool)>> {
+    pub fn list(&self) -> Result<Vec<(String, PathBuf, bool)>> { // Like Java ArrayList<Triple<String, Path, Boolean>>, checked exception
         let output = Command::new("git")
             .args(["worktree", "list", "--porcelain"])
             .current_dir(&self.repo_root)

@@ -45,6 +45,7 @@ pub use resolver::for_provider;
 
 /// Per-session context construction strategy. Selected once at
 /// `AgentLoop::new` via [`for_provider`] and rebuilt on `ReloadConfig`.
+// Like Java interface: CtxBuilder (Strategy pattern — each provider gets its own impl)
 pub trait CtxBuilder: Send + Sync {
     /// Build the messages array to send to the LLM for this turn.
     ///
@@ -63,11 +64,11 @@ pub trait CtxBuilder: Send + Sync {
     ///   it as its own System message to keep the stable prefix clean.
     ///   Pass `""` when no reminder applies.
     fn build_messages(
-        &self,
+        &self, // Like Java 'this' reference
         conv: &Conversation,
         system_prompt: &str,
         turn_reminder: &str,
-    ) -> (Vec<Message>, ContextStats);
+    ) -> (Vec<Message>, ContextStats); // Like Java ArrayList<Message>
 
     /// Whether the conversation should be compressed. Default: never.
     fn needs_compression(&self, _conv: &Conversation, _system_tokens: usize) -> bool {

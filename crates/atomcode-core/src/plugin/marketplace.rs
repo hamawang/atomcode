@@ -8,6 +8,7 @@ use super::state::{load_marketplaces_file, save_marketplaces_file, MarketplaceEn
 use super::url::{infer_marketplace_name_from_url, validate_git_url};
 
 /// Sanitize a name into a path-safe segment (CC convention).
+// Like Java: package-private (visible within parent module only)
 pub(super) fn sanitize_name(name: &str) -> String {
     name.chars()
         .map(|c| {
@@ -20,16 +21,20 @@ pub(super) fn sanitize_name(name: &str) -> String {
         .collect()
 }
 
+// Like Java: @Data / @AllArgsConstructor (auto-generates Debug + Clone)
 #[derive(Debug, Clone)]
+// Like Java: record class with public final fields
 pub struct MarketplaceInfo {
     pub name: String,
     pub source: String,
     pub git_commit: String,
+    // Like Java: ArrayList<String>
     pub plugins: Vec<String>,
 }
 
 /// Clone a marketplace, parse its manifest, and persist registration.
 /// Caller is responsible for showing UX (spinner). This call blocks on git.
+// Like Java: method returning Result<T, E> (checked exception via Either<Ok,Err>)
 pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
     validate_git_url(url)?;
     let url_tail = infer_marketplace_name_from_url(url)?;
@@ -59,11 +64,13 @@ pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
         }
     };
 
+    // Like Java: try-with-resources / cleanup in finally block
     if let Err(e) = git_clone(url, &tmp_dir) {
         cleanup(&tmp_dir);
         return Err(e).with_context(|| format!("clone {}", url));
     }
 
+    // Like Java: switch expression with exhaustive arms (+ error propagation with ?)
     let commit = match git_rev_parse(&tmp_dir) {
         Ok(c) => c,
         Err(e) => {
@@ -72,6 +79,7 @@ pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
         }
     };
 
+    // Like Java: switch with pattern matching on Option (Some vs None)
     let manifest = match load_marketplace_manifest(&tmp_dir) {
         Ok(m) => m,
         Err(e) => {
@@ -118,6 +126,7 @@ pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
         ));
     }
 
+    // Like Java: .stream().map(...).collect(Collectors.toList())
     let plugins_list = plugins
         .iter()
         .map(|p| sanitize_name(&p.name))
@@ -144,11 +153,13 @@ pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
 
 /// Decide the marketplace name + plugin list. When manifest is absent, fall
 /// back to single-plugin mode where mp_name = plugin_name = directory name.
+// Like Java: returns Tuple2<String, List<PluginEntry>> via pattern match
 pub(super) fn resolve_marketplace_identity(
     manifest: &Option<MarketplaceManifest>,
     dir_name: &str,
 ) -> (String, Vec<super::manifest::PluginEntry>) {
     use super::manifest::PluginEntry;
+    // Like Java: switch on Optional (Some vs None) with destructuring
     match manifest {
         Some(m) => (m.name.clone(), m.plugins.clone()),
         None => (
@@ -193,6 +204,7 @@ fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
+// Like Java: method returning Result<()> (void with checked exception)
 pub fn remove_marketplace(name: &str) -> Result<()> {
     let mp_file = paths::marketplaces_file().ok_or_else(|| anyhow!("no plugin home"))?;
     let mut state = load_marketplaces_file(&mp_file)?;
@@ -217,6 +229,7 @@ pub fn remove_marketplace(name: &str) -> Result<()> {
     Ok(())
 }
 
+// Like Java: method returning Result<T, E> (checked exception with data)
 pub fn update_marketplace(name: &str) -> Result<MarketplaceInfo> {
     let mp_file = paths::marketplaces_file().ok_or_else(|| anyhow!("no plugin home"))?;
     let mut state = load_marketplaces_file(&mp_file)?;
@@ -256,6 +269,7 @@ pub fn update_marketplace(name: &str) -> Result<MarketplaceInfo> {
     })
 }
 
+// Like Java: method returning Result<List<T>> (checked exception with collection)
 pub fn list_marketplaces() -> Result<Vec<MarketplaceInfo>> {
     let mp_file = paths::marketplaces_file().ok_or_else(|| anyhow!("no plugin home"))?;
     let state = load_marketplaces_file(&mp_file)?;

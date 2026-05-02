@@ -7,6 +7,7 @@
 // into scrollback + syncs the agent via `AgentCommand::SetMessages`,
 // Esc cancels, printable chars + Backspace edit the filter query.
 
+// Like Java: Result<T, E> ≈ checked-exception-as-a-type — like `T throws E` in method signatures
 use anyhow::Result;
 use atomcode_core::agent::AgentCommand;
 use atomcode_core::session::{Session, SessionMeta};
@@ -17,6 +18,7 @@ use crate::event_loop::{build_status, format_tool_detail, summarise, Buffer, Loo
 use crate::render::{MenuPayload, Renderer, UiLine};
 use crate::state::UiState;
 
+// Like Java: struct ≈ final data class — Vec<T> ≈ ArrayList<T>, String ≈ java.lang.String
 pub struct SessionPicker {
     /// All sessions for the project, pre-filtered to message_count > 0.
     pub sessions: Vec<SessionMeta>,
@@ -82,6 +84,7 @@ impl Modal for SessionPicker {
         ctx: &mut LoopCtx,
         renderer: &mut dyn Renderer,
     ) -> Result<ModalAction> {
+        // Like Java: match ≈ exhaustive switch — every KeyCode variant must be handled or use a wildcard
         match code {
             KeyCode::Up => {
                 self.up();
@@ -106,6 +109,7 @@ impl Modal for SessionPicker {
                 Ok(ModalAction::Continue)
             }
             KeyCode::Enter => {
+                // Like Java: if let Some / let-else ≈ Optional.ifPresentOrElse() — unwrap or early-return
                 let Some(id) = self.chosen_id() else {
                     // Filter matched nothing — ignore Enter, stay open.
                     return Ok(ModalAction::Continue);

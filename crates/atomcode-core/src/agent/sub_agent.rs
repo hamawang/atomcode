@@ -19,6 +19,7 @@ use crate::turn::permission::{AutoPermissionDecider, AutoPermissionMode};
 use crate::turn::runner::TurnRunner;
 
 /// A single sub-agent task: one file to modify.
+// Like Java: class (POJO / task descriptor)
 pub struct SubAgentTask {
     pub file_path: String,
     pub file_content: String,
@@ -28,6 +29,8 @@ pub struct SubAgentTask {
 }
 
 /// Result of a sub-agent execution.
+// Like Java: class (result DTO)
+// Like Java: Lombok @Data / auto-gen (via #[derive])
 #[derive(Debug, Clone)]
 pub struct SubAgentResult {
     pub file_path: String,
@@ -37,9 +40,11 @@ pub struct SubAgentResult {
     pub errors: Vec<String>,
 }
 
+// Like Java: class methods / implements (SubAgentTask lifecycle — execute with own Conversation + TurnRunner)
 impl SubAgentTask {
     /// Execute this sub-agent task with its own Conversation + TurnRunner.
     /// Runs up to `max_turns` LLM round-trips. Auto-approves all tools.
+    // Like Java: returns CompletableFuture<SubAgentResult> (async fn, isolated execution)
     pub async fn execute(
         &self,
         provider: Arc<dyn LlmProvider>,
@@ -183,12 +188,14 @@ impl SubAgentTask {
 }
 
 /// Pool that runs multiple SubAgentTasks in parallel with concurrency limits.
+// Like Java: class (ThreadPoolExecutor-like — executes tasks in parallel with concurrency limit)
 pub struct SubAgentPool {
     pub tasks: Vec<SubAgentTask>,
     pub max_concurrent: usize,
     pub timeout_secs: u64,
 }
 
+// Like Java: class methods / implements (constructor + executor)
 impl SubAgentPool {
     pub fn new(tasks: Vec<SubAgentTask>) -> Self {
         Self {
@@ -199,6 +206,7 @@ impl SubAgentPool {
     }
 
     /// Execute all tasks in parallel, streaming progress events.
+    // Like Java: returns CompletableFuture<ArrayList<SubAgentResult>> (async, combines JoinSet / Futures)
     pub async fn execute_all(
         self,
         provider: Arc<dyn LlmProvider>,

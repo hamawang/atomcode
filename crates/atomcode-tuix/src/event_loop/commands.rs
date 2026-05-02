@@ -12,12 +12,16 @@
 // Modals open by pushing `Some(Box::new(...))` into `active_modal` — the
 // handler arms for `/model`, `/resume`, `/provider` show the pattern.
 
+// Like Java: import java.nio.file.Path — PathBuf is Rust's owned,
+// mutable path type (the counterpart to Java's Path, which is immutable).
 use std::path::PathBuf;
 
 use super::{save_and_reload, LoopCtx};
 use crate::modals::{DirPicker, IssueWizard, Modal, ModelPicker, ProviderWizard, SessionPicker};
 use crate::render::{Renderer, UiLine};
 use crate::state::{AgentMode, UiState};
+// Like Java: checked-exception wrapper — anyhow::Result<T> = Result<T, anyhow::Error>.
+// The `?` operator propagates errors like Java's `throw`, but type-safe.
 use anyhow::Result;
 use atomcode_core::agent::AgentCommand;
 use atomcode_core::config::Config;
@@ -37,6 +41,8 @@ pub(super) fn execute_slash_command(
     state: &mut UiState,
     ctx: &mut LoopCtx,
     renderer: &mut dyn Renderer,
+    // Like Java: List<Modal> using interface dispatch — Box<dyn Modal> heap-allocates
+    // a trait object, enabling polymorphic dispatch (vtable). Java does this implicitly.
     active_modal: &mut Option<Box<dyn Modal>>,
     fixissue_pending: &mut Option<atomcode_core::atomgit::IssueRef>,
     fixissue_buffer: &mut String,
@@ -65,6 +71,8 @@ pub(super) fn execute_slash_command(
         ctx.telemetry.track(Event::UseCommand { type_: cmd_name });
     }
 
+    // Like Java: switch-case with exhaustiveness check — the compiler
+    // ensures every variant is handled (or a wildcard `_` covers the rest).
     match cmd {
         "quit" | "exit" => {
             ctx.agent.cmd_tx.send(AgentCommand::Shutdown).ok();
@@ -438,6 +446,8 @@ pub(super) fn execute_slash_command(
             renderer.flush();
         }
         "whoami" => {
+            // Like Java: Optional.ifPresent(x -> ...) with destructuring.
+            // `if let Some(auth)` extracts the value if auth data exists.
             let txt = if let Some(auth) = atomcode_core::auth::get_stored_auth() {
                 let email = auth.user.email.as_deref().unwrap_or("—");
                 let name = auth.user.name.as_deref().unwrap_or(&auth.user.username);
@@ -498,6 +508,8 @@ pub(super) fn execute_slash_command(
                 renderer.flush();
                 let current = format!("v{}", env!("CARGO_PKG_VERSION"));
                 let tx = ctx.upgrade_tx.clone();
+                // Like Java: ExecutorService.submit(CompletableFuture.runAsync(...))
+                // — spawns a lightweight async task that runs on the tokio runtime.
                 tokio::spawn(async move {
                     // The driver emits Done via `tx` on success; on error
                     // we translate to a Failed event so the TUI layer
@@ -968,6 +980,8 @@ fn expand_skill(ctx: &LoopCtx, name: &str, arg: &str) -> Option<String> {
 /// so newly-installed skill/command assets are visible immediately.
 fn handle_plugin(arg: &str, ctx: &mut super::LoopCtx, renderer: &mut dyn Renderer) {
     let rest = arg.trim();
+    // Like Java: ArrayList<String> — Vec<&str> is a growable ordered collection.
+    // `parts` owns the split iterator results; will be consumed by `.next()` calls.
     let mut parts = rest.splitn(3, char::is_whitespace);
     let sub = parts.next().unwrap_or("");
 
@@ -1605,6 +1619,7 @@ pub(crate) fn launch_fixissue(
 /// previous_dir on the shared context, push the new entry into the
 /// recent-dirs ring, and persist. Shared by the `/cd <path>` arm and the
 /// DirPicker modal's Enter handler so both paths keep state coherent.
+// Like Java: takes java.nio.file.Path parameter — PathBuf is Rust's owned path type.
 pub(crate) fn apply_cd(ctx: &mut LoopCtx, path: PathBuf) {
     ctx.agent
         .cmd_tx
@@ -1644,6 +1659,8 @@ pub(crate) fn load_recent_dirs() -> Vec<PathBuf> {
 /// Persist `dirs` to `~/.atomcode/recent_dirs.txt`. Best-effort — a write
 /// failure (read-only HOME, permission denied) is swallowed so it can
 /// never break an interactive `/cd`.
+// Like Java: ArrayList<Path> — Vec<PathBuf> is a growable ordered list.
+// This function serializes it to a newline-delimited file.
 pub(crate) fn save_recent_dirs(dirs: &[PathBuf]) {
     let path = atomcode_core::config::Config::config_dir().join("recent_dirs.txt");
     let content = dirs
@@ -1658,6 +1675,8 @@ fn resolve_cd(
     arg: &str,
     cwd: &std::path::Path,
     prev: Option<&std::path::Path>,
+// Like Java: Either<Path, String> checked return — Ok(PathBuf) on success,
+// Err(String) carries a human-readable error message (like throwing with a message).
 ) -> std::result::Result<PathBuf, String> {
     let home = crate::platform::home_dir();
     let target = if arg.is_empty() {

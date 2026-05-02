@@ -9,7 +9,9 @@ use cache::ASTCache;
 use language::{Lang, LanguageRegistry};
 
 /// A symbol extracted from source code.
+// Like Java Lombok @Data: auto-generates Debug, Clone
 #[derive(Debug, Clone)]
+// Like Java class: Symbol (data class for code symbols)
 pub struct Symbol {
     /// Symbol name (function name, class name, etc.)
     pub name: String,
@@ -26,10 +28,12 @@ pub struct Symbol {
 }
 
 /// Semantic code searcher: fuses Ripgrep speed with Tree-sitter precision.
+// Like Java class: SemanticSearcher (service class for code intelligence)
 pub struct SemanticSearcher {
     cache: ASTCache,
 }
 
+// Like Java class method: SemanticSearcher operations
 impl SemanticSearcher {
     pub fn new() -> Self {
         Self {
@@ -39,7 +43,7 @@ impl SemanticSearcher {
 
     /// List all top-level symbols in a file.
     /// Returns function/class/struct signatures with line ranges.
-    pub fn list_symbols(&mut self, path: &Path) -> Option<Vec<Symbol>> {
+    pub fn list_symbols(&mut self, path: &Path) -> Option<Vec<Symbol>> { // Like Java Optional<ArrayList<Symbol>>
         let source = std::fs::read_to_string(path).ok()?;
 
         let lang = LanguageRegistry::detect(path);
@@ -603,9 +607,9 @@ impl SemanticSearcher {
 
     fn list_symbols_indent(&self, source: &str, path: &Path) -> Vec<Symbol> {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let lines: Vec<&str> = source.lines().collect();
+        let lines: Vec<&str> = source.lines().collect(); // Like Java ArrayList<String>
 
-        match ext {
+        match ext { // Like Java switch expression (exhaustive) — dispatch by file extension
             "css" | "scss" | "less" | "sass" => self.list_symbols_css(&lines),
             "html" | "htm" => self.list_symbols_html(&lines),
             "json" => self.list_symbols_json(&lines),
@@ -837,7 +841,9 @@ impl SemanticSearcher {
 }
 
 /// A precise slice of source code for a single symbol.
+// Like Java Lombok @Data: auto-generates Debug, Clone
 #[derive(Debug, Clone)]
+// Like Java class: SymbolSlice (data class for symbol source range)
 pub struct SymbolSlice {
     pub name: String,
     pub kind: String,

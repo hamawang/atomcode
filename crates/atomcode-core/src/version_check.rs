@@ -8,6 +8,7 @@
 
 use crate::self_update::{Manifest, MANIFEST_URL};
 
+// Like Java: static method — parses JSON, returns Optional<String>
 /// Compare a `latest.json` body against the current compiled-in version.
 ///
 /// `current` is expected in `vMAJOR.MINOR.PATCH` form; `body` is the raw
@@ -15,7 +16,7 @@ use crate::self_update::{Manifest, MANIFEST_URL};
 /// cleanly AND its `version` is strictly greater than `current`. Returns
 /// `None` for same-or-older versions, malformed JSON, HTML responses, or
 /// any other noise.
-pub fn parse_and_compare(current: &str, body: &str) -> Option<String> {
+pub fn parse_and_compare(current: &str, body: &str) -> Option<String> { // Like Java: Optional<String>
     let manifest: Manifest = serde_json::from_str(body).ok()?;
     let latest = parse_version_line(&manifest.version)?;
     let current = parse_version_line(current)?;
@@ -46,10 +47,11 @@ fn format_version(v: (u64, u64, u64)) -> String {
     format!("v{}.{}.{}", v.0, v.1, v.2)
 }
 
+// Like Java: returns CompletableFuture<Optional<String>> (async HTTP version check)
 /// Fetch `latest.json` and, if newer than `current`, return the advertised
 /// version. Short timeout keeps startup snappy; any error (network, HTTP,
 /// parse) returns `None` silently.
-pub async fn check_latest(current: &str) -> Option<String> {
+pub async fn check_latest(current: &str) -> Option<String> { // Like Java: Optional<String>
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .user_agent(crate::ATOMCODE_USER_AGENT)

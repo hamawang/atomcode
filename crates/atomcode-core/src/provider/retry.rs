@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 /// Retry configuration.
+// Like Java: @Data @Builder — Lombok-style data class with derived Debug+Clone
 #[derive(Debug, Clone)]
 pub struct RetryPolicy {
     pub max_attempts: u32,
@@ -15,6 +16,7 @@ pub struct RetryPolicy {
     pub max_delay: Duration,
 }
 
+// Like Java: static methods on RetryPolicy class — Duration::from_millis ≈ java.time.Duration.ofMillis
 impl RetryPolicy {
     /// Default policy: 3 attempts, 500ms base, 8s max.
     pub fn default_policy() -> Self {
@@ -36,6 +38,7 @@ impl RetryPolicy {
     }
 }
 
+// Like Java: implements Default interface — Default trait auto-provides default constructor via ::default()
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self::default_policy()
@@ -43,6 +46,7 @@ impl Default for RetryPolicy {
 }
 
 /// Status codes that indicate a transient server-side issue worth retrying.
+// Like Java: switch with Set.of(408, 425, 429, 500, 502, 503, 504).contains(status) — matches! macro provides pattern matching
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 408 | 425 | 429 | 500 | 502 | 503 | 504)
 }
@@ -54,6 +58,7 @@ fn is_retryable_error(err: &reqwest::Error) -> bool {
 
 /// Parse `Retry-After` header as integer seconds. Returns `None` for absent,
 /// malformed, or HTTP-date formats (we currently don't support HTTP-date).
+// Like Java: Optional<Duration> — returns None for missing/malformed, Some(secs) for valid integer
 fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
     let secs: u64 = value.trim().parse().ok()?;
@@ -89,6 +94,7 @@ fn compute_backoff(attempt: u32, policy: &RetryPolicy) -> Duration {
 /// newline is the classic trigger — historically this produced
 /// `panicked at .../retry.rs:94: send_with_retry: request body
 /// must be cloneable (no streams)` with no path to recovery.
+// Like Java: async CompletableFuture<Response> with retry loop — .await suspends until future resolves
 pub async fn send_with_retry(
     builder: reqwest::RequestBuilder,
     policy: &RetryPolicy,
@@ -98,8 +104,10 @@ pub async fn send_with_retry(
     // call; `?` propagates it as a proper reqwest::Error instead
     // of letting `try_clone` below return None and panic.
     let (client, built) = builder.build_split();
+    // Like Java: throw new RequestException(e) — ? operator propagates errors upward (checked-exception style)
     let req = built?;
     let mut last_err: Option<reqwest::Error> = None;
+    // Like Java: for (int attempt = 1; attempt <= maxAttempts; attempt++) — inclusive range 1..=N
     for attempt in 1..=policy.max_attempts {
         // `Request::try_clone` returns None only for stream bodies
         // (our callers use `.json(...)` → Bytes, never streams). If
@@ -150,6 +158,7 @@ pub fn send_with_retry_blocking(
     policy: &RetryPolicy,
 ) -> Result<reqwest::blocking::Response, reqwest::Error> {
     let (client, built) = builder.build_split();
+    // Like Java: throw new RequestException(e) — ? propagates errors in sync context too
     let req = built?;
     let mut last_err: Option<reqwest::Error> = None;
     for attempt in 1..=policy.max_attempts {

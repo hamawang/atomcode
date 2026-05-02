@@ -33,6 +33,7 @@ use crate::tool::ToolDef;
 ///   handling needed.
 /// - **Anthropic** — uses a different `thinking` block structure in its own
 ///   messages format; not affected by this policy.
+// Like Java: @Data @EqualsAndHashCode — Lombok annotations generating Debug/Clone/Eq at compile time
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningPolicy {
     /// Echo the stored reasoning_content back on every assistant tool_call
@@ -45,16 +46,21 @@ pub enum ReasoningPolicy {
     Exclude,
 }
 
+// Like Java: @FunctionalInterface with CompletableFuture return types — async_trait enables async fn in trait (not yet stable in core Rust)
 #[async_trait]
+// Like Java: public interface LlmProvider with thread-safety markers (Send+Sync ≈ @ThreadSafe)
 pub trait LlmProvider: Send + Sync {
+// Like Java: CompletableFuture<Flux<StreamEvent>> — async fn returning a pinned heap-allocated async stream (Pin<Box<dyn Stream>> ≈ non-relocatable heap object wrapping a reactive stream)
     fn chat_stream(
         &self,
         messages: &[Message],
         tools: Option<&[ToolDef]>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>>;
 
+// Like Java: &self ≈ implicit `this` reference on interface default method
     fn model_name(&self) -> &str;
 
+// Like Java: Optional<String> with default interface method returning Optional.empty()
     fn availability_error(&self) -> Option<&str> {
         None
     }
@@ -73,10 +79,12 @@ pub trait LlmProvider: Send + Sync {
 /// workspace-wide `ATOMCODE_USER_AGENT` (`atomcode/<version>`) — see the
 /// constant's doc-comment for why lowercasing matters on the LLM gateway.
 /// `skip_tls_verify` disables TLS certificate verification when true.
+// Like Java: package-private method — pub(super) = visible only within the parent module
 pub(super) fn build_http_client(
     ua_override: Option<&str>,
     skip_tls_verify: bool,
 ) -> reqwest::Client {
+// Like Java: Optional.orElse — unwrap_or returns the contained value or the provided default
     let ua = ua_override.unwrap_or(crate::ATOMCODE_USER_AGENT);
     let mut builder = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(30))
@@ -87,14 +95,18 @@ pub(super) fn build_http_client(
         builder = builder.danger_accept_invalid_certs(true);
     }
 
+// Like Java: Optional.orElseGet(supplier) — unwrap_or_else lazily computes a fallback if Result is Err
     builder.build().unwrap_or_else(|_| reqwest::Client::new())
 }
 
 /// Factory: create the right provider from config.
 /// Requires `api_key` to be set for non-ollama providers.
 /// Configure your API key in `~/.atomcode/config.toml` or via `/provider` in the TUI.
+// Like Java: Factory method returning Box<dyn Interface> ≈ Supplier<Interface> using dynamic dispatch
+// Box<dyn LlmProvider> ≈ interface reference / virtual dispatch (like Java interface type variable)
 pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> {
     let mut config = if config.api_key.is_none() && config.provider_type != "ollama" {
+// Like Java: throw new RuntimeException("message") — anyhow::bail! raises an error and returns early
         anyhow::bail!(
             "provider '{}' 未配置 API 密钥。\
              请在 ~/.atomcode/config.toml 的 [providers.<名称>] 下设置 `api_key`，\
@@ -111,6 +123,7 @@ pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> 
     // control chars, `reqwest::RequestBuilder::header` silently
     // stashes the error, and `try_clone()` panics later when retry
     // tries to repeat the request.
+// Like Java: if (Optional.ofNullable(key).isPresent()) — if let Some(key) destructures Option only when value exists
     if let Some(key) = config.api_key.as_deref() {
         let trimmed = key.trim();
         if trimmed.is_empty() {
@@ -133,6 +146,7 @@ pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> 
             config.api_key = Some(trimmed.to_string());
         }
     }
+// Like Java: switch expression with exhaustiveness check — match must cover all variants
     match config.provider_type.as_str() {
         "claude" => Ok(Box::new(claude::ClaudeProvider::new(&config)?)),
         "openai" => Ok(Box::new(openai::OpenAiProvider::new(&config)?)),
@@ -147,11 +161,14 @@ pub fn unavailable_provider(reason: impl Into<String>) -> Box<dyn LlmProvider> {
     })
 }
 
+// Like Java: class UnavailableProvider implements LlmProvider — struct with no pub fields (encapsulated)
 struct UnavailableProvider {
     reason: String,
 }
 
+// Like Java: @Async annotation + @Override — async_trait enables CompletableFuture-style async trait methods
 #[async_trait]
+// Like Java: class UnavailableProvider implements LlmProvider
 impl LlmProvider for UnavailableProvider {
     fn chat_stream(
         &self,

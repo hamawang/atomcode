@@ -8,6 +8,8 @@
 use super::message::{Message, Role};
 
 /// Status of a conversation turn.
+// Like Java Lombok @Data + Jackson — auto-generates Debug/Clone/Serialize/Deserialize.
+// Like Java enum: simple state machine with three possible states.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TurnStatus {
     /// Currently being processed by the agent loop.
@@ -19,9 +21,12 @@ pub enum TurnStatus {
 }
 
 /// A single conversation turn: one user request + all resulting messages.
+// Like Java Lombok @Data + Jackson — serializable POJO for turn metadata.
+// Like Java class: represents one conversation round (like pagination grouping for chat history).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Turn {
     /// Index of the user message that started this turn (into Vec<Message>).
+    // Like Java int (primitive) — index into the messages ArrayList
     pub start_idx: usize,
     /// Number of messages in this turn (including the user message).
     pub msg_count: usize,
@@ -30,9 +35,10 @@ pub struct Turn {
     /// Semantic summary of this turn (populated by Phase 3 LLM summarization).
     /// When present, the windowing algorithm can inject this instead of
     /// individual messages, drastically reducing token usage.
-    pub summary: Option<String>,
+    pub summary: Option<String>, // Like Java Optional<String> (null if not summarized)
 }
 
+// Like Java: instance method on Turn class.
 impl Turn {
     /// Exclusive end index: start_idx + msg_count.
     pub fn end_idx(&self) -> usize {
@@ -44,23 +50,29 @@ impl Turn {
 ///
 /// This is a lightweight index — it doesn't own the messages, just tracks
 /// where each turn starts and how many messages it contains.
+// Like Java Lombok @Data + @NoArgsConstructor — Debug/Clone/Default.
+// Like Java class: turn index manager (like an ArrayList<Turn> wrapper).
 #[derive(Debug, Clone, Default)]
 pub struct TurnTracker {
-    pub turns: Vec<Turn>,
+    pub turns: Vec<Turn>, // Like Java ArrayList<Turn>
 }
 
+// Like Java: instance methods of TurnTracker class.
 impl TurnTracker {
     pub fn new() -> Self {
-        Self { turns: Vec::new() }
+        Self { turns: Vec::new() } // Like Java: new ArrayList<>()
     }
 
     /// Rebuild the turn index from an existing message list.
     /// Used when loading conversation history from disk.
     pub fn rebuild(messages: &[Message]) -> Self {
         let mut tracker = Self::new();
+        // Like Java: for (int i = 0; i < messages.length; i++) — enumerate with index
         for (i, msg) in messages.iter().enumerate() {
+            // Like Java: if (msg.getRole() == Role.USER)
             if matches!(msg.role, Role::User) {
                 // Close the previous turn if any
+                // Like Java: if (tracker.turns.getLast().isPresent())
                 if let Some(prev) = tracker.turns.last_mut() {
                     if prev.status == TurnStatus::Active {
                         prev.msg_count = i - prev.start_idx;
@@ -74,7 +86,7 @@ impl TurnTracker {
                     status: TurnStatus::Active,
                     summary: None,
                 });
-            } else if let Some(current) = tracker.turns.last_mut() {
+            } else if let Some(current) = tracker.turns.last_mut() { // Like Java: if (currentTurn.isPresent())
                 current.msg_count = i - current.start_idx + 1;
             }
         }
@@ -83,6 +95,7 @@ impl TurnTracker {
         // except the very last one which stays Active (might still be in progress).
         let len = tracker.turns.len();
         if len > 1 {
+            // Like Java: for (int i = 0; i < len - 1; i++) { tracker.turns.get(i).setStatus(COMPLETED); }
             for turn in &mut tracker.turns[..len - 1] {
                 turn.status = TurnStatus::Completed;
             }
@@ -99,6 +112,7 @@ impl TurnTracker {
     /// if Turn indices are corrupted. We now defend against this by clamping the result.
     pub fn on_user_message(&mut self, msg_idx: usize) {
         // Close previous active turn
+        // Like Java: if (turns.getLast().isPresent() && turns.getLast().getStatus() == ACTIVE)
         if let Some(prev) = self.turns.last_mut() {
             if prev.status == TurnStatus::Active {
                 // DEFENSIVE: Guard against underflow from compression bugs.
@@ -119,6 +133,7 @@ impl TurnTracker {
     /// Notify that a message was appended (assistant text, tool call, tool result).
     /// Extends the current active turn's msg_count.
     pub fn on_message_added(&mut self, msg_idx: usize) {
+        // Like Java: if (turns.getLast().isPresent() && lastTurn.isActive())
         if let Some(current) = self.turns.last_mut() {
             if current.status == TurnStatus::Active {
                 current.msg_count = msg_idx - current.start_idx + 1;
@@ -128,6 +143,7 @@ impl TurnTracker {
 
     /// Mark the current (last) turn as completed.
     pub fn complete_current(&mut self) {
+        // Like Java: if (turns.getLast().isPresent() && lastTurn.getStatus() == ACTIVE)
         if let Some(current) = self.turns.last_mut() {
             if current.status == TurnStatus::Active {
                 current.status = TurnStatus::Completed;
@@ -136,11 +152,14 @@ impl TurnTracker {
     }
 
     /// Get the current (last) active turn, if any.
+    // Like Java: returns Optional<Turn> — may be empty if no active turn exists.
+    // .last() returns Option<&Turn>, .filter() is like Java Optional.filter()
     pub fn active_turn(&self) -> Option<&Turn> {
         self.turns.last().filter(|t| t.status == TurnStatus::Active)
     }
 
     /// Number of completed turns (available for summarization).
+    // Like Java: (int) turns.stream().filter(t -> t.getStatus() == COMPLETED).count()
     pub fn completed_count(&self) -> usize {
         self.turns
             .iter()

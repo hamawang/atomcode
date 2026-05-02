@@ -24,12 +24,14 @@ use std::path::Path;
 use std::process::Command;
 
 /// Git repository state at the moment of capture.
+// Like Java Lombok @Data: auto-generates Debug, Clone, Default
 #[derive(Debug, Clone, Default)]
+// Like Java class: GitSnapshot (data class for git metadata)
 pub struct GitSnapshot {
     /// Current branch name. `None` in detached-HEAD state.
-    pub branch: Option<String>,
+    pub branch: Option<String>, // Like Java Optional<String>
     /// One-line HEAD description: `"<short-sha> <subject>"`.
-    pub head_oneline: Option<String>,
+    pub head_oneline: Option<String>, // Like Java Optional<String>
     /// `git status --short` output, truncated to [`STATUS_MAX_LINES`] lines.
     pub status_short: String,
     /// `true` when the working tree has uncommitted changes / untracked files.
@@ -44,11 +46,14 @@ const STATUS_MAX_LINES: usize = 20;
 ///
 /// Only git is captured today. Extend by adding fields (e.g. `rust_toolchain`,
 /// `node_version`) and rendering them in [`as_prompt_section`].
+// Like Java Lombok @Data: auto-generates Debug, Clone, Default
 #[derive(Debug, Clone, Default)]
+// Like Java class: EnvSnapshot (environment state holder)
 pub struct EnvSnapshot {
-    pub git: Option<GitSnapshot>,
+    pub git: Option<GitSnapshot>, // Like Java Optional<GitSnapshot>
 }
 
+// Like Java class method: EnvSnapshot builder
 impl EnvSnapshot {
     /// Capture the current git state at `wd`. Blocking I/O — acceptable
     /// at session start / `ChangeDir`, which run at most a few times per
@@ -102,7 +107,7 @@ impl EnvSnapshot {
     /// to check live state.
     /// ```
     pub fn as_prompt_section(&self) -> String {
-        let Some(git) = self.git.as_ref() else {
+        let Some(git) = self.git.as_ref() else { // Like Java Optional.ifPresentOrElse(): short-circuits on None
             return String::new();
         };
 
@@ -151,7 +156,7 @@ fn is_git_repo(wd: &Path) -> bool {
 /// any failure (git missing, non-zero exit, non-UTF8 output). stderr is
 /// intentionally discarded — this is best-effort context enrichment and
 /// error spam doesn't help the user.
-fn run_git(wd: &Path, args: &[&str]) -> Option<String> {
+fn run_git(wd: &Path, args: &[&str]) -> Option<String> { // Like Java Optional<String> — returns None on failure
     let output = Command::new("git")
         .args(args)
         .current_dir(wd)
@@ -171,7 +176,7 @@ fn run_git(wd: &Path, args: &[&str]) -> Option<String> {
 /// When truncated, appends a summary line indicating how many were
 /// omitted so the model doesn't think the repo is smaller than it is.
 fn truncate_status(raw: &str, max_lines: usize) -> String {
-    let lines: Vec<&str> = raw.lines().collect();
+    let lines: Vec<&str> = raw.lines().collect(); // Like Java ArrayList<String>
     if lines.len() <= max_lines {
         return raw.to_string();
     }

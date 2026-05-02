@@ -20,9 +20,13 @@ use std::time::Duration;
 
 use atomcode_core::config::Config;
 
+// Like Java: @Data @EqualsAndHashCode — Lombok annotation auto-generating
+// Debug (toString), Clone, PartialEq (equals), Eq (hashCode) trait impls.
 /// Warnings the monitor can raise, displayed right-aligned on the
 /// status row below the input box.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// Like Java: enum with associated data (sealed class hierarchy).
+// Each variant can carry typed payloads — Java 17+ sealed permits would model this.
 pub enum CodingPlanWarning {
     /// The active provider's model no longer appears in the server's
     /// model list. Carries the model name for the display string.
@@ -34,6 +38,8 @@ pub enum CodingPlanWarning {
     StaleList,
 }
 
+// Like Java: instance methods attached to the enum class. Rust uses `impl`
+// blocks instead of putting methods inside the type definition.
 impl CodingPlanWarning {
     /// Short text rendered on the status row's right edge. Chinese
     /// matches the rest of the user-facing strings in this flow
@@ -74,6 +80,8 @@ pub fn is_codingplan_provider(name: &str) -> bool {
 /// Order follows HashMap iteration (unstable), so the caller should
 /// never compare lists positionally — `decide_warning` sorts both
 /// sides.
+// Like Java: returns ArrayList<String> — Vec<T> is Rust's growable array,
+// equivalent to java.util.ArrayList<T> with O(1) indexed access.
 pub fn local_atomgit_models(config: &Config) -> Vec<String> {
     config
         .providers
@@ -104,6 +112,8 @@ pub fn decide_warning(
     default_model: &str,
     server_models: &[String],
     local_models: &[String],
+// Like Java: returns Optional<CodingPlanWarning> — Option<T> replaces null
+// and forces the caller to handle the None (absent) case explicitly.
 ) -> Option<CodingPlanWarning> {
     // Priority 1: active model no longer in server list.
     if !server_models.iter().any(|m| m == default_model) {
@@ -133,19 +143,31 @@ pub fn decide_warning(
 /// non-CodingPlan users never trigger any network I/O.
 pub fn spawn_check(
     config_snapshot: atomcode_core::config::Config,
+    // Like Java: String (UTF-8, heap-allocated, mutable via mutation methods).
     default_model: String,
+    // Like Java: AtomicReference wrapped in synchronized — Arc<Mutex<T>>
+    // provides shared ownership (Arc ≈ reference-counted pointer) with
+    // exclusive access (Mutex ≈ ReentrantLock) across threads.
     slot: std::sync::Arc<std::sync::Mutex<Option<CodingPlanWarning>>>,
+    // Like Java: BlockingQueue / producer side of a channel — mpsc::Sender
+    // is the tx-end of a multi-producer single-consumer async channel.
     wake_tx: tokio::sync::mpsc::Sender<()>,
 ) {
+    // Like Java: ExecutorService.submit(CompletableFuture.runAsync(...))
+    // Spawns a lightweight async task on the tokio runtime.
     tokio::spawn(async move {
         // Blocking HTTP client lives in a spawn_blocking thread so we
         // don't stall the tokio runtime's worker pool.
+        // Like Java: Either<List<String>, Exception> — Result<T, E> is Rust's
+        // checked-error type: Ok(v) = success, Err(e) = failure.
         let fetch: Result<Vec<String>, ()> = tokio::task::spawn_blocking(move || {
             let client =
                 atomcode_core::coding_plan::client::Client::from_stored_auth().map_err(|_| ())?;
             let models = client.list_models().map_err(|_| ())?;
             Ok(models.into_iter().map(|m| m.display_model_name).collect())
         })
+        // Like Java: future.get() — but non-blocking. `.await` yields to the
+        // tokio runtime so other tasks can make progress while we wait.
         .await
         .unwrap_or(Err(()));
 
@@ -156,6 +178,8 @@ pub fn spawn_check(
 
         let local_models = local_atomgit_models(&config_snapshot);
         let warning = decide_warning(&default_model, &server_models, &local_models);
+        // Like Java: if (x instanceof Pattern p) — `if let` is pattern-matching
+        // destructuring that extracts Ok/Some variants in one expression.
         if let Ok(mut g) = slot.lock() {
             *g = warning;
         }

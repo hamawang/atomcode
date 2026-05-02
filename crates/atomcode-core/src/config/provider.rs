@@ -1,9 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+// Like Java Lombok @Data + Jackson @JsonSerialize/@JsonDeserialize (auto-derives Debug, Clone, Ser/De)
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Like Java POJO/VO — per-LLM provider configuration bean
 pub struct ProviderConfig {
+    // Like Java @JsonProperty("type") — maps TOML key "type" to Rust field "provider_type"
     #[serde(rename = "type")]
     pub provider_type: String,
+    // Like Java Optional<String> + @JsonInclude(Include.NON_NULL) — skip serializing if None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
     pub model: String,
@@ -65,10 +69,12 @@ pub struct ProviderConfig {
     pub ephemeral: bool,
 }
 
+// Like Java private static — default value factory method
 fn default_context_window() -> usize {
     128000
 }
 
+// Like Java public static method — returns per-provider-type default context window size
 pub fn default_context_window_for(provider_type: &str) -> usize {
     match provider_type {
         "ollama" => 8000,

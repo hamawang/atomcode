@@ -17,7 +17,7 @@ use crate::tool::ToolResult;
 /// the old `char_limit = max(16000, context_window)` formula which scaled UP with ctx
 /// window and let a single message consume 25% of a 64K budget.
 pub fn truncate_output(result: &mut ToolResult, tool_name: &str, context_window: usize) {
-    match tool_name {
+    match tool_name { // Like Java switch expression (exhaustive) — per-tool truncation dispatch
         // bash: no per-tool truncation. The universal line/char caps below
         // are sufficient and purely numeric. Pattern-based "smart
         // extraction" (removed 2026-04-22) assumed English error keywords
@@ -51,7 +51,7 @@ pub fn truncate_output(result: &mut ToolResult, tool_name: &str, context_window:
         const UNIVERSAL_MAX_LINES: usize = 300;
         let line_count = result.output.lines().count();
         if line_count > UNIVERSAL_MAX_LINES {
-            let lines: Vec<&str> = result.output.lines().collect();
+            let lines: Vec<&str> = result.output.lines().collect(); // Like Java ArrayList<String>
             const HEAD: usize = 50;
             const TAIL: usize = 50;
             let head_part = lines[..HEAD].join("\n");
@@ -115,7 +115,7 @@ pub(crate) fn truncate_generic(
     head: usize,
     tail: usize,
 ) {
-    let lines: Vec<&str> = result.output.lines().collect();
+    let lines: Vec<&str> = result.output.lines().collect(); // Like Java ArrayList<String>
     if lines.len() > max_lines {
         let head_part: String = lines[..head].join("\n");
         let tail_part: String = lines[lines.len() - tail..].join("\n");
@@ -149,7 +149,7 @@ pub fn post_process_tool_results(
     // truncate every result under whichever tool ran last
     // (`current_tool_name`), which inverts read_file's cap exemption
     // and shrinks file contents to ~30 lines.
-    let mut call_id_to_tool: std::collections::HashMap<String, String> =
+    let mut call_id_to_tool: std::collections::HashMap<String, String> = // Like Java HashMap<String, String>
         std::collections::HashMap::new();
     for msg in messages.iter() {
         if let MessageContent::AssistantWithToolCalls { tool_calls, .. } = &msg.content {

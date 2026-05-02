@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+// Like Java: static method — generates .atomcode.md from project descriptors
 /// Generate project instruction content by scanning the working directory.
 pub fn generate_project_instructions(working_dir: &Path) -> String {
     let mut sections = Vec::new();

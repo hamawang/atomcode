@@ -6,6 +6,7 @@
 // first. Up/Down navigates, Enter selects (persists to config + notifies
 // agent), Esc cancels. Renders as a MenuPayload above the input box.
 
+// Like Java: Result<T, E> ≈ checked-exception-as-a-type — like `T throws E` in method signatures
 use anyhow::Result;
 use atomcode_core::config::Config;
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -15,6 +16,7 @@ use crate::event_loop::{build_status, save_and_reload, Buffer, LoopCtx};
 use crate::render::{MenuPayload, Renderer, UiLine};
 use crate::state::UiState;
 
+// Like Java: struct ≈ final data class — Vec<String> ≈ ArrayList<String>
 pub struct ModelPicker {
     pub providers: Vec<String>,
     pub selected: usize,
@@ -46,6 +48,7 @@ impl Modal for ModelPicker {
         ctx: &mut LoopCtx,
         renderer: &mut dyn Renderer,
     ) -> Result<ModalAction> {
+        // Like Java: match ≈ exhaustive switch — the compiler enforces all variants are covered
         match code {
             KeyCode::Up => {
                 self.selected = self.selected.saturating_sub(1);

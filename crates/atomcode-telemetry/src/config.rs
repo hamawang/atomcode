@@ -3,19 +3,24 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+// Like Java public static final String
 pub const DEFAULT_ENDPOINT: &str = "https://acs.atomgit.com/api/v1/events";
 
+// Like Java Lombok @Data + Jackson annotations
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+// Like Java class: user-configurable telemetry settings
 pub struct TelemetryConfig {
     pub enabled: Option<bool>,
     pub endpoint: Option<String>,
 }
 
+// Like Java class: CLI argument override holder
 #[derive(Debug, Clone, Default)]
 pub struct CliOverride {
     pub disabled: bool,
 }
 
+// Like Java class: fully-resolved runtime configuration
 #[derive(Debug, Clone)]
 pub struct ResolvedConfig {
     pub state: TelemetryState,
@@ -23,6 +28,7 @@ pub struct ResolvedConfig {
     pub atomcode_dir: PathBuf,
 }
 
+// Like Java enum: enabled/disabled state with reason
 #[derive(Debug, Clone)]
 pub enum TelemetryState {
     Enabled,
@@ -30,9 +36,11 @@ pub enum TelemetryState {
 }
 
 impl TelemetryState {
+    // Like Java: instance method checking if telemetry is enabled
     pub fn is_enabled(&self) -> bool {
         matches!(self, TelemetryState::Enabled)
     }
+    // Like Java instance method: get reason if disabled, else None (like Java Optional)
     pub fn reason(&self) -> Option<&'static str> {
         match self {
             TelemetryState::Disabled(r) => Some(r),
@@ -41,6 +49,7 @@ impl TelemetryState {
     }
 }
 
+// Like Java static method: resolve 4-level opt-out priority (env > DO_NOT_TRACK > CLI > config)
 pub fn resolve(
     cfg: &TelemetryConfig,
     cli: &CliOverride,
@@ -71,11 +80,14 @@ pub fn resolve(
     }
 }
 
+// Like Java interface: environment variable lookup abstraction
 pub trait EnvLookup {
     fn var(&self, key: &str) -> Option<String>;
 }
 
+// Like Java class: production implementation reading real environment variables
 pub struct ProcessEnv;
+// Like Java implements: EnvLookup via ProcessEnv
 impl EnvLookup for ProcessEnv {
     fn var(&self, key: &str) -> Option<String> {
         std::env::var(key).ok()

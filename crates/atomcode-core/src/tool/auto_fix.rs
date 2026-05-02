@@ -8,6 +8,7 @@
 
 /// Result of `validate_and_fix`: the (possibly fixed) content, any warnings,
 /// and whether any auto-fix was applied.
+// Like Java: a POJO/DTO result class with public fields
 pub struct ValidateResult {
     pub fixed_content: String,
     pub warnings: Vec<String>,

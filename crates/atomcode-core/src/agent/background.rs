@@ -24,6 +24,7 @@ const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Run a background task with an independent conversation and turn runner.
 /// Sends progress events through `progress_tx` so the TUI can show updates.
+// Like Java: returns CompletableFuture<AgentEvent> (async, wrapped in timeout via tokio::time::timeout)
 pub async fn run_background_task(
     task: &str,
     provider: Arc<dyn LlmProvider>,
@@ -52,6 +53,7 @@ pub async fn run_background_task(
     }
 }
 
+// Like Java: private helper — runs the inner loop with isolated tool registry, max 5 turns
 async fn run_background_inner(
     task: &str,
     provider: Arc<dyn LlmProvider>,

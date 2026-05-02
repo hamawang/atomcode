@@ -9,17 +9,23 @@ use serde_json::json;
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 use crate::lsp::types::DiagnosticSeverity;
 
+// Like Java: public class DiagnosticsTool { } (unit struct = singleton)
 pub struct DiagnosticsTool;
 
+// Like Java: @JsonDeserialize — Jackson annotation for automatic deserialization
 #[derive(Deserialize)]
+// Like Java: POJO/DTO with Optional<String> fields (nullable)
 struct DiagnosticsArgs {
+    // Like Java: Optional<String> — Rust's null-safety via Option enum
     #[serde(default)]
     file_path: Option<String>,
     #[serde(default)]
     severity: Option<String>,
 }
 
+// Like Java: @FunctionalInterface with default methods — enables async trait methods
 #[async_trait]
+// Like Java: class DiagnosticsTool implements Tool interface
 impl Tool for DiagnosticsTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -47,12 +53,15 @@ impl Tool for DiagnosticsTool {
         ApprovalRequirement::AutoApprove
     }
 
+    // Like Java: CompletableFuture<ToolResult> execute(String args, ToolContext ctx)
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
+        // Like Java: Jackson ObjectMapper.readValue(args, DiagnosticsArgs.class) with fallback
         let parsed: DiagnosticsArgs = serde_json::from_str(args).unwrap_or(DiagnosticsArgs {
             file_path: None,
             severity: None,
         });
 
+        // Like Java: Optional.ifPresent() — exec body only if LSP is available
         let lsp = match &ctx.lsp {
             Some(lsp) => lsp,
             None => {
@@ -69,9 +78,12 @@ impl Tool for DiagnosticsTool {
 
         // If a file path is given, sync the current file contents before reading
         // the diagnostics cache. LSP diagnostics are notification-driven.
+        // Like Java: Optional<String>.ifPresent(filePath -> { ... })
         if let Some(ref fp) = parsed.file_path {
             let path = std::path::Path::new(fp);
-            if let Ok(content) = tokio::fs::read_to_string(path).await {
+            if let Ok(content) = tokio::fs::read_to_string(path)
+                // Like Java: future.get() — await file read
+                .await {
                 if lsp.notify_file_changed(path, &content).await? {
                     let delay = lsp.diagnostics_settle_delay_ms();
                     tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
@@ -82,14 +94,20 @@ impl Tool for DiagnosticsTool {
         }
 
         // Collect diagnostics.
+        // Like Java: Optional.ifPresentOrElse() with pattern destructuring
         let mut diagnostics = if let Some(ref fp) = parsed.file_path {
             let path = std::path::Path::new(fp);
-            lsp.diagnostics(path).await
+            lsp.diagnostics(path)
+                // Like Java: future.get() — await LSP diagnostics response
+                .await
         } else {
-            lsp.all_diagnostics().await
+            lsp.all_diagnostics()
+                // Like Java: future.get() — await all diagnostics
+                .await
         };
 
         // Apply severity filter.
+        // Like Java: switch (severityFilter) with string matching
         match severity_filter {
             "error" => {
                 diagnostics.retain(|d| d.severity == DiagnosticSeverity::Error);
@@ -114,6 +132,7 @@ impl Tool for DiagnosticsTool {
 
         if diagnostics.is_empty() {
             let scope = if let Some(ref fp) = parsed.file_path {
+                // Like Java: Optional<String>.map(fp -> " in " + fp).orElse("")
                 format!(" in {}", fp)
             } else {
                 String::new()
@@ -129,6 +148,7 @@ impl Tool for DiagnosticsTool {
         }
 
         let count = diagnostics.len();
+        // Like Java: ArrayList<String> — collecting formatted diagnostic lines
         let lines: Vec<String> = diagnostics.iter().map(|d| d.display_line()).collect();
         let mut output = format!(
             "Found {} diagnostic{}:\n\n",

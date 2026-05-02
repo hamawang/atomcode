@@ -7,7 +7,9 @@ use super::{HookConfig, HookEvent};
 /// - `"*"`   — matches everything (explicit wildcard).
 /// - `"foo"` — exact match.
 /// - `"foo_*"` — prefix wildcard: matches any name starting with `"foo_"`.
+// Like Java: Option<String> — Rust's null-safe type, equivalent to Java's Optional<String> for the matcher parameter
 pub fn matches_tool(matcher: &Option<String>, tool_name: &str) -> bool {
+    // Like Java: match — exhaustive pattern matching on Option, equivalent to Java's Optional.ifPresentOrElse() pattern
     match matcher {
         None => true,
         Some(pattern) => {
@@ -28,6 +30,7 @@ pub fn matches_tool(matcher: &Option<String>, tool_name: &str) -> bool {
 /// For tool-related events (`PreToolUse`, `PostToolUse`) the caller should pass
 /// the tool name so that per-tool matchers are evaluated. For session-level
 /// events the tool name is typically `None` and matchers are ignored.
+// Like Java: Vec<&HookConfig> — returns a Vec (ArrayList) of borrowed references, like a filtered view in Java streams
 pub fn matching_hooks<'a>(
     hooks: &'a [HookConfig],
     event: HookEvent,

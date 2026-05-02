@@ -1,5 +1,6 @@
 //! Model pricing — maps model names to per-million-token costs.
 
+// Like Java: static method — switches on model name (exhaustive match-like chain)
 /// Returns (input_price, output_price) in USD per million tokens.
 /// Uses substring matching to handle version suffixes (e.g. "claude-sonnet-4-20250514").
 ///

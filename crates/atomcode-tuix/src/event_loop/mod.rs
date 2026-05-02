@@ -36,6 +36,8 @@ use crate::render::{Renderer, UiLine};
 use crate::state::{UiPhase, UiState};
 use crate::think::ThinkStripper;
 
+// Like Java: Lombok @Data / @Builder — `#[derive(...)]` auto-generates
+// trait implementations at compile time (no runtime reflection needed).
 #[derive(Debug, Clone)]
 pub struct McpReloadProgress {
     pub total: usize,
@@ -45,19 +47,26 @@ pub struct McpReloadProgress {
     pub started_at: std::time::Instant,
 }
 
+// Like Java: POJO/DTO holding configuration and channel handles — Rust
+// structs are value types by default (no heap, no null, copy/move semantics).
 /// Bag of handles passed into the loop.
 pub struct LoopCtx {
     pub config: Config,
     pub model_name: String,
     pub agent: AgentHandle,
     pub working_dir: PathBuf,
+    // Like Java: Optional<Path> — Option<T> encodes "present or absent"
+    // without null; the compiler enforces handling of both cases.
     pub previous_dir: Option<PathBuf>,
     /// Recently visited project directories, most recent first (max 5).
     /// Persisted to `~/.atomcode/recent_dirs.txt`. Drives the `/cd`
     /// picker when invoked with no argument and is updated whenever
     /// the working directory changes (via slash command or agent tool).
+    // Like Java: ArrayList<Path> — Vec<T> is the ubiquitous growable collection.
     pub recent_dirs: Vec<PathBuf>,
     pub history: History,
+    // Like Java: BlockingQueue consumer side — mpsc is a multi-producer
+    // single-consumer async channel. UnboundedReceiver is the read-end.
     pub input_rx: mpsc::UnboundedReceiver<InputEvent>,
     pub commands: CommandRegistry,
     pub session_manager: SessionManager,
@@ -71,6 +80,8 @@ pub struct LoopCtx {
     /// version-check task spawned from `run()`; read by `build_status`
     /// on each redraw. `None` = no hint (either check still pending,
     /// network failed silently, or already up to date).
+    // Like Java: AtomicReference<String> — Arc<Mutex<T>> combines
+    // shared ownership (Arc ≈ ref-count) with exclusive access (Mutex ≈ synchronized).
     pub update_hint: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// Shared CodingPlan drift-monitor warning slot. Written by the
     /// detached check task (see `monitor::spawn_check`); read by
@@ -98,6 +109,8 @@ pub struct LoopCtx {
     /// to repaint so a freshly-computed hint/warning appears without
     /// waiting for the user's next keystroke. Bounded at 1 — overlapping
     /// wakes coalesce since the redraw is idempotent.
+    // Like Java: BlockingQueue consumer — bounded mpsc channel (cap 1).
+    // `wake_rx` is the receiver side; wake_tx is the sender cloned to tasks.
     pub wake_rx: mpsc::Receiver<()>,
     /// Sender side of `wake_rx`. Cloned into every spawned check task
     /// so `/model` switches, pre-turn triggers, and the like can wake
@@ -184,6 +197,7 @@ pub struct LoopCtx {
 /// What the `/issue` wizard hands back to the event loop after the user
 /// finishes step 2. The event loop turns this into a `POST /repos/.../issues`
 /// API call and echoes the resulting issue URL into scrollback.
+// Like Java: @Data record — auto-generates Debug, Clone via #[derive].
 #[derive(Debug, Clone)]
 pub struct NewIssueDraft {
     pub owner: String,
@@ -205,6 +219,7 @@ pub struct Buffer {
     history_idx: Option<usize>,
     stash: String,
     /// Placeholder index → original pasted text. Index 0 = paste #1.
+    // Like Java: ArrayList<String> — growable ordered list of heap-allocated strings.
     pastes: Vec<String>,
 }
 
@@ -222,6 +237,8 @@ fn normalize_newlines(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+// Like Java: class methods — `impl Buffer` attaches methods to the struct.
+// In Rust, data (struct) and behavior (impl) are declared separately.
 impl Buffer {
     fn new() -> Self {
         Self {
@@ -334,6 +351,8 @@ impl Buffer {
         history: &[String],
         commands: &CommandRegistry,
     ) -> BufferResult {
+        // Like Java: switch statement with exhaustiveness check — every
+        // variant must be handled or the compiler rejects the code.
         match action {
             Action::Insert(c) => {
                 self.text.insert(self.cursor, c);
@@ -960,6 +979,8 @@ mod tool_format_tests {
     }
 }
 
+// Like Java: enum (sum type) — each variant represents a distinct state.
+// Unlike Java enums, Rust variants can carry typed data (see Commit(String)).
 pub(crate) enum BufferResult {
     NoOp,
     Redraw,
@@ -992,6 +1013,8 @@ fn next_boundary(s: &str, mut p: usize) -> usize {
 /// borrow `ctx.input_rx`, `ctx.agent.event_rx`, `ctx.wake_rx`
 /// independently, and bundling them into App would fight the borrow
 /// checker on every arm.
+// Like Java: POJO/state holder — App bundles all per-session UI state
+// that flows through event handlers (like a Swing JFrame's field panel).
 pub struct App {
     pub state: UiState,
     pub buf: Buffer,
@@ -1000,6 +1023,8 @@ pub struct App {
     /// push into the same slot. The Modal trait owns draw + key handling
     /// so adding a fourth overlay is `Some(Box::new(X))`, not a new
     /// field + new dispatch branch.
+    // Like Java: List<Modal> with interface polymorphism — Box<dyn Modal>
+    // is a heap-allocated trait object with vtable dispatch (like Java interfaces).
     pub active_modal: Option<Box<dyn crate::modals::Modal>>,
     /// Messages the user submitted while a turn was already running.
     /// Drained one-at-a-time from the head whenever the current turn
@@ -1040,6 +1065,8 @@ pub struct App {
 /// How long the "press Ctrl+C again to exit" confirmation stays armed.
 const CTRL_C_EXIT_WINDOW: Duration = Duration::from_secs(2);
 
+// Like Java: class constructor + methods — `impl App` groups behavior
+// for the App struct. `fn new()` is the conventional constructor name.
 impl App {
     fn new(caps: &crate::terminal::TerminalCaps) -> Self {
         Self {
@@ -1058,6 +1085,8 @@ impl App {
     }
 }
 
+// Like Java: CompletableFuture<Void> runAsync(...) — `async fn` returns a
+// Future that must be awaited. `Result<()>` is like a checked void return.
 pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<()> {
     let mut app = App::new(&ctx.caps);
 
@@ -1078,6 +1107,8 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
     // an env var carries the version we just upgraded from. Surface one line
     // on the welcome screen so the user knows the upgrade succeeded, then
     // clear the var so any subprocesses we spawn don't inherit a stale hint.
+    // Like Java: if (val != null) { use(val); } — `if let Ok(prev)` destructures
+    // the Result, binding `prev` only when the env var was set successfully.
     if let Ok(prev) = std::env::var("ATOMCODE_UPGRADED_FROM") {
         std::env::remove_var("ATOMCODE_UPGRADED_FROM");
         let current = format!("v{}", env!("CARGO_PKG_VERSION"));
@@ -1165,6 +1196,8 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
     // any follow-up question that depends on prior history will surprise
     // the user. The hint below sets that expectation. Users who want
     // full restoration (model context too) should run `/resume`.
+    // Like Java: if (x.isPresent()) { var s = x.get(); } — `if let Some(session)`
+    // simultaneously checks presence and extracts the value.
     if let Some(session) = ctx.replay_on_start.take() {
         if !session.messages.is_empty() {
             crate::modals::session_picker::replay_session(renderer, &session, false);
@@ -1253,9 +1286,13 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
     // pump (below) complements this by advancing the spinner as soon
     // as a slow handler finishes, even if the next scheduled tick is
     // still 50ms away.
+    // Like Java: new LinkedBlockingQueue<>(1) — mpsc::channel creates a bounded
+    // async channel (multi-producer, single-consumer) with capacity 1.
     let (spin_tx, mut spin_rx) = tokio::sync::mpsc::channel::<()>(1);
     let spin_task = {
         let spin_tx = spin_tx.clone();
+        // Like Java: ExecutorService.submit(() -> { ... }) — tokio::spawn
+        // runs an async block on the runtime's worker pool.
         tokio::spawn(async move {
             use tokio::sync::mpsc::error::TrySendError;
             let mut interval = tokio::time::interval(Duration::from_millis(100));
@@ -1315,6 +1352,8 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
 
     loop {
         #[cfg(unix)]
+        // Like Java: CompletableFuture.anyOf(...) — tokio::select! races multiple
+        // async branches; the first ready branch wins (biased: checks in order).
         tokio::select! {
             // Biased ordering: spinner first so whenever a tick is
             // pending in spin_rx we draw it before racing with agent
@@ -1358,6 +1397,8 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
             // Also register tools dynamically when servers connect.
             Some(ev) = async {
                 if let Some(rx) = ctx.mcp_connect_rx.as_mut() {
+                    // Like Java: future.get() but non-blocking — `.await` suspends
+                    // this branch until the channel has data, yielding to other tasks.
                     rx.recv().await
                 } else {
                     None

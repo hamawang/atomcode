@@ -17,18 +17,7 @@ const SGR_DIM: &str = "\x1b[2m";
 /// Plain-text renderer for pipes, CI, dumb terminals, and TUI-incompatible
 /// terminals (e.g. JetBrains JediTerm — see `lib.rs` JediTerm fallback).
 /// No raw-mode dependencies, no DECSTBM, no cursor positioning.
-///
-/// Plain mode does support a few low-effort UX wins on top of bare
-/// printf, all gated by `TerminalCaps`:
-///   * **Spinner via `\r`** — overwrites the same line during streaming,
-///     so users see "in progress" feedback without animation tearing
-///     (cooked-mode `\r` always works; this is what `read`-with-progress
-///     scripts have used for decades).
-///   * **SGR colours** — red errors, green/red ✓/✗, cyan tool-call names
-///     when `caps.colors` is on. Pure inline SGR; no positioning required.
-///   * **`❯` chevron** — replaces `> ` when `caps.unicode_symbols` is on,
-///     so the prompt visually matches the retained-mode chevron. Same
-///     two-cell width as `> ` so layout math is unchanged.
+// Like Java: class (generic struct — PlainRenderer<W extends Writer & Send>)
 pub struct PlainRenderer<W: Write + Send> {
     out: W,
     caps: TerminalCaps,
@@ -62,6 +51,7 @@ pub struct PlainRenderer<W: Write + Send> {
     transient_active: bool,
 }
 
+// Like Java: static factory / class constructor (concrete Stdout variant)
 impl PlainRenderer<BufWriter<Stdout>> {
     /// Convenience for the common "stdout + probe caps" path. Tests
     /// should use `with_writer_and_caps` so they can pin caps deterministically.
@@ -70,12 +60,14 @@ impl PlainRenderer<BufWriter<Stdout>> {
     }
 }
 
+// Like Java: default constructor (Default trait = @NoArgsConstructor / no-arg factory)
 impl Default for PlainRenderer<BufWriter<Stdout>> {
     fn default() -> Self {
         Self::new()
     }
 }
 
+// Like Java: class methods (generic impl block — all instance methods for PlainRenderer<W>)
 impl<W: Write + Send> PlainRenderer<W> {
     /// Backwards-compat constructor used by older test paths. Probes
     /// caps from the environment — fine for production, but tests that
@@ -124,8 +116,10 @@ impl<W: Write + Send> PlainRenderer<W> {
     }
 }
 
+// Like Java: class PlainRenderer implements Renderer (trait impl = "implements Interface")
 impl<W: Write + Send> Renderer for PlainRenderer<W> {
     fn render(&mut self, line: UiLine) {
+        // Like Java: switch (line) on sealed enum — each variant is a case branch
         match line {
             UiLine::Welcome { model, working_dir } => {
                 self.drop_transient();

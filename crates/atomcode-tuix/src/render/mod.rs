@@ -14,6 +14,8 @@ use std::time::Duration;
 ///
 /// Permanent lines (User, Assistant, ToolCall, ToolResult, Diff, Approval,
 /// Error, Blank) all enter scrollback. Spinner and InputPrompt are transient.
+// Like Java: enum (sealed class hierarchy — each variant is a singleton or data class)
+// Like Java: #[derive(Debug, Clone)] is Lombok @ToString + @Data / @Builder
 #[derive(Debug, Clone)]
 pub enum UiLine {
     Welcome {
@@ -116,6 +118,7 @@ pub enum UiLine {
     },
 }
 
+// Like Java: interface (trait = interface with default methods; Send bound = thread-safe)
 pub trait Renderer: Send {
     /// Emit one UiLine. Implementations may batch internally; call `flush()` to force.
     fn render(&mut self, line: UiLine);
@@ -202,8 +205,10 @@ pub trait Renderer: Send {
 }
 
 /// Slash-command palette payload: filtered entries + which one is selected.
+// Like Java: class (data class / POJO); Vec<(String,String)> = ArrayList<Pair<String,String>>
 #[derive(Debug, Clone)]
 pub struct MenuPayload {
+    // Like Java: ArrayList<Pair<String,String>> (Vec is growable array list)
     pub items: Vec<(String, String)>, // (name, desc)
     pub selected: usize,
 }
@@ -212,6 +217,7 @@ pub struct MenuPayload {
 /// Severity classification for the right-aligned status hint.
 /// Warning → Role::Error (red, e.g. "no provider", "model retired").
 /// Info → Role::Muted (dim, e.g. "new version available", drift notice).
+// Like Java: enum (simple discriminants, like a severity enum with 2 variants)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HintSeverity {
     #[default]
@@ -221,18 +227,21 @@ pub enum HintSeverity {
 
 /// "model · cwd · tokens" chrome. Visible in both Idle and Streaming
 /// phases so the user always sees what provider is active.
+// Like Java: class (immutable data class); Option<(String, HintSeverity)> = Optional<Pair>
 #[derive(Debug, Clone, Default)]
 pub struct StatusLine {
-    pub model: String,
+    pub model: String, // Like Java: String (owned, heap-allocated)
     pub cwd: String, // HOME replaced with "~"
     pub total_tokens: usize,
     /// Right-aligned passive hint with severity. `Warning` renders red
     /// (no-provider nudge, CodingPlan model-missing); `Info` renders
     /// muted (upgrade banner, CodingPlan drift notice). None → no hint.
+    // Like Java: Optional<Pair<String, HintSeverity>> (None = Optional.empty())
     pub hint: Option<(String, HintSeverity)>,
 }
 
 /// One line in a diff batch. `added = true` renders as `+`, false as `-`.
+// Like Java: class (simple POJO / record with boolean + String fields)
 #[derive(Debug, Clone)]
 pub struct DiffEntry {
     pub added: bool,

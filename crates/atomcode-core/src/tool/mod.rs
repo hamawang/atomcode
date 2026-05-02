@@ -341,13 +341,17 @@ fn canonicalize_candidate_path(path: &Path) -> Result<PathBuf> {
     }
 }
 
+// Like Java: a simple POJO/DTO class with public fields
 pub struct ResolvedPath {
+    // Like Java: java.nio.file.Path (filesystem path)
     pub path: PathBuf,
     pub workspace_root: PathBuf,
     pub within_workspace: bool,
 }
 
+// Like Java: @Data + @AllArgsConstructor via Lombok
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+// Like Java: an enum (same syntax, same concept)
 pub enum ExternalPathAction {
     Enumerate,
     Read,
@@ -526,20 +530,26 @@ pub fn approval_for_path(
     })
 }
 
+// Like Java: @Data / @Getter @Setter via Lombok
 #[derive(Debug, Clone)]
 pub struct ToolDef {
+    // Like Java: String (immutable reference here)
     pub name: &'static str,
     pub description: String,
+    // Like Java: com.fasterxml.jackson.databind.JsonNode
     pub parameters: serde_json::Value,
 }
 
+// Like Java: @Data / @Getter @Setter
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolCall {
+    // Like Java: String field
     pub id: String,
     pub name: String,
     pub arguments: String,
 }
 
+// Like Java: @Data / @Getter @Setter
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolResult {
     pub call_id: String,
@@ -547,6 +557,7 @@ pub struct ToolResult {
     pub success: bool,
 }
 
+// Like Java: @Data / @Getter @Setter
 #[derive(Debug, Clone)]
 pub struct ToolCallBuffer {
     pub id: String,
@@ -556,6 +567,7 @@ pub struct ToolCallBuffer {
     pub hint_sent: bool,
 }
 
+// Like Java: an enum with associated data (similar to Java enum with constructor fields)
 pub enum ApprovalRequirement {
     AutoApprove,
     RequireApproval(String),
@@ -563,6 +575,7 @@ pub enum ApprovalRequirement {
 }
 
 /// Coarse-grained permission level for a tool, stored in `PermissionStore`.
+// Like Java: an enum (same syntax, same concept)
 #[derive(Debug, Clone, PartialEq)]
 pub enum PermissionLevel {
     /// Never ask — always execute automatically.
@@ -576,6 +589,7 @@ pub enum PermissionLevel {
 }
 
 /// The resolved decision returned by `PermissionStore::check`.
+// Like Java: a variant enum (each variant can hold data)
 #[derive(Debug, Clone)]
 pub enum PermissionDecision {
     Allow,
@@ -585,8 +599,10 @@ pub enum PermissionDecision {
 }
 
 /// Stores per-tool permission overrides and session-level grants.
+// Like Java: a stateful service class
 pub struct PermissionStore {
     /// Per-tool level overrides: tool_name → level.
+    // Like Java: java.util.HashMap<String, PermissionLevel>
     overrides: HashMap<String, PermissionLevel>,
     /// Session-level grants: tool names approved with [A]lways for this session.
     session_grants: HashSet<String>,
@@ -655,6 +671,7 @@ pub type ReadCacheKey = (PathBuf, Option<usize>, Option<usize>);
 pub type ReadCacheEntry = (std::time::SystemTime, String);
 
 /// Holds a shared working directory that tools can read (and `CdTool` can write).
+// Like Java: @Component / @Service — a dependency injection context object
 #[derive(Clone)]
 pub struct ToolContext {
     pub working_dir: Arc<RwLock<PathBuf>>,
@@ -811,16 +828,20 @@ pub fn extract_error_signatures(output: &str) -> Vec<String> {
     lines.into_iter().take(5).collect()
 }
 
+// Like Java: @FunctionalInterface with async capability
 #[async_trait]
+// Like Java: an interface — all built-in tools implement this trait
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDef;
     fn approval(&self, args: &str) -> ApprovalRequirement;
     fn approval_with_context(&self, args: &str, _ctx: &ToolContext) -> ApprovalRequirement {
         self.approval(args)
     }
+    // Like Java: CompletableFuture<ToolResult> — async return type
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult>;
 }
 
+// Like Java: a ServiceLocator / DependencyInjection container
 pub struct ToolRegistry {
     // BTreeMap ensures stable iteration order (sorted by name),
     // which keeps tool definitions in a consistent order across turns.

@@ -12,7 +12,9 @@ use crate::conversation::{ContextStats, Conversation};
 use crate::tool::ToolResult;
 
 /// Fallback strategy — matches legacy behavior byte-for-byte.
+// Like Java Lombok @Data: auto-generates Debug, Clone
 #[derive(Debug, Clone)]
+// Like Java class: DefaultCtx (fallback context builder)
 pub struct DefaultCtx {
     /// Token budget for this provider (from `ProviderConfig.context_window`,
     /// clamped to a defensive minimum of 8000 to avoid divide-by-zero
@@ -27,6 +29,7 @@ pub struct DefaultCtx {
     model_id: String,
 }
 
+// Like Java class method: DefaultCtx constructor
 impl DefaultCtx {
     /// Construct a `DefaultCtx` from a provider config.
     pub fn new(provider: &ProviderConfig) -> Self {
@@ -37,13 +40,14 @@ impl DefaultCtx {
     }
 }
 
+// Like Java implements: CtxBuilder -> DefaultCtx
 impl CtxBuilder for DefaultCtx {
     fn build_messages(
-        &self,
+        &self, // Like Java 'this' reference
         conv: &Conversation,
         system_prompt: &str,
         turn_reminder: &str,
-    ) -> (Vec<Message>, ContextStats) {
+    ) -> (Vec<Message>, ContextStats) { // Like Java ArrayList<Message>
         let sys = crate::ctx::render::apply_model_directives(system_prompt, &self.model_id);
         crate::ctx::render::build_messages(conv, &sys, self.ctx_window, turn_reminder)
     }
@@ -52,7 +56,7 @@ impl CtxBuilder for DefaultCtx {
         crate::ctx::render::needs_compression(conv, system_tokens, self.ctx_window)
     }
 
-    fn compression_plan(&self, conv: &Conversation) -> Option<(String, usize)> {
+    fn compression_plan(&self, conv: &Conversation) -> Option<(String, usize)> { // Like Java Optional<(String, Integer)>
         let (content, n) = crate::ctx::render::build_compression_content(conv);
         if content.is_empty() || n == 0 {
             None
@@ -121,7 +125,7 @@ mod tests {
         let conv = Conversation::new();
         let (msgs, _stats) = d.build_messages(&conv, "SYS", "");
         assert_eq!(msgs.len(), 1);
-        assert!(matches!(
+        assert!(matches!( // Like Java switch expression (exhaustive)
             msgs[0].role,
             crate::conversation::message::Role::System
         ));

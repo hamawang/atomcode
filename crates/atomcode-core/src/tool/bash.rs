@@ -9,6 +9,7 @@ use tokio::process::Command;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: a stateless singleton service class (no fields)
 pub struct BashTool;
 
 /// Default overall timeout for bash commands. Bumped from 30→60 so common long
@@ -72,14 +73,19 @@ where
     deserializer.deserialize_any(LenientU64)
 }
 
+// Like Java: @Data via Lombok (auto-generates getters/setters/constructor)
 #[derive(Deserialize)]
 struct BashArgs {
+    // Like Java: String command
     command: String,
     #[serde(default, deserialize_with = "deserialize_lenient_u64")]
+    // Like Java: Optional<Long> timeout (null = use default)
     timeout: Option<u64>,
 }
 
+// Like Java: @Override with @Async annotation
 #[async_trait]
+// Like Java: class BashTool implements Tool interface
 impl Tool for BashTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -145,6 +151,8 @@ impl Tool for BashTool {
         base
     }
 
+    // Like Java: public CompletableFuture<ToolResult> execute(String args, ToolContext ctx)
+    // .await is like Java's .get() on CompletableFuture — it suspends until the future resolves
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         // Capture workspace state before exec. If the command later turns out
         // to have modified files, we surface the list to the agent so it can

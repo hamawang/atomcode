@@ -1,12 +1,15 @@
 //! HTTP transport for MCP servers.
 
 use std::collections::BTreeMap;
+// Like Java: AtomicLong (thread-safe atomic integer, lock-free)
 use std::sync::atomic::{AtomicU64, Ordering};
+// Like Java: AtomicReference (thread-safe, reference-counted pointer for shared ownership)
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
+// Like Java: ReentrantLock (async-aware mutual exclusion lock)
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
@@ -21,16 +24,21 @@ const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MCP_HTTP_ACCEPT: &str = "application/json, text/event-stream";
 
 /// HTTP-based MCP client.
+// Like Java: client class (wraps HTTP communication for MCP server interactions)
 pub struct HttpClient {
     server_name: String,
     url: String,
+    // Like Java: TreeMap<String, String> (sorted key-value pairs for HTTP headers)
     headers: BTreeMap<String, String>,
     timeout_ms: u64,
+    // Like Java: AtomicReference<ReentrantLock<ServerStatus>> (thread-safe status with lock)
     status: Arc<Mutex<ServerStatus>>,
+    // Like Java: AtomicLong (thread-safe atomic counter for request IDs)
     next_id: AtomicU64,
     client: reqwest::Client,
 }
 
+// Like Java: class body (methods implemented on HttpClient)
 impl HttpClient {
     /// Create a new HTTP client.
     pub fn new(
@@ -58,9 +66,11 @@ impl HttpClient {
     }
 
     /// Send a request and wait for response.
+    // Like Java: private method returning CompletableFuture<JsonNode> (non-blocking async, Result = checked)
     async fn send_request(
         &self,
         method: &str,
+        // Like Java: Optional<JsonNode> (absent-or-present params, null-safety through type system)
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -99,6 +109,7 @@ impl HttpClient {
         }
 
         let timeout_duration = Duration::from_millis(self.timeout_ms);
+        // Like Java: future.get(timeout, MILLISECONDS) — sends HTTP request with timeout
         let response = timeout(timeout_duration, req.send())
             .await
             .with_context(|| {
@@ -167,7 +178,9 @@ impl HttpClient {
     }
 }
 
+// Like Java: no exact equivalent — enables async methods in trait implementations
 #[async_trait]
+// Like Java: implements McpClient interface (HttpClient fulfills the MCP communication contract)
 impl McpClient for HttpClient {
     async fn initialize(&mut self) -> Result<InitializeResult> {
         let mut status = self.status.lock().await;
@@ -251,6 +264,7 @@ impl McpClient for HttpClient {
 /// response.
 fn parse_sse_jsonrpc(body: &str, request_id: u64) -> Result<super::types::JsonRpcResponse> {
     let mut current = String::new();
+    // Like Java: private Predicate/Function lambda — closure that tries to parse and match
     let try_match = |buf: &str| -> Option<super::types::JsonRpcResponse> {
         if buf.is_empty() {
             return None;
@@ -268,6 +282,7 @@ fn parse_sse_jsonrpc(body: &str, request_id: u64) -> Result<super::types::JsonRp
 
     for line in body.lines() {
         if line.is_empty() {
+            // Like Java: Optional.ifPresent() — checks if value exists and matches
             if let Some(resp) = try_match(&current) {
                 return Ok(resp);
             }
@@ -285,6 +300,7 @@ fn parse_sse_jsonrpc(body: &str, request_id: u64) -> Result<super::types::JsonRp
         // event:, id:, retry:, and `:`-comments are deliberately ignored.
     }
     // Last frame may not be terminated by a blank line.
+    // Like Java: Optional.ifPresent() — checks last buffered frame
     if let Some(resp) = try_match(&current) {
         return Ok(resp);
     }

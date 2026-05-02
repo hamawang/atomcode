@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// Like Java: class Skill (POJO — Lombok @Data)
 /// A loaded skill parsed from a `SKILL.md` or legacy `.md` file.
 #[derive(Debug, Clone)]
 pub struct Skill {
@@ -25,6 +26,7 @@ pub struct Skill {
     pub source_path: PathBuf,
 }
 
+// Like Java: class methods for Skill (template expansion like StringTemplate)
 impl Skill {
     /// Expand the template, applying all substitutions in order:
     ///
@@ -142,8 +144,9 @@ fn run_shell_command(cmd: &str) -> String {
 // Frontmatter
 // ---------------------------------------------------------------------------
 
+// Like Java: class Frontmatter (YAML frontmatter POJO)
 struct Frontmatter {
-    name: Option<String>,
+    name: Option<String>, // Like Java: Optional<String>
     description: String,
     disable_model_invocation: bool,
     user_invocable: bool,
@@ -151,6 +154,7 @@ struct Frontmatter {
     allowed_tools: Vec<String>,
 }
 
+// Like Java: class methods / builder pattern for Frontmatter
 impl Frontmatter {
     fn default() -> Self {
         Self {
@@ -340,11 +344,13 @@ fn make_name(base: &str, namespace: Option<&str>) -> String {
 // Registry
 // ---------------------------------------------------------------------------
 
+// Like Java: class SkillRegistry (registry pattern — HashMap<String, Skill>)
 /// Registry of loaded skills, indexed by name.
 pub struct SkillRegistry {
-    skills: HashMap<String, Skill>,
+    skills: HashMap<String, Skill>, // Like Java: HashMap<String, Skill>
 }
 
+// Like Java: class methods for SkillRegistry (service class)
 impl SkillRegistry {
     pub fn new() -> Self {
         Self {

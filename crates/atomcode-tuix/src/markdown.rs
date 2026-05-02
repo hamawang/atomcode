@@ -11,14 +11,16 @@
 use crate::terminal::TerminalCaps;
 
 /// Parser state maintained across lines of a streamed response.
+// Like Java: Lombok @NoArgsConstructor (provides Default::default())
 #[derive(Default)]
 pub struct MdState {
     pub in_code_block: bool,
     /// Accumulates consecutive `|…|` rows; flushed as an aligned block
     /// when a non-table line arrives.
-    pub table_buf: Vec<String>,
+    pub table_buf: Vec<String>, // Like Java: ArrayList<String>
 }
 
+// Like Java: class methods for MdState
 impl MdState {
     pub fn new() -> Self {
         Self::default()
@@ -32,7 +34,7 @@ impl MdState {
 /// Render one complete line with block- and inline-level markdown applied.
 /// Returns None if the line should be omitted from output (e.g., a fence
 /// marker ``` that toggles code-block state but isn't itself visible text).
-pub fn render_line(line: &str, state: &mut MdState, caps: TerminalCaps) -> Option<String> {
+pub fn render_line(line: &str, state: &mut MdState, caps: TerminalCaps) -> Option<String> { // Like Java: Optional<String> return
     render_line_with_width(line, state, caps, 0)
 }
 
@@ -104,6 +106,7 @@ pub fn render_line_with_width(
     // invisible contrast on several iTerm2 dark presets; italic keeps
     // H4+ visually distinct from H1-3 without relying on a colour that
     // can disappear into the background.
+    // Like Java: if (x instanceof Some(var level, var rest)) — pattern-matching destructure
     if let Some((level, rest)) = parse_heading(line) {
         let inner = render_inline(rest, caps);
         let body = if !caps.colors {
@@ -118,7 +121,7 @@ pub fn render_line_with_width(
     }
 
     // Unordered list: `- text` / `* text`
-    if let Some((indent, rest)) = parse_list_item(line) {
+    if let Some((indent, rest)) = parse_list_item(line) { // Like Java: if (x instanceof Some(var indent, var rest))
         let inner = render_inline(rest, caps);
         return Some(prepend(format!("{}• {}", " ".repeat(indent), inner)));
     }
@@ -164,7 +167,7 @@ pub fn flush_aligned_table_with_width(
     max_width: usize,
 ) -> String {
     // Parse each row: strip leading/trailing '|', split by '|', trim cells.
-    let parsed: Vec<Vec<String>> = rows
+    let parsed: Vec<Vec<String>> = rows // Like Java: ArrayList<ArrayList<String>>
         .iter()
         .map(|r| {
             let s = r.trim_start_matches('|').trim_end_matches('|');
@@ -307,11 +310,11 @@ fn render_inline(line: &str, caps: TerminalCaps) -> String {
     if !caps.colors {
         return line.to_string();
     }
-    let mut out = String::with_capacity(line.len() + 16);
+    let mut out = String::with_capacity(line.len() + 16); // Like Java: new StringBuilder(capacity)
     let mut chars = line.chars().peekable();
 
-    while let Some(c) = chars.next() {
-        match c {
+    while let Some(c) = chars.next() { // Like Java: while ((c = iterator.next()) != null)
+        match c { // Like Java: switch with exhaustive case matching
             '*' => {
                 if chars.peek() == Some(&'*') {
                     chars.next();
@@ -392,7 +395,7 @@ fn render_inline(line: &str, caps: TerminalCaps) -> String {
 
 fn is_fence(trimmed: &str) -> bool {
     let mut chars = trimmed.chars();
-    match chars.next() {
+    match chars.next() { // Like Java: switch with exhaustive case matching
         Some('`') => {
             trimmed.len() >= 3 && trimmed.as_bytes()[1] == b'`' && trimmed.as_bytes()[2] == b'`'
         }
@@ -422,7 +425,7 @@ fn is_hrule(trimmed: &str) -> bool {
     n >= 3
 }
 
-fn parse_heading(line: &str) -> Option<(u8, &str)> {
+fn parse_heading(line: &str) -> Option<(u8, &str)> { // Like Java: Optional<Pair<Byte,String>>
     let line = line.trim_start();
     let mut level = 0u8;
     for c in line.chars() {
@@ -438,7 +441,7 @@ fn parse_heading(line: &str) -> Option<(u8, &str)> {
     None
 }
 
-fn parse_list_item(line: &str) -> Option<(usize, &str)> {
+fn parse_list_item(line: &str) -> Option<(usize, &str)> { // Like Java: Optional<Pair<Integer,String>>
     let indent = line.chars().take_while(|c| *c == ' ').count();
     let rest = &line[indent..];
     if let Some(r) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* ")) {

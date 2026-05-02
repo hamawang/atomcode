@@ -84,7 +84,7 @@ pub fn build_messages(
     system_prompt: &str,
     token_budget: usize,
     turn_reminder: &str,
-) -> (Vec<Message>, ContextStats) {
+) -> (Vec<Message>, ContextStats) { // Like Java ArrayList<Message>
     if conv.messages.is_empty() {
         return (
             vec![Message::new(Role::System, system_prompt)],
@@ -171,9 +171,9 @@ pub fn build_messages(
 
             // Extract model reasoning and tool calls before dropping
             let turn_msgs = &conv.messages[turn.start_idx..end];
-            let mut parts: Vec<String> = Vec::new();
+            let mut parts: Vec<String> = Vec::new(); // Like Java ArrayList<String>
             for msg in turn_msgs {
-                match &msg.content {
+                match &msg.content { // Like Java switch expression (exhaustive) on message type
                     MessageContent::Text(t) if msg.role == Role::Assistant => {
                         let short: String = t.chars().take(150).collect();
                         if !short.trim().is_empty() {
@@ -314,7 +314,7 @@ pub fn build_messages(
     // first-line). Without this, `condensed` would have had to guess
     // from output shape — a substring heuristic that false-positived
     // on bash outputs with `"  N| ..."` lines.
-    let call_id_to_tool: std::collections::HashMap<String, String> = result
+    let call_id_to_tool: std::collections::HashMap<String, String> = result // Like Java HashMap<String, String>
         .iter()
         .filter_map(|m| {
             if let MessageContent::AssistantWithToolCalls { tool_calls, .. } = &m.content {
@@ -486,10 +486,10 @@ pub fn build_compression_content(conv: &Conversation) -> (String, usize) {
 fn compress_turn(turn_num: usize, turn_msgs: &[Message]) -> String {
     let mut user_text = String::new();
     let mut assistant_text = String::new();
-    let mut tools: Vec<String> = Vec::new();
+    let mut tools: Vec<String> = Vec::new(); // Like Java ArrayList<String>
 
     for msg in turn_msgs {
-        match (&msg.role, &msg.content) {
+        match (&msg.role, &msg.content) { // Like Java switch expression (exhaustive) on (role, content) pair
             (Role::User, MessageContent::Text(s)) => {
                 if !s.starts_with('[') {
                     // skip system-injected messages
@@ -688,10 +688,10 @@ fn microcompact(msgs: &mut Vec<Message>, total_msg_count: usize, threshold_chars
 
     let other_cutoff = total_msg_count.saturating_sub(OTHER_KEEP);
 
-    let mut call_id_to_tool: std::collections::HashMap<String, String> =
+    let mut call_id_to_tool: std::collections::HashMap<String, String> = // Like Java HashMap<String, String>
         std::collections::HashMap::new();
     for msg in msgs.iter() {
-        if let MessageContent::AssistantWithToolCalls { tool_calls, .. } = &msg.content {
+        if let MessageContent::AssistantWithToolCalls { tool_calls, .. } = &msg.content { // Like Java instanceof + pattern match
             for tc in tool_calls {
                 call_id_to_tool.insert(tc.id.clone(), tc.name.clone());
             }
@@ -726,7 +726,7 @@ fn microcompact(msgs: &mut Vec<Message>, total_msg_count: usize, threshold_chars
                 .map(|s| s.as_str())
                 .unwrap_or("tool");
 
-            let summary = match tool_name {
+            let summary = match tool_name { // Like Java switch expression (exhaustive) — per-tool summary strategy
                 "read_file" => {
                     let line_count = r.output.lines().count();
                     let first_line = r.output.lines().next().unwrap_or("");
@@ -873,7 +873,7 @@ fn sanitize_messages(msgs: &mut Vec<Message>) {
     let mut expecting_tool_results = 0usize;
 
     for i in 0..msgs.len() {
-        match &msgs[i].content {
+        match &msgs[i].content { // Like Java switch expression (exhaustive) on message content type
             MessageContent::ToolResult(_) | MessageContent::ToolResultRef(_) => {
                 if expecting_tool_results > 0 {
                     expecting_tool_results -= 1;

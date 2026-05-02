@@ -8,22 +8,30 @@ use serde_json::{json, Map, Value};
 
 /// MCP server transport configuration.
 #[derive(Debug, Clone)]
+// Like Java: sealed class hierarchy (enum with typed variant data — each variant holds its own fields)
 pub enum McpTransportConfig {
     Stdio {
         command: String,
+        // Like Java: ArrayList<String> (growable list of command-line arguments)
         args: Vec<String>,
+        // Like Java: TreeMap<String, String> (sorted key-value pairs)
         env: BTreeMap<String, String>,
+        // Like Java: Optional<Long> (absent-or-present, null-safety through type system)
         timeout_ms: Option<u64>,
     },
     Http {
         url: String,
+        // Like Java: TreeMap<String, String> (sorted key-value pairs)
         headers: BTreeMap<String, String>,
+        // Like Java: Optional<Long> (absent-or-present, null-safety through type system)
         timeout_ms: Option<u64>,
     },
 }
 
 /// MCP server configuration.
+// Like Java: Lombok @Data — auto-generates Debug (toString) and Clone (copy constructor)
 #[derive(Debug, Clone)]
+// Like Java: configuration class / POJO
 pub struct McpServerConfig {
     pub name: String,
     pub disabled: bool,
@@ -31,21 +39,28 @@ pub struct McpServerConfig {
 }
 
 /// Configuration source for a server.
+// Like Java: Lombok @Data + equals/hashCode — auto-generates Debug, Clone, Copy, PartialEq
 #[derive(Debug, Clone, Copy, PartialEq)]
+// Like Java: enum (simple enumeration with no fields)
 pub enum McpConfigSource {
     Project,
     User,
 }
 
 /// Raw MCP config file format (for deserialization).
+// Like Java: Lombok @Data — auto-generates Debug (toString) and Deserialize (fromJson)
 #[derive(Debug, Deserialize)]
+// Like Java: configuration class / POJO for JSON deserialization
 struct McpConfigFile {
     /// JSON key `mcpServers`（与 Cursor 等工具一致）；`servers` 仍可作为别名读取旧配置。
     #[serde(default, rename = "mcpServers", alias = "servers")]
+    // Like Java: TreeMap<String, McpServerEntry> (sorted key-value pairs)
     mcp_servers: BTreeMap<String, McpServerEntry>,
 }
 
+// Like Java: Lombok @Data — auto-generates Debug (toString) and Deserialize (fromJson)
 #[derive(Debug, Deserialize)]
+// Like Java: configuration class / POJO for JSON deserialization
 struct McpServerEntry {
     /// Ignored for transport selection (stdio vs HTTP is inferred from `command` vs `url`).
     /// Accepted so configs copied from Claude / Cursor validate.
@@ -73,6 +88,7 @@ use serde::Deserialize;
 ///
 /// Project config (`.mcp.json` in project root) overrides user config
 /// (`ATOMCODE_HOME/mcp.json`) for servers with the same name.
+// Like Java: method return type is Result (checked — caller must handle or propagate errors)
 pub fn load_mcp_config(project_dir: &Path) -> Result<Vec<McpServerConfig>> {
     let user_config = load_config_file(
         &crate::config::Config::config_dir().join("mcp.json"),
@@ -119,6 +135,7 @@ fn load_config_file(path: &Path, _source: McpConfigSource) -> Result<Vec<McpServ
 }
 
 fn server_entry_to_config(name: &str, entry: McpServerEntry) -> Result<McpServerConfig> {
+    // Like Java: instanceof check with pattern-matching cast (if x instanceof String s)
     let transport = if let Some(command) = entry.command {
         McpTransportConfig::Stdio {
             command: expand_tilde(&expand_env_vars(&command)),

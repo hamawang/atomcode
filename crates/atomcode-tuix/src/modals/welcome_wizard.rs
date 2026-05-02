@@ -28,6 +28,7 @@
 // loop's post-close branch reads the flag and drives the follow-up action.
 // This matches the pattern already used by `IssueWizard` → `pending_new_issue`.
 
+// Like Java: Result<T, E> ≈ checked-exception-as-a-type — like `T throws E` in method signatures
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -37,11 +38,13 @@ use crate::render::{MenuPayload, Renderer, UiLine};
 use crate::state::UiState;
 
 /// Three-choice first-run onboarding menu.
+// Like Java: struct ≈ final class with all-public immutable fields — no getters/setters needed
 pub struct WelcomeWizard {
     /// Currently highlighted option index (0..=2).
     pub selected: usize,
 }
 
+// Like Java: impl block ≈ class body — methods are like member functions on the struct
 impl WelcomeWizard {
     pub fn new() -> Self {
         Self { selected: 0 }
@@ -83,6 +86,7 @@ impl Modal for WelcomeWizard {
         ctx: &mut LoopCtx,
         renderer: &mut dyn Renderer,
     ) -> Result<ModalAction> {
+        // Like Java: match ≈ exhaustive switch — the compiler checks all possible values are handled
         match code {
             KeyCode::Up => {
                 self.up();
@@ -126,6 +130,7 @@ impl Modal for WelcomeWizard {
 }
 
 fn build_menu_payload(w: &WelcomeWizard) -> MenuPayload {
+    // Like Java: Vec<T> ≈ ArrayList<T> — contiguous growable array
     let items: Vec<(String, String)> = WelcomeWizard::options()
         .iter()
         .map(|(label, hint)| (label.to_string(), hint.to_string()))

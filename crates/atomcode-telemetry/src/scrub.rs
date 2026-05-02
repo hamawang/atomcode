@@ -2,8 +2,10 @@
 
 use std::path::Path;
 
+// Like Java public static final int: max chars for truncated message heads
 pub const HEAD_MAX: usize = 200;
 
+// Like Java static method: replace home/CWD paths with privacy-safe placeholders
 pub fn scrub_path(s: &str, home: Option<&Path>, cwd: Option<&Path>) -> String {
     let mut out = s.to_string();
     if let Some(h) = home.and_then(|p| p.to_str()) {
@@ -19,6 +21,7 @@ pub fn scrub_path(s: &str, home: Option<&Path>, cwd: Option<&Path>) -> String {
     out
 }
 
+// Like Java static method: truncate string to at most max_chars characters
 pub fn truncate_head(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
@@ -26,6 +29,8 @@ pub fn truncate_head(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
+// Like Java static method: extract top-k backtrace frames with path scrubbing
+// Like Java ArrayList<T>: returns Vec<String>
 pub fn backtrace_top_k(bt: &str, k: usize, home: Option<&Path>, cwd: Option<&Path>) -> Vec<String> {
     bt.lines()
         .take(k)

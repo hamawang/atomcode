@@ -33,6 +33,7 @@ use crate::turn::event::{TurnEvent, TurnResult};
 use crate::turn::runner::TurnRunner;
 
 /// Commands sent FROM the UI TO the agent loop.
+// Like Java: enum / sealed class (message queue commands from UI via mpsc channel)
 #[derive(Debug)]
 pub enum AgentCommand {
     /// User sent a message (may include attached file content).
@@ -95,6 +96,8 @@ pub enum AgentCommand {
 /// Reason the agent's turn loop stopped. Carried on TurnComplete so downstream
 /// consumers (CLI [done] line, eval harness) can distinguish natural completion
 /// from budget-enforced truncation.
+// Like Java: enum (state transition reason, comparable)
+// Like Java: Lombok @Data / auto-gen (via #[derive])
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnStopReason {
     /// Model responded with text only — no more tool calls, conversation done.
@@ -117,9 +120,11 @@ struct CompressionOutcome {
     removed_messages: usize,
 }
 
+// Like Java: class methods / implements
 impl TurnStopReason {
     /// Short machine-parseable tag (snake_case) for logs / CLI output.
     pub fn as_tag(&self) -> &'static str {
+        // Like Java: switch expression (exhaustive)
         match self {
             TurnStopReason::Natural => "natural",
             TurnStopReason::TurnLimit => "turn_limit",
@@ -131,6 +136,7 @@ impl TurnStopReason {
 }
 
 /// Events sent FROM the agent loop TO the UI.
+// Like Java: enum / sealed class (event bus messages via mpsc channel)
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
     /// LLM text delta (streaming).
@@ -240,6 +246,7 @@ pub enum AgentEvent {
 }
 
 /// The current phase of the agent (for UI display).
+// Like Java: enum (agent lifecycle state)
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentPhase {
     Idle,
@@ -251,6 +258,7 @@ pub enum AgentPhase {
 /// Discipline tracking state — counters for loop detection, stagnation,
 /// error streaks, and tool usage patterns. Extracted from AgentLoop to
 /// keep the God Object manageable.
+// Like Java: class (POJO / monitoring state) + Lombok @Data (via #[derive(Default)])
 #[derive(Default)]
 pub(crate) struct DisciplineState {
     pub consecutive_reads: usize,
@@ -287,6 +295,7 @@ pub(crate) struct DisciplineState {
 }
 
 /// The agent loop state.
+// Like Java: class (Spring @Service — main agent state machine, mpsc-based event loop)
 pub struct AgentLoop {
     // Core components
     pub conversation: Conversation,
@@ -424,6 +433,7 @@ pub struct AgentLoop {
 }
 
 /// Handle for the UI to communicate with the agent.
+// Like Java: class (facade holding mpsc channel ends — like Spring's event publisher + listener)
 pub struct AgentHandle {
     pub cmd_tx: mpsc::UnboundedSender<AgentCommand>,
     pub event_rx: mpsc::UnboundedReceiver<AgentEvent>,
@@ -437,8 +447,10 @@ pub struct AgentHandle {
     pub skill_registry: std::sync::Arc<std::sync::RwLock<SkillRegistry>>,
 }
 
+// Like Java: class methods / implements (AgentLoop lifecycle and event processing)
 impl AgentLoop {
     /// Create a new agent loop and its corresponding UI handle.
+    // Like Java: constructor with dependency injection (provider, tools, conversation)
     pub fn new(
         config: Config,
         provider: Box<dyn LlmProvider>,
@@ -653,6 +665,7 @@ impl AgentLoop {
 
     /// Run the agent loop. This is the main entry point — call from a tokio task.
     /// The loop processes commands from the UI and emits events back.
+    // Like Java: returns CompletableFuture (async fn)  // Like Java: ExecutorService.submit() (tokio::spawn)
     pub async fn run(mut self) {
         // Spawn background code graph indexer
         {
@@ -1068,6 +1081,7 @@ impl AgentLoop {
     // Core agent logic
     // -------------------------------------------------------------------------
 
+    // Like Java: event handler (processes user message through full LLM pipeline)
     async fn handle_send_message(&mut self, mut content: String) {
         self.current_task = content.clone();
 
@@ -1292,6 +1306,7 @@ impl AgentLoop {
     /// Multi-turn execution loop using TurnRunner.
     /// Each iteration calls TurnRunner.run() for one LLM turn, then applies
     /// discipline (reminders, step limits) and decides whether to continue.
+    // Like Java: event loop — processes LLM response → tools → results, repeat (state machine)
     async fn run_turn_loop(&mut self) {
         loop {
             // Turn budget check BEFORE incrementing, so the reported

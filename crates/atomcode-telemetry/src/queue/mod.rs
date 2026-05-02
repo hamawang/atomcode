@@ -13,6 +13,7 @@ const READY_EXT: &str = "ndjson";
 const PARTIAL_EXT: &str = "partial";
 const SENDING_MARKER: &str = ".sending-";
 
+// Like Java class: append-only NDJSON segment queue on disk
 pub struct Queue {
     dir: PathBuf,
     current: Option<Segment>,
@@ -20,6 +21,7 @@ pub struct Queue {
     pub dropped: u64,
 }
 
+// Like Java class: individual segment file with buffered writer
 pub struct Segment {
     pub path: PathBuf,
     ready_path: PathBuf,
@@ -29,6 +31,7 @@ pub struct Segment {
 }
 
 impl Segment {
+    // Like Java: factory method creating a new segment file
     fn new(path: PathBuf, ready_path: PathBuf) -> Result<Self> {
         let f = OpenOptions::new()
             .create_new(true)
@@ -76,6 +79,7 @@ impl Segment {
 }
 
 impl Queue {
+    // Like Java static factory method: open/create queue directory
     pub fn open(dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(&dir).with_context(|| format!("mkdir {}", dir.display()))?;
         Ok(Self {
@@ -86,6 +90,7 @@ impl Queue {
     }
 
     /// Append and return true if a roll happened (current segment was closed).
+    // Like Java checked exception (try-catch): Result propagates IO or serialization errors
     pub fn append(&mut self, r: &Record) -> Result<bool> {
         if self.current.is_none() {
             self.start_new_segment()?;
@@ -220,6 +225,7 @@ impl Queue {
     }
 
     /// Delete oldest segments if over cap; bumps `dropped` by lines evicted.
+    // Like Java: FIFO eviction — delete oldest files when disk capacity exceeded
     fn enforce_cap(&mut self) -> Result<()> {
         loop {
             let segs = self.segments_sorted()?;
@@ -244,6 +250,7 @@ impl Queue {
     }
 }
 
+// Like Java class: statistics DTO for queue inspection
 #[derive(Debug, Clone)]
 pub struct QueueStats {
     pub segment_count: usize,

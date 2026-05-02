@@ -18,6 +18,7 @@ use crate::terminal::TerminalCaps;
 /// Kitty, Wezterm, Windows Terminal, Win10 1511+ cmd.exe with VT mode,
 /// tmux, SSH-in-SSH) handles them identically. We specifically avoid
 /// `\x1b[2m` (dim) which isn't reliable on Windows conhost < 1809.
+// Like Java: class with static final constants (utility/constants class — like a Java enum-backed color palette)
 pub struct Palette;
 
 impl Palette {
@@ -45,10 +46,12 @@ impl Palette {
 /// Returns None when colours are disabled OR when the role intentionally
 /// uses the terminal's default foreground (so strong/tool-name text just
 /// gets SGR bold without a fixed colour).
+// Like Java: static method mapping enum Role → Optional<Color>
 pub fn role(caps: TerminalCaps, role: Role) -> Option<Color> {
     if !caps.colors {
         return None;
     }
+    // Like Java: switch expression on enum (exhaustive match = all Role variants covered)
     match role {
         Role::Brand => Some(Palette::BRAND),
         Role::Muted => Some(Palette::MUTED),
@@ -71,6 +74,7 @@ pub fn role(caps: TerminalCaps, role: Role) -> Option<Color> {
     }
 }
 
+// Like Java: enum (plain discriminant enum — each variant is a singleton constant)
 #[derive(Debug, Clone, Copy)]
 pub enum Role {
     Brand,

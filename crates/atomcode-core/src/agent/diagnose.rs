@@ -1,8 +1,10 @@
 use super::*;
 
+// Like Java: class methods / implements (AgentLoop error diagnosis and recovery hints)
 impl AgentLoop {
     /// Auto-diagnose: when user mentions error keywords, scan log files for recent errors
     /// and append them to the user message. The model starts Turn 1 with the real error.
+    // Like Java: returns CompletableFuture<String> — enriches user message with auto-detected error context
     pub(crate) async fn auto_diagnose_errors(&self, content: &str) -> String {
         let lower = content.to_lowercase();
         let has_error_keyword = [
@@ -301,6 +303,7 @@ impl AgentLoop {
     }
 
     /// Find a file by name in the project directory (searches up to 4 levels deep).
+    // Like Java: static utility method — returns Optional<Path> (Option<PathBuf>)
     pub(crate) fn find_file_in_project(
         wd: &std::path::Path,
         filename: &str,

@@ -198,9 +198,11 @@ fn apply_sgr(params: &str, style: &mut CellStyle) {
     }
 }
 
+// Like Java: class (generic struct with type bound W: Write + Send = W extends Writer & is thread-safe)
 pub struct RetainedRenderer<W: Write + Send> {
     out: W,
     caps: TerminalCaps,
+    // Like Java: Screen is a custom class — virtual frame buffer (like java.awt.image.BufferedImage)
     screen: Screen,
     // ── widget state ──
     input_buf: String,
@@ -214,10 +216,12 @@ pub struct RetainedRenderer<W: Write + Send> {
     /// errors, cancelled, cmd output, diff, turn separator) carry a
     /// `PAD_COL` indent. `paint_body` just `draw_row`s the last N
     /// directly.
+    // Like Java: ArrayList<ArrayList<Cell>> (Vec = growable list, nested for 2D grid)
     body_lines: Vec<Vec<Cell>>,
     /// Line-buffer for streaming assistant text — chunks accumulate
     /// here until a `\n` boundary, at which point the completed
     /// physical line is appended to `body_lines`.
+    // Like Java: StringBuilder (mutable string buffer for incremental accumulation)
     assistant_line_buf: String,
     /// Markdown parser state (code-block tracking, table row
     /// buffering) passed to `crate::markdown::render_line` on each
@@ -259,6 +263,7 @@ pub struct RetainedRenderer<W: Write + Send> {
     skip_next_body_scroll: bool,
     /// Cached semantic welcome payload so resize can rebuild the
     /// startup banner for the new terminal width.
+    // Like Java: Optional<Pair<String, String>> (None = Optional.empty())
     welcome_banner: Option<(String, String)>,
     /// Number of rows occupied by the welcome banner prefix in
     /// `body_lines`.
@@ -280,9 +285,11 @@ pub struct RetainedRenderer<W: Write + Send> {
     /// `▸` icon (no longer live) so the next push_body_row appends
     /// cleanly below it and the spinner can resume on the next tick.
     /// (call_id, name, detail).
+    // Like Java: Optional<Triple<String, String, String>> (None = no in-flight tool, Some = active)
     inflight_tool: Option<(String, String, String)>,
 }
 
+// Like Java: static factory method / class constructor for the concrete Stdout-backed variant
 impl RetainedRenderer<BufWriter<Stdout>> {
     pub fn new(caps: TerminalCaps) -> Self {
         let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -290,6 +297,7 @@ impl RetainedRenderer<BufWriter<Stdout>> {
     }
 }
 
+// Like Java: class methods (generic impl block — all instance methods for RetainedRenderer<W>)
 impl<W: Write + Send> RetainedRenderer<W> {
     pub fn with_writer(out: W, caps: TerminalCaps, w: u16, h: u16) -> Self {
         Self {
@@ -1479,6 +1487,7 @@ impl<W: Write + Send> RetainedRenderer<W> {
     }
 
     fn reflow_welcome_prefix(&mut self) {
+        // Like Java: if (welcomeBanner.isEmpty()) { return; } — early return on Optional.empty()
         let Some((ref model, ref working_dir)) = self.welcome_banner else {
             return;
         };
@@ -1493,8 +1502,10 @@ impl<W: Write + Send> RetainedRenderer<W> {
     }
 }
 
+// Like Java: class RetainedRenderer implements Renderer (trait impl = Java's "implements Interface")
 impl<W: Write + Send> Renderer for RetainedRenderer<W> {
     fn render(&mut self, line: UiLine) {
+        // Like Java: switch expression on sealed enum (exhaustive match = switch with all cases covered)
         match line {
             // ── footer-only variants ──
             UiLine::InputPrompt {
@@ -1534,6 +1545,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 // When a tool call is in flight, the live row instead
                 // carries the tool-call shape (`<frame> Bash(cmd)`),
                 // so the same animation cadence drives the tool icon.
+                // Like Java: if (inflightTool.isPresent()) { var (_, name, detail) = inflightTool.get(); }
                 let cells = if let Some((_id, name, detail)) = self.inflight_tool.clone() {
                     self.build_inflight_tool_row(frame, &name, &detail)
                 } else {
@@ -1897,6 +1909,9 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
         // whitespace at col 0. None match '▶'. Checking the tail is
         // safe because the agent doesn't append further body rows
         // between `ApprovalNeeded` and the user's Y/A/N reply.
+        // Same as isApproval = Optional.ofNullable(bodyLines.last())
+        //     .flatMap(r -> r.stream().findFirst())
+        //     .map(c -> c.ch == '▶').orElse(false) in Java.
         let is_approval = self
             .body_lines
             .last()

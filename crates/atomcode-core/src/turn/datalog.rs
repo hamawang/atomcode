@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::config::DatalogConfig;
 
 /// Accumulates log entries for a single turn, flushing to disk after each operation.
+// Like Java: class DatalogWriter
 pub struct DatalogWriter {
     /// Current working directory — used to derive the per-project slug, and to
     /// resolve `configured_dir` when it's relative.
@@ -52,6 +53,7 @@ pub struct DatalogWriter {
     file_path: Option<PathBuf>,
 }
 
+// Like Java: class methods / implements DatalogWriter
 impl DatalogWriter {
     pub fn new(working_dir: &Path, config: &DatalogConfig) -> Self {
         Self {
@@ -422,6 +424,7 @@ impl DatalogWriter {
     }
 }
 
+// Like Java: private static helper method
 fn capitalize(name: &str) -> String {
     name.split('_')
         .map(|w| {
@@ -435,6 +438,7 @@ fn capitalize(name: &str) -> String {
         .join(" ")
 }
 
+// Like Java: private static helper method
 fn format_tool_args(tool_name: &str, args_json: &str) -> String {
     let args: serde_json::Value = match serde_json::from_str(args_json) {
         Ok(v) => v,
@@ -509,6 +513,7 @@ fn format_tool_args(tool_name: &str, args_json: &str) -> String {
     }
 }
 
+// Like Java: private static helper method
 fn short_path(path: &str) -> String {
     let parts: Vec<&str> = path.rsplitn(3, '/').collect();
     match parts.len() {
@@ -519,6 +524,7 @@ fn short_path(path: &str) -> String {
 }
 
 /// Format current local time as "YYYY-MM-DD HH:MM:SS".
+// Like Java: private static method
 fn format_timestamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
@@ -535,6 +541,7 @@ fn format_timestamp() -> String {
 /// `canonicalize` may fail on freshly-deleted dirs / weird permissions; in that
 /// case we hash the as-given path so the slug is still deterministic and
 /// non-canonical paths just get their own bucket (acceptable — beats panicking).
+// Like Java: private static method
 fn project_slug(working_dir: &Path) -> String {
     let canonical = working_dir
         .canonicalize()

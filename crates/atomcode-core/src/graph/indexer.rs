@@ -14,12 +14,14 @@ use super::resolve::resolve_callee;
 use super::{CodeGraph, Edge, EdgeKind, SymbolKind, SymbolNode, Visibility};
 
 /// Result of parsing a single file: extracted symbols and raw call edges.
+// Like Java: struct — plain data class with two Vec fields (like two ArrayList fields in Java)
 struct FileParseResult {
     symbols: Vec<SymbolNode>,
     raw_calls: Vec<RawCall>,
 }
 
 /// A raw (unresolved) call extracted from source.
+// Like Java: struct — simple data holder with String fields, like a Java record class (since Java 14)
 struct RawCall {
     caller_name: String,
     callee_name: String,
@@ -34,12 +36,14 @@ const INDEXED_EXTENSIONS: &[&str] = &[
 /// Background indexer that walks a project directory, parses source files
 /// with tree-sitter, extracts symbols and call edges, and populates a
 /// shared `CodeGraph`.
+// Like Java: struct with Arc<RwLock<>> — Arc ~= Java's reference-counted pointer (like sharing via final fields), RwLock ~= ReentrantReadWriteLock
 pub struct GraphIndexer {
     graph: Arc<RwLock<CodeGraph>>,
     project_dir: PathBuf,
     parser: Parser,
 }
 
+// Like Java: impl — Rust method block, equivalent to Java class methods (separate from struct definition, enables orphan rule pattern)
 impl GraphIndexer {
     /// Create a new indexer for the given project directory.
     pub fn new(graph: Arc<RwLock<CodeGraph>>, project_dir: PathBuf) -> Self {
@@ -94,6 +98,7 @@ impl GraphIndexer {
             .await
             .unwrap_or_default();
         let current_paths: HashSet<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+        // Like Java: HashSet — unordered unique collection, equivalent to Java's HashSet<T> (O(1) contains checks)
 
         // Snapshot mtimes under a short read lock to determine dirty files.
         let (deleted, dirty_files) = {
@@ -258,6 +263,7 @@ impl GraphIndexer {
     }
 
     /// Parse a single file: extract symbols and raw calls.
+    // Like Java: Option<FileParseResult> — Rust's null-safe return; None ~= Java's Optional.empty()
     fn parse_file(&mut self, path: &Path) -> Option<FileParseResult> {
         let source = std::fs::read_to_string(path).ok()?;
         let lang = LanguageRegistry::detect(path)?;
@@ -298,11 +304,13 @@ impl GraphIndexer {
         let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
 
         let mut symbols = Vec::new();
+        // Like Java: HashSet — deduplication set for byte ranges, equivalent to Java's HashSet<Pair<Integer,Integer>>
         let mut seen_ranges: HashSet<(usize, usize)> = HashSet::new();
         let path_buf = path.to_path_buf();
 
         loop {
             matches.advance();
+            // Like Java: match — exhaustive pattern matching, like Java's enhanced switch (Java 21+) with Some/None extraction
             let m = match matches.get() {
                 Some(m) => m,
                 None => break,
@@ -432,6 +440,7 @@ impl GraphIndexer {
 }
 
 /// Map tree-sitter node kind strings to `SymbolKind`.
+// Like Java: match — exhaustive pattern matching, equivalent to Java's switch-on-string (Java 7+) but must be exhaustive
 fn classify_symbol_kind(ts_kind: &str) -> SymbolKind {
     match ts_kind {
         "function_item" | "function_definition" | "function_declaration" | "func_literal" => {

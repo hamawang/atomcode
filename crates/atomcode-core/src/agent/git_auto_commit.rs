@@ -6,6 +6,8 @@
 use std::path::Path;
 use std::process::Command;
 
+// Like Java: enum (three-outcome result type for git auto-commit)
+// Like Java: Lombok @Data / auto-gen (via #[derive])
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoCommitOutcome {
     Committed { sha: String, message: String },
@@ -14,6 +16,7 @@ pub enum AutoCommitOutcome {
 }
 
 /// Auto-commit files edited during the agent turn.
+// Like Java: static method — stages + commits edited files via git CLI (returns AutoCommitOutcome enum)
 pub fn auto_commit_edited_files(working_dir: &Path, edited_files: &[String]) -> AutoCommitOutcome {
     if edited_files.is_empty() {
         return AutoCommitOutcome::Skipped {

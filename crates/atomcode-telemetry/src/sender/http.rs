@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
+// Like Java custom exception hierarchy: all HTTP send error variants
 #[derive(Debug, Error)]
 pub enum SendError {
     #[error("io: {0}")]
@@ -28,6 +29,7 @@ pub enum SendError {
     Other,
 }
 
+// Like Java class: HTTP client wrapper with gzip compression and status mapping
 pub struct HttpSender {
     client: Client,
     endpoint: String,
@@ -44,6 +46,7 @@ impl HttpSender {
     }
 
     /// Send one segment file. `dropped` is cumulative since process start.
+    // Like Java: returns CompletableFuture — gzip and POST a segment file, then map HTTP status
     pub async fn send_segment(&self, path: &Path, dropped: u64) -> Result<(), SendError> {
         let body = std::fs::read(path)?;
         let gz = gzip(&body)?;
@@ -55,18 +58,21 @@ impl HttpSender {
             .header("x-atomcode-dropped", dropped.to_string())
             .header("x-atomcode-schema", crate::SCHEMA_VERSION.to_string())
             .body(gz)
+            // Like Java: await CompletableFuture — send HTTP POST
             .send()
             .await?;
         map_status(resp.status(), resp.headers())
     }
 }
 
+// Like Java checked exception (try-catch): Result propagates IO errors via ?
 fn gzip(buf: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut enc = GzEncoder::new(Vec::with_capacity(buf.len() / 2), Compression::fast());
     enc.write_all(buf)?;
     enc.finish()
 }
 
+// Like Java switch expression (exhaustive): map HTTP status code to SendError variant
 fn map_status(s: StatusCode, h: &reqwest::header::HeaderMap) -> Result<(), SendError> {
     match s.as_u16() {
         200 | 202 => Ok(()),

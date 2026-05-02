@@ -1,3 +1,4 @@
+// Like Java: checked exception (or Result<T,E>)
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -6,15 +7,21 @@ use tokio::process::Command;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: class (unit struct — stateless singleton)
 pub struct GlobTool;
 
+// Like Java: @Annotation / Lombok
 #[derive(Deserialize)]
+// Like Java: class (DTO / record)
 struct GlobArgs {
     pattern: String,
+    // Like Java: Optional<String>
     path: Option<String>,
 }
 
+// Like Java: async proxy / @FunctionalInterface
 #[async_trait]
+// Like Java: implements Tool interface
 impl Tool for GlobTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -70,8 +77,10 @@ impl Tool for GlobTool {
         }
     }
 
+    // Like Java: CompletableFuture<ToolResult> execute()
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: GlobArgs = serde_json::from_str(args)?;
+        // Like Java: readLock.lock(); future.get() — RwLock read + .await
         let wd = ctx.working_dir.read().await.clone();
         let base_dir = match super::inspect_path_access(parsed.path.as_deref().unwrap_or("."), &wd)
         {
@@ -107,6 +116,7 @@ impl Tool for GlobTool {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
+            // Like Java: new ArrayList<String>()
             let mut dir_matches: Vec<String> = Vec::new();
             if !target_basename.is_empty() {
                 fn find_dir(
@@ -184,9 +194,11 @@ impl Tool for GlobTool {
             .args(&find_args)
             .current_dir(&wd)
             .output()
+            // Like Java: process.waitFor(); future.get()
             .await?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
+        // Like Java: stream().filter().collect(Collectors.toList())
         let mut files: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
         files.sort();
 
@@ -194,6 +206,7 @@ impl Tool for GlobTool {
             format!("No files matching '{}'", parsed.pattern)
         } else {
             let total = files.len();
+            // Like Java: stream().limit(100).toList()
             let shown: Vec<&str> = files.into_iter().take(100).collect();
 
             let mut out = shown.join("\n");

@@ -6,11 +6,13 @@ pub mod reader;
 use crossterm::event::KeyEvent;
 
 /// Events the input thread sends to the main async loop.
+// Like Java: #[derive] auto-generates trait impls — like Lombok; enum ≈ sealed class with data variants
 #[derive(Debug, Clone)]
 pub enum InputEvent {
     /// A key was pressed (raw mode).
     Key(KeyEvent),
     /// A bracketed-paste payload arrived.
+    // Like Java: String ≈ java.lang.String — owned heap-allocated UTF-8 text
     Paste(String),
     /// Stdin closed (reader thread exiting).
     Eof,

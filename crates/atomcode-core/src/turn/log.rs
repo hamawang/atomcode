@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 ///
 /// Returns the path so the caller can pass it to `log_llm_response` for
 /// in-place merge. Returns `None` if `enabled` is false or the write failed.
+// Like Java: static method (public utility) — returns Optional<PathBuf>
 pub fn log_llm_request(
     datalog_dir: &Path,
     messages: &[Message],
@@ -105,6 +106,7 @@ pub fn log_llm_request(
 /// marked with a warning. Also appends a one-line summary to `calls.log`.
 ///
 /// If `enabled` is false, this function is a no-op.
+// Like Java: static method (public utility) — void / side-effects
 pub fn log_llm_response(
     datalog_dir: &Path,
     pending_request: Option<PathBuf>,
@@ -228,6 +230,7 @@ pub fn log_llm_response(
 
 /// Filename timestamp: `YYYY-MM-DD_HH-MM-SS_sss` (UTC).
 /// Format preserved bit-for-bit from the prior hand-rolled implementation.
+// Like Java: private static method
 fn timestamp() -> String {
     chrono::Utc::now()
         .format("%Y-%m-%d_%H-%M-%S_%3f")

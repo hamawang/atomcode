@@ -8,6 +8,7 @@ pub mod turn;
 /// Consumed by `build_compression_content` (producer) and by any
 /// `CtxBuilder` impl that needs to preserve the same "keep recent"
 /// semantics when formulating its compression plan.
+// Like Java: private static final int KEEP_MESSAGES = 20;
 pub(crate) const KEEP_MESSAGES: usize = 20;
 
 use crate::tool::{ToolCall, ToolCallBuffer, ToolResult};
@@ -15,6 +16,8 @@ use message::{Message, MessageContent, Role};
 use turn::TurnTracker;
 
 /// Context budget statistics for logging/debugging.
+// Like Java Lombok @Data + @NoArgsConstructor — generates getters, equals, hashCode, toString, default constructor.
+// Like Java class: POJO for tracking token usage and message counts.
 #[derive(Debug, Clone, Default)]
 pub struct ContextStats {
     pub system_tokens: usize,
@@ -25,42 +28,48 @@ pub struct ContextStats {
     pub total_messages: usize,
 }
 
+// Like Java class: Conversation — central chat history container (like a List<ChatMessage> wrapper).
 #[derive(Debug)]
 pub struct Conversation {
-    pub messages: Vec<Message>,
-    pub stream_buffer: Option<String>,
-    pub tool_call_buffer: Option<ToolCallBuffer>,
+    pub messages: Vec<Message>, // Like Java ArrayList<Message>
+    pub stream_buffer: Option<String>, // Like Java Optional<String> (null if not streaming)
+    pub tool_call_buffer: Option<ToolCallBuffer>, // Like Java Optional<ToolCallBuffer>
     pub turn_tracker: TurnTracker,
     /// Cold zone: FIFO queue of compressed history summaries (max 3).
     /// Each entry is an LLM-generated summary of older turns.
-    pub cold_summaries: Vec<String>,
+    pub cold_summaries: Vec<String>, // Like Java ArrayList<String>
 }
 
+// Like Java: no-arg constructor / Builder pattern — initializes fields to default values.
 impl Default for Conversation {
     fn default() -> Self {
         Self {
-            messages: Vec::new(),
-            stream_buffer: None,
-            tool_call_buffer: None,
+            messages: Vec::new(), // Like Java: new ArrayList<>()
+            stream_buffer: None, // Like Java Optional.empty()
+            tool_call_buffer: None, // Like Java Optional.empty()
             turn_tracker: TurnTracker::new(),
-            cold_summaries: Vec::new(),
+            cold_summaries: Vec::new(), // Like Java: new ArrayList<>()
         }
     }
 }
 
+// Like Java: instance methods of Conversation class.
 impl Conversation {
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Load conversation history from disk. Never fails — returns empty on any error.
+    // &std::path::Path: Like Java java.nio.file.Path
     pub fn load(path: &std::path::Path) -> Self {
+        // Like Java switch expression (exhaustive) — handles both Ok and Err branches
         let data = match std::fs::read_to_string(path) {
             Ok(d) => d,
             Err(_) => return Self::default(),
         };
 
         // Try parsing, if corrupted just start fresh
+        // Like Java switch expression (exhaustive)
         let messages = match serde_json::from_str::<Vec<Message>>(&data) {
             Ok(msgs) => msgs,
             Err(_) => {
@@ -83,6 +92,7 @@ impl Conversation {
 
     /// Save conversation history to disk atomically (write to temp, then rename).
     pub fn save(&self, path: &std::path::Path) {
+        // Like Java: if (path.getParent().isPresent()) { var parent = path.getParent().get(); }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -102,7 +112,9 @@ impl Conversation {
     pub fn add_user_message(&mut self, content: &str) {
         // Merge with last message if it's also User — prevents consecutive User messages
         // which cause OpenAI-compatible APIs to return empty responses.
+        // Like Java: if (messages.getLast().isPresent()) { var last = messages.getLast().get(); }
         if let Some(last) = self.messages.last_mut() {
+            // Like Java: last.getRole() == Role.USER
             if matches!(last.role, Role::User) {
                 if let MessageContent::Text(ref mut text) = last.content {
                     text.push('\n');
@@ -120,6 +132,7 @@ impl Conversation {
     /// Used when user cancels before the agent completes — ensures partial
     /// conversations don't pollute the saved history.
     pub fn cancel_current_turn(&mut self) {
+        // Like Java: if (turnTracker.getActiveTurn().isPresent()) { var turn = ...; }
         if let Some(turn) = self.turn_tracker.active_turn() {
             let start_idx = turn.start_idx;
             // Remove all messages from this turn (user message + any assistant/tool messages)
@@ -130,6 +143,7 @@ impl Conversation {
     }
 
     pub fn push_delta(&mut self, delta: &str) {
+        // Like Java switch expression (exhaustive) — handles both Some and None arms
         match &mut self.stream_buffer {
             Some(buf) => buf.push_str(delta),
             None => self.stream_buffer = Some(delta.to_string()),
@@ -143,6 +157,7 @@ impl Conversation {
     }
 
     pub fn finalize_stream(&mut self) {
+        // Like Java: if (streamBuffer.isPresent()) { var content = streamBuffer.get(); streamBuffer = null; }
         if let Some(content) = self.stream_buffer.take() {
             // Clean up model artifacts
             let content = content
@@ -170,7 +185,7 @@ impl Conversation {
     pub fn add_assistant_tool_calls(
         &mut self,
         text: Option<&str>,
-        tool_calls: Vec<ToolCall>,
+        tool_calls: Vec<ToolCall>, // Like Java ArrayList<ToolCall>
         reasoning: Option<&str>,
     ) {
         let idx = self.messages.len();
@@ -213,6 +228,7 @@ impl Conversation {
     }
 
     pub fn to_provider_messages(&self, system_prompt: &str) -> Vec<Message> {
+        // Like Java: new ArrayList<>(messages.size() + 1)
         let mut msgs = Vec::with_capacity(self.messages.len() + 1);
         msgs.push(Message::new(Role::System, system_prompt));
         msgs.extend(self.messages.iter().cloned());
@@ -232,6 +248,7 @@ impl Conversation {
         // Scan forward to find a valid start position:
         // - Skip ToolResult messages at the start (they need a preceding AssistantWithToolCalls)
         // - Skip AssistantWithToolCalls without their following ToolResults
+        // Like Java switch expression (exhaustive) — matches all MessageContent variants
         while start < self.messages.len() {
             match &self.messages[start].content {
                 MessageContent::ToolResult(_) | MessageContent::ToolResultRef(_) => {
@@ -293,6 +310,7 @@ impl Conversation {
 
         // Re-index turn tracker: rebuild with strict validation and invariant enforcement.
         // This replaces the previous retain logic which had edge cases causing underflow.
+        // Like Java: new ArrayList<>() — collecting surviving turns
         let mut surviving_turns = Vec::new();
 
         for turn in self.turn_tracker.turns.drain(..) {
@@ -342,11 +360,9 @@ impl Conversation {
 
 /// Strip trailing duplicate content from model output.
 /// Strip leaked reasoning that wasn't wrapped in <think> tags.
-/// MiniMax and some models output their internal reasoning as plain text
-/// before the actual response, separated by blank lines. Pattern:
-///   "要求.../需要.../这个问题..." (reasoning) \n\n "actual reply"
-/// We detect this by checking if the first paragraph looks like self-analysis
-/// and strip it, keeping only the final response.
+/// ...
+// &str param: Like Java String reference (borrowed — no ownership transfer)
+// -> String return: Like Java String (owned value)
 fn strip_leaked_reasoning(text: &str) -> String {
     let trimmed = text.trim();
     // Only process short text-only responses (not code/tool output)
@@ -355,6 +371,7 @@ fn strip_leaked_reasoning(text: &str) -> String {
     }
 
     // Split into paragraphs (separated by blank lines)
+    // Like Java: ArrayList<String> paragraphs
     let paragraphs: Vec<&str> = trimmed
         .split("\n\n")
         .map(|p| p.trim())
@@ -367,6 +384,7 @@ fn strip_leaked_reasoning(text: &str) -> String {
 
     // Check if first paragraph is reasoning (self-analysis patterns)
     let first = paragraphs[0];
+    // Like Java: String[] reasoningMarkers = {...};
     let reasoning_markers = [
         "要求",
         "需要",
@@ -386,12 +404,13 @@ fn strip_leaked_reasoning(text: &str) -> String {
     ];
     let is_reasoning = reasoning_markers
         .iter()
-        .any(|m| first.starts_with(m) || first.contains(m));
+        .any(|m| first.starts_with(m) || first.contains(m)); // Like Java: Arrays.stream(markers).anyMatch(m -> ...)
 
     if is_reasoning {
         // Keep only the last paragraph(s) — the actual response
         // Find the first paragraph that doesn't look like reasoning
         let mut start = paragraphs.len() - 1;
+        // Like Java: for (int i = 1; i < paragraphs.size(); i++) — enumerate with skip(1)
         for (i, p) in paragraphs.iter().enumerate().skip(1) {
             let still_reasoning = reasoning_markers
                 .iter()
@@ -409,12 +428,15 @@ fn strip_leaked_reasoning(text: &str) -> String {
 
 /// Weak models sometimes repeat their summary verbatim at the end.
 /// Strategy: find a repeated heading/marker line and truncate at the second occurrence.
+// &str param: Like Java String reference (borrowed)
+// -> String return: Like Java String (owned)
 fn dedup_trailing_repeat(text: &str) -> String {
     let text = text.trim_end();
     if text.len() < 100 {
         return text.to_string();
     }
 
+    // Like Java: ArrayList<String> lines
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() < 6 {
         return text.to_string();

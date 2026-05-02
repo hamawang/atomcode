@@ -9,17 +9,17 @@
 /// - C0 controls (0x00..0x1F) except \t \n \r — can ring bell, backspace, etc.
 /// - C1 controls (0x80..0x9F in UTF-8 as U+0080..U+009F) — alternate CSI forms
 /// - Bare ESC (\x1b not followed by a recognised intro)
-pub fn scrub_controls(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+pub fn scrub_controls(input: &str) -> String { // Like Java: String transformation method (input &str = immutable borrow, output String = new heap-allocated)
+    let mut out = String::with_capacity(input.len()); // Like Java: new StringBuilder(capacity)
     let mut chars = input.chars().peekable();
 
-    while let Some(c) = chars.next() {
-        match c {
+    while let Some(c) = chars.next() { // Like Java: while ((c = iterator.next()) != null)
+        match c { // Like Java: switch with exhaustive case matching
             '\t' | '\n' | '\r' => out.push(c),
             '\x00'..='\x1F' => {
                 if c == '\x1B' {
                     // ESC — consume one of: CSI, OSC, SS2, SS3, or lone byte
-                    match chars.peek() {
+                    match chars.peek() { // Like Java: nested switch on iterator lookahead
                         Some(&'[') => {
                             chars.next(); // consume [
                                           // CSI: params, intermediates, final byte 0x40..=0x7E

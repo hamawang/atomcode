@@ -30,6 +30,7 @@ pub const MANIFEST_URL: &str =
     "https://raw.atomgit.com/atomgit_atomcode/atomcode/raw/main/latest.json";
 pub const DOWNLOAD_BASE: &str = "https://atomgit.com/atomgit_atomcode/atomcode/releases/download";
 
+// Like Java: enum / sealed class UpgradeEvent (event stream variants)
 /// Streamed progress events from the upgrade/rollback machinery.
 ///
 /// Sender is always async-owned (the upgrade task); receivers are the
@@ -61,31 +62,35 @@ pub enum UpgradeEvent {
     },
 }
 
+// Like Java: class Manifest (DTO — deserialized from JSON / Jackson)
 #[derive(Debug, Clone, Deserialize)]
 pub struct Manifest {
-    pub version: String,
+    pub version: String, // Like Java: String
     #[serde(default)]
-    pub released_at: Option<String>,
+    pub released_at: Option<String>, // Like Java: Optional<String>
     pub binaries: std::collections::BTreeMap<String, BinaryEntry>,
 }
 
+// Like Java: class BinaryEntry (DTO — Lombok @Data, Jackson deserialization)
 #[derive(Debug, Clone, Deserialize)]
 pub struct BinaryEntry {
-    pub sha256: String,
+    pub sha256: String, // Like Java: String
     pub size: u64,
 }
 
+// Like Java: class UpgradeSummary (result DTO / record)
 #[derive(Debug, Clone)]
 pub struct UpgradeSummary {
-    pub version: String,
-    pub backup: PathBuf,
-    pub exe: PathBuf,
+    pub version: String, // Like Java: String
+    pub backup: PathBuf, // Like Java: java.nio.file.Path
+    pub exe: PathBuf, // Like Java: java.nio.file.Path
 }
 
+// Like Java: class RollbackSummary (result DTO / record)
 #[derive(Debug, Clone)]
 pub struct RollbackSummary {
-    pub exe: PathBuf,
-    pub backup: PathBuf,
+    pub exe: PathBuf, // Like Java: java.nio.file.Path
+    pub backup: PathBuf, // Like Java: java.nio.file.Path
 }
 
 /// Return the target tag used in release artifact names
@@ -198,12 +203,13 @@ pub fn ensure_writable(exe: &Path) -> Result<()> {
     }
 }
 
+// Like Java: returns CompletableFuture<Manifest> (async HTTP fetch)
 /// Fetch and parse `latest.json`.
 ///
 /// Longer timeout than the passive `version_check` (which must fail
 /// fast at startup); here the user explicitly asked for an upgrade, so
 /// waiting 30s for a slow mirror is acceptable.
-pub async fn fetch_manifest() -> Result<Manifest> {
+pub async fn fetch_manifest() -> Result<Manifest> { // Like Java: checked exception
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .user_agent(crate::ATOMCODE_USER_AGENT)
@@ -450,6 +456,7 @@ fn replace_binary(new_bin: &Path, exe: &Path) -> Result<()> {
     Ok(())
 }
 
+// Like Java: returns CompletableFuture<UpgradeSummary> (async upgrade driver)
 /// Top-level upgrade driver.
 ///
 /// `current_version` is what we're running right now (e.g. `"v4.19.0"`
@@ -460,8 +467,8 @@ fn replace_binary(new_bin: &Path, exe: &Path) -> Result<()> {
 pub async fn run_upgrade(
     current_version: String,
     force: bool,
-    tx: mpsc::UnboundedSender<UpgradeEvent>,
-) -> Result<UpgradeSummary> {
+    tx: mpsc::UnboundedSender<UpgradeEvent>, // Like Java: BlockingQueue
+) -> Result<UpgradeSummary> { // Like Java: checked exception
     let current_version = current_version.as_str();
     let target = detect_target().ok_or_else(|| {
         anyhow!(
@@ -571,6 +578,7 @@ pub const ALREADY_LATEST: &str = "ALREADY_LATEST";
 /// giving up. Prevents a corrupted download from turning into a boot loop.
 const MAX_APPLY_ATTEMPTS: u32 = 3;
 
+// Like Java: class PendingUpgrade (DTO — Lombok @Data, Jackson)
 /// Pointer record stored at `~/.atomcode/staged/pending.json`. Describes
 /// a downloaded binary that hasn't yet been promoted to live. Lifecycle:
 /// written by `prepare_deferred_upgrade`, read (and deleted on success /
@@ -578,17 +586,17 @@ const MAX_APPLY_ATTEMPTS: u32 = 3;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingUpgrade {
     /// Version tag the staged binary represents, e.g. `v4.19.1`.
-    pub version: String,
+    pub version: String, // Like Java: String
     /// Absolute path to the verified binary sitting in `staged_dir()`.
-    pub staged_path: PathBuf,
+    pub staged_path: PathBuf, // Like Java: java.nio.file.Path
     /// SHA256 of the staged binary (lowercase hex). Re-verified at apply
     /// time so a partial overwrite between sessions (e.g. disk full)
     /// doesn't install a corrupted file.
-    pub sha256: String,
+    pub sha256: String, // Like Java: String
     /// Size in bytes; cheap sanity check before we recompute sha256.
     pub size: u64,
     /// RFC3339 timestamp for audit / debug. Not load-bearing.
-    pub created_at: String,
+    pub created_at: String, // Like Java: String
     /// How many times we've attempted apply and failed. When this hits
     /// `MAX_APPLY_ATTEMPTS`, the staged file is discarded instead of
     /// retried again on the following startup.
@@ -596,13 +604,14 @@ pub struct PendingUpgrade {
     pub attempts: u32,
 }
 
+// Like Java: class AppliedUpgrade (result DTO / record)
 /// Successful apply result — fed into the re-exec handoff so the new
 /// process can render a one-time "✓ Upgraded" banner on the welcome screen.
 #[derive(Debug, Clone)]
 pub struct AppliedUpgrade {
-    pub version: String,
-    pub backup: PathBuf,
-    pub exe: PathBuf,
+    pub version: String, // Like Java: String
+    pub backup: PathBuf, // Like Java: java.nio.file.Path
+    pub exe: PathBuf, // Like Java: java.nio.file.Path
 }
 
 /// `~/.atomcode/staged/` (or equivalent on Windows). Created on demand by
@@ -665,6 +674,7 @@ pub async fn fetch_manifest_if_newer(current_version: &str) -> Result<Option<Man
     }
 }
 
+// Like Java: returns CompletableFuture<Optional<PendingUpgrade>> (deferred upgrade)
 /// Download + verify a new release into `staged_dir()` without touching
 /// the live binary. Writes `pending.json` as the final step so a partial
 /// download (crashed mid-stream) doesn't masquerade as "ready to apply" —

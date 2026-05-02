@@ -7,6 +7,7 @@ use tree_sitter::{Parser, Tree};
 use super::language::{Lang, LanguageRegistry};
 
 /// Entry in the AST cache: parsed tree + file modification time.
+// Like Java class: CacheEntry (private data class for cache entries)
 struct CacheEntry {
     tree: Tree,
     modified: SystemTime,
@@ -15,11 +16,13 @@ struct CacheEntry {
 
 /// Cache of parsed ASTs keyed by file path.
 /// Avoids re-parsing files that haven't changed.
+// Like Java class: ASTCache (service class with HashMap<String, CacheEntry>)
 pub struct ASTCache {
-    entries: HashMap<PathBuf, CacheEntry>,
+    entries: HashMap<PathBuf, CacheEntry>, // Like Java HashMap<Path, CacheEntry>
     parser: Parser,
 }
 
+// Like Java class method: ASTCache operations
 impl ASTCache {
     pub fn new() -> Self {
         Self {
@@ -32,7 +35,7 @@ impl ASTCache {
     /// Uses cache if the file hasn't been modified since last parse.
     /// Parse a file and return its AST tree + detected language.
     /// Uses cache if the file hasn't been modified since last parse.
-    pub fn get_tree(&mut self, path: &Path) -> Option<(Tree, Lang)> {
+    pub fn get_tree(&mut self, path: &Path) -> Option<(Tree, Lang)> { // Like Java Optional<Pair<Tree, Lang>>
         let modified = std::fs::metadata(path).ok()?.modified().ok()?;
         let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
 

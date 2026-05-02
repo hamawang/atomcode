@@ -6,8 +6,11 @@ use crate::tool::ToolResult;
 
 /// A lightweight reference to a tool result whose full output lives on disk.
 /// Stored in conversation messages instead of the full output to save memory/tokens.
+// Like Java: @Data @AllArgsConstructor — Lombok-style + Jackson serialization
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+// Like Java: POJO acting as a compact DTO (Data Transfer Object)
 pub struct ToolResultRef {
+    // Like Java: String — owned UTF-8 text
     pub call_id: String,
     /// Hex hash of the full output (content-addressed key).
     pub hash: String,
@@ -22,6 +25,7 @@ pub struct ToolResultRef {
 ///
 /// Stores full tool outputs on disk so that conversation messages can hold
 /// lightweight `ToolResultRef` instead of multi-KB strings.
+// Like Java: file-based HashMap<String, String> — content-addressed key-value store
 pub struct ToolResultStore {
     cache_dir: PathBuf,
 }
@@ -57,6 +61,7 @@ impl ToolResultStore {
     }
 
     /// Load the full output from disk. Returns None if the cache entry is missing.
+    // Like Java: Optional<String> — returns absent if cache miss
     pub fn load(&self, ref_: &ToolResultRef) -> Option<String> {
         let path = self.cache_dir.join(format!("{}.txt", ref_.hash));
         std::fs::read_to_string(&path).ok()
@@ -85,13 +90,16 @@ impl ToolResultStore {
 
 /// Produce a hex-encoded hash of the content using the std default hasher.
 /// Not cryptographic, but sufficient for content-addressing within a local cache.
+// Like Java: Objects.hash(content) — non-cryptographic hash for content-addressing
 fn content_hash(content: &str) -> String {
+    // Like Java: HashMap uses hashCode() internally; Rust uses Hasher trait
     let mut hasher = DefaultHasher::new();
     content.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
 /// Generate a one-line summary of tool output.
+// Like Java: static String truncate(String output, int maxLen) — formatting helper
 fn make_summary(output: &str, success: bool) -> String {
     let first_line = output
         .lines()

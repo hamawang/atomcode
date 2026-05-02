@@ -1,9 +1,11 @@
 //! MCP server registry - manages connections to multiple MCP servers.
 
 use std::collections::BTreeMap;
+// Like Java: AtomicReference (thread-safe, reference-counted pointer for shared ownership)
 use std::sync::Arc;
 
 use anyhow::Result;
+// Like Java: BlockingQueue + ReadWriteLock — mpsc is an async message channel, RwLock is a read-write lock
 use tokio::sync::{mpsc, RwLock};
 
 use super::client::{McpClient, McpToolInfo};
@@ -13,7 +15,9 @@ use super::transport_stdio::StdioClient;
 use super::types::ServerStatus;
 
 /// Connection status event sent to listeners when servers connect or fail.
+// Like Java: Lombok @Data + Clone — auto-generates Debug (toString) and Clone (copy)
 #[derive(Debug, Clone)]
+// Like Java: sealed class hierarchy (enum with typed variant data)
 pub enum McpConnectEvent {
     /// Server connected successfully.
     Connected { name: String },
@@ -24,12 +28,16 @@ pub enum McpConnectEvent {
 }
 
 /// Registry of connected MCP servers.
+// Like Java: singleton service class (manages lifecycle of MCP server connections)
 pub struct McpRegistry {
+    // Like Java: AtomicReference<ReadWriteLock<TreeMap<String, McpClient>>> (thread-safe shared map)
     servers: Arc<RwLock<BTreeMap<String, Arc<dyn McpClient>>>>,
     /// Channel for connection status events (used by TUI to display in scrollback).
+    // Like Java: Optional<BlockingQueue> (optionally-sent event channel for status updates)
     connect_events: Option<mpsc::UnboundedSender<McpConnectEvent>>,
 }
 
+// Like Java: class body (methods implemented on McpRegistry)
 impl McpRegistry {
     /// Create a new empty registry.
     pub fn new() -> Self {
@@ -41,6 +49,7 @@ impl McpRegistry {
 
     /// Create a registry with a channel for connection events.
     pub fn with_event_channel() -> (Self, mpsc::UnboundedReceiver<McpConnectEvent>) {
+        // Like Java: LinkedBlockingQueue + ConcurrentLinkedQueue pair (sender/receiver channel)
         let (tx, rx) = mpsc::unbounded_channel();
         (
             Self {
@@ -89,6 +98,7 @@ impl McpRegistry {
 
         if !configs.is_empty() {
             let servers = registry.servers.clone();
+            // Like Java: ExecutorService.submit(() -> { ... }) — spawns a background async task
             tokio::spawn(async move {
                 // Connect servers in parallel
                 let tasks: Vec<_> = configs
@@ -98,6 +108,7 @@ impl McpRegistry {
                         let tx = combined_tx.clone();
                         async move {
                             let name = config.name.clone();
+                            // Like Java: interface reference (heap-allocated dynamic dispatch via McpClient trait)
                             let mut client: Box<dyn McpClient> = match &config.config {
                                 super::config::McpTransportConfig::Stdio {
                                     command,
@@ -122,7 +133,7 @@ impl McpRegistry {
                                     *timeout_ms,
                                 )),
                             };
-
+                            // Like Java: future.get() — suspends until the async operation completes
                             match client.initialize().await {
                                 Ok(_result) => {
                                     let mut servers = servers.write().await;
@@ -147,6 +158,7 @@ impl McpRegistry {
                     .collect();
 
                 // Wait for all connections to complete (each has its own timeout)
+                // Like Java: CompletableFuture.allOf(tasks).join() — waits for all futures to complete
                 futures::future::join_all(tasks).await;
             });
         }
@@ -177,7 +189,9 @@ impl McpRegistry {
     }
 
     /// Add a server to the registry.
+    // Like Java: method returning CompletableFuture<Void> (non-blocking async, Result = checked)
     pub async fn add_server(&self, config: McpServerConfig) -> Result<()> {
+        // Like Java: interface reference (heap-allocated dynamic dispatch via McpClient trait)
         let mut client: Box<dyn McpClient> = match &config.config {
             super::config::McpTransportConfig::Stdio {
                 command,
@@ -294,6 +308,7 @@ impl McpRegistry {
     }
 
     /// Call a tool on a specific server.
+    // Like Java: method returning CompletableFuture<Result<String>> (async, with checked errors)
     pub async fn call_tool(
         &self,
         server_name: &str,
@@ -343,6 +358,7 @@ impl McpRegistry {
     }
 }
 
+// Like Java: default no-arg constructor (implements the Default interface)
 impl Default for McpRegistry {
     fn default() -> Self {
         Self::new()

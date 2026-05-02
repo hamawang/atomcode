@@ -319,6 +319,7 @@ fn scrollback_rows_from_env() -> usize {
 }
 
 /// Alt-screen anchored renderer. See module-level doc.
+// Like Java: class (generic struct with W bound — W must implement Write + Send)
 pub struct AltScreenRenderer<W: Write + Send> {
     out: W,
     caps: TerminalCaps,
@@ -334,6 +335,7 @@ pub struct AltScreenRenderer<W: Write + Send> {
     /// `paint_body` paints a slice of this against the current viewport;
     /// no terminal-side scrollback is involved (alt-screen owns the
     /// whole viewport, host terminal's scrollback is unreachable).
+    // Like Java: ArrayList<String> (growable list; each element is a display-row string)
     body_lines: Vec<String>,
     /// Index into `body_lines` for the FIRST visible body row. Auto-
     /// tracks the tail when `sticky_bottom` is true (most common case);
@@ -368,6 +370,7 @@ pub struct AltScreenRenderer<W: Write + Send> {
     /// `paint_footer` can re-render the input row even when triggered
     /// by a non-InputPrompt event (e.g. a body push during streaming
     /// would otherwise leave a stale input row from before).
+    // Like Java: Optional<Pair<String, Integer>> (None = no prompt yet)
     pending_input: Option<(String, usize)>,
     /// Most-recent status line. Pulled from `UiLine::InputPrompt` /
     /// `UiLine::StreamingBox`. Default-initialised so paint_footer can
@@ -378,11 +381,13 @@ pub struct AltScreenRenderer<W: Write + Send> {
     /// (paint shows it ABOVE the input row); `None` resumes the plain
     /// input prompt. Toggled by `Spinner` / `StreamingBox` /
     /// `ClearTransient`.
+    // Like Java: Optional<Pair<String, String>> (None = spinner hidden)
     pending_spinner: Option<(&'static str, String)>,
     /// Slash-command palette items + selected index. Carried through
     /// from `UiLine::InputPrompt` / `UiLine::StreamingBox`'s `menu`
     /// field. None → no menu paint. Up to 4 items shown at once;
     /// pagination around `selected` when there are more.
+    // Like Java: Optional<MenuPayload> (None = no palette open)
     pending_menu: Option<MenuPayload>,
     /// True when footer state changed since the last paint. Same role
     /// as `body_dirty` but for the footer strip.
@@ -409,6 +414,7 @@ pub struct AltScreenRenderer<W: Write + Send> {
 
 /// Mouse-drag selection range. See `AltScreenRenderer::selection` for
 /// semantics.
+// Like Java: class (plain data class / record — anchor + head positions)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Selection {
     /// (body_line_idx, display_col) anchor — where the press landed.
@@ -432,6 +438,7 @@ impl Selection {
     }
 }
 
+// Like Java: static factory / class constructor for the Stdout-backed variant
 impl AltScreenRenderer<BufWriter<Stdout>> {
     pub fn new(caps: TerminalCaps) -> Self {
         let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -439,6 +446,7 @@ impl AltScreenRenderer<BufWriter<Stdout>> {
     }
 }
 
+// Like Java: class methods (generic impl block — all instance methods for AltScreenRenderer<W>)
 impl<W: Write + Send> AltScreenRenderer<W> {
     pub fn with_writer(out: W, caps: TerminalCaps, w: u16, h: u16) -> Self {
         let mut r = Self {
@@ -1215,8 +1223,10 @@ fn selection_col_range_for_line(
     Some((s, e))
 }
 
+// Like Java: class AltScreenRenderer implements Renderer (trait impl = Java's "implements Interface")
 impl<W: Write + Send> Renderer for AltScreenRenderer<W> {
     fn render(&mut self, line: UiLine) {
+        // Like Java: switch expression on sealed enum (exhaustive match = switch covering all variants)
         match line {
             // ── body: welcome / turn events ──
             UiLine::Welcome { model, working_dir } => {
@@ -1500,9 +1510,10 @@ impl<W: Write + Send> Renderer for AltScreenRenderer<W> {
     }
 
     fn begin_selection(&mut self, col: u16, row: u16) {
-        // Only anchor a selection when the press lands inside the
+        // Anchor a selection only when the press lands inside the
         // body region. Footer / blank-area presses clear any prior
         // selection (so a stray click also acts as "deselect").
+        // Like Java: var pos = screenToBody(col, row); if (pos.isPresent()) { ... }
         match self.screen_to_body(col, row) {
             Some(pos) => {
                 self.selection = Some(Selection {

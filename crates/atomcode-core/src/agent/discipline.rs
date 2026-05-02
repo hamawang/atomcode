@@ -1,11 +1,13 @@
 use super::*;
 
+// Like Java: class methods / implements (AgentLoop behavior monitoring — loop detection, stagnation)
 impl AgentLoop {
     /// Apply discipline after a turn with tool calls.
     /// Minimal injections only — model is brain, agent is channel.
     /// Removed: periodic reminders (every 4 steps), plan drift detection,
     /// stagnation warnings. These polluted context and prevented model
     /// from stopping. These were harmful noise injections.
+    // Like Java: @PostConstruct / lifecycle hook — runs after each turn to detect loops and inject reminders
     pub(crate) fn apply_post_turn_discipline(&mut self) {
         // Cadence reflection: every N tool calls, inject a scheduled
         // "restate goal / what ruled out / next output" prompt regardless
@@ -99,6 +101,7 @@ impl AgentLoop {
     /// Check if step limit has been reached.
     /// No hard limit — model decides when to stop. Only a safety cap at 200
     /// to prevent runaway API costs from infinite loops.
+    // Like Java: guard condition (predicate) — safety cap at 200 tool calls
     pub(crate) fn check_step_limit(&self) -> bool {
         self.tool_call_count >= 200
     }
@@ -106,6 +109,7 @@ impl AgentLoop {
     /// Check if the turn budget (AgentLoop.max_turns) has been reached.
     /// Returns false when no cap is set (unbounded — historical behavior).
     /// Mirrored by `check_turn_limit_impl` in turn/tests.rs; keep both in sync.
+    // Like Java: Optional<Integer>.map(limit -> count >= limit).orElse(false)
     pub(crate) fn check_turn_limit(&self) -> bool {
         self.max_turns.map_or(false, |m| self.turn_count >= m)
     }
@@ -120,6 +124,7 @@ impl AgentLoop {
 /// The returned `delta` tells the caller how many tool calls have elapsed
 /// since the last checkpoint, so the rendered prompt can mention the scale
 /// of the gap.
+// Like Java: static utility method — returns Optional<Integer> (Option<usize>)
 pub(crate) fn should_inject_reflection(
     current_tool_count: usize,
     last_reflection_at: usize,
@@ -151,6 +156,7 @@ pub(crate) fn should_inject_reflection(
 /// Language- and ecosystem-neutral by design. Phrased as a scheduled
 /// checkpoint (not a corrective intervention); this fires every N steps
 /// regardless of whether the agent appears stuck.
+// Like Java: static method — assembles cadence-reflection prompt (String builder pattern)
 pub(crate) fn reflection_prompt(delta: usize, current_task: &str) -> String {
     // Preamble shared by both branches.
     let mut out = String::new();

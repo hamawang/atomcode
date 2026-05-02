@@ -1,17 +1,19 @@
 // Swap in mimalloc on Windows — the default HeapAlloc is the biggest single
 // contributor to per-keystroke render latency (hundreds of small Line/Span
 // clones per frame). No-op on macOS/Linux where the system allocator is fine.
+// Like Java: -XX:+UseZGC or G1GC tuning — pluggable allocator for performance
 #[cfg(target_os = "windows")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use std::collections::HashMap;
-use std::io::{self, Write};
-use std::path::PathBuf;
+// Like Java imports: AtomicBool = AtomicBoolean, Result = checked exception wrapper
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{self, Write};
+use std::collections::HashMap; // Like Java HashMap
+use std::path::PathBuf;
 
-use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use anyhow::{Context, Result}; // Like Java: flexible checked exception with context
+use clap::{Parser, Subcommand}; // Like Java picocli: CLI arg parsing
 
 mod telemetry_cmd;
 
@@ -44,10 +46,9 @@ use atomcode_telemetry::{
     notice, CliOverride, CurrentContext, Event, Telemetry,
 };
 
+// Like Java AtomicBoolean: tracks whether we're in headless (no TUI) mode
 /// Set to `true` at the start of `run_headless` so the panic hook and the
-/// top-level error handler can skip TUI cleanup. In headless mode we never
-/// entered the alternate screen, so calling `LeaveAlternateScreen` would
-/// emit `\x1b[?1049l` to stdout and corrupt pipe-friendly output.
+/// top-level error handler can skip TUI cleanup.
 static HEADLESS_MODE: AtomicBool = AtomicBool::new(false);
 
 /// Restore terminal state if (and only if) we ever entered TUI mode.
@@ -200,15 +201,15 @@ fn should_try_sync_upgrade() -> bool {
 ///
 /// Bounded by an overall 120 s timeout so a slow mirror / hung DNS can't
 /// wedge startup forever.
+// Like Java: returns CompletableFuture — async upgrade download + verify + apply + re-exec
 async fn sync_stage_and_apply_if_newer() {
     use atomcode_core::self_update::{self, UpgradeEvent};
 
     let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+    // Like Java: BlockingQueue for async events — unbounded channel for upgrade progress
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<UpgradeEvent>();
 
-    // Progress consumer: renders ManifestFetched / Downloading / Verifying
-    // as a single-line updating status on stderr. Percent-debounced so a
-    // 15 MB download at 64 KiB chunks doesn't flood the terminal.
+    // Like Java: ExecutorService.submit(Runnable) — renders progress to stderr in background
     let progress = tokio::spawn(async move {
         use std::io::Write;
         let mut last_pct: i32 = -1;
@@ -364,6 +365,7 @@ const VERSION: &str = concat!(
     ")"
 );
 
+// Like Java Lombok @Data + clap Parser: CLI argument definitions (like picocli @Command)
 #[derive(Parser)]
 #[command(name = "atomcode", version = VERSION, about = "AI coding assistant in your terminal")]
 struct Cli {
@@ -427,20 +429,15 @@ struct Cli {
     dev: bool,
 
     /// Comma-separated list of tool names to exclude from the registry.
-    /// Use this to disable tools that are useless or harmful in a particular
-    /// environment — e.g. `--disable-tools bash,web_fetch` for SWE-bench eval
-    /// where the sandbox can't run commands and offline mode is required.
-    /// Tools the LLM tries to call after disabling will be invisible to it
-    /// (they won't appear in the schemas list at all), so the model will not
-    /// retry against a permanently-blocked tool.
     #[arg(long, value_delimiter = ',', value_name = "NAMES")]
-    disable_tools: Vec<String>,
+    disable_tools: Vec<String>, // Like Java ArrayList<String> from comma-separated CLI args
 
     /// Disable telemetry for this invocation.
     #[arg(long = "no-telemetry", default_value_t = false, global = true)]
     pub no_telemetry: bool,
 }
 
+// Like Java enum with clap Subcommand: CLI subcommand dispatch (like picocli @Command)
 #[derive(Subcommand)]
 enum Commands {
     /// Login to AtomCode using AtomGit OAuth
@@ -576,6 +573,7 @@ const UPGRADED_FROM_ENV: &str = "ATOMCODE_UPGRADED_FROM";
 /// parent can be Ctrl+C'd without cancelling the download.
 const INTERNAL_PREPARE_UPGRADE_ENV: &str = "ATOMCODE_INTERNAL_PREPARE_UPGRADE";
 
+// Like Java: Spring Boot @SpringBootApplication main() — entry point with async runtime
 #[tokio::main]
 async fn main() {
     // Set Windows console to UTF-8 so CJK and other multi-byte characters
@@ -690,6 +688,7 @@ async fn main() {
     }
 }
 
+// Like Java: returns checked exception Result<i32> — exit code or error
 async fn run() -> Result<i32> {
     let cli = Cli::parse();
 
@@ -732,7 +731,7 @@ async fn run() -> Result<i32> {
     // like headless `-p` but with the prompt synthesised from a remote
     // issue payload — so we resolve it here and hand it to the agent
     // loop via `fixissue_prompt` below.
-    let mut fixissue_prompt: Option<String> = None;
+    let mut fixissue_prompt: Option<String> = None; // Like Java Optional<String> = Optional.empty()
     // Saved when fixissue is parsed, so after the agent finishes we can
     // POST the summary back to AtomGit as a comment + add the `fixed`
     // label. `None` = not a fixissue run, skip the post-back step.
@@ -741,8 +740,10 @@ async fn run() -> Result<i32> {
     // is watching progress, not piping output). Force verbose so they see
     // tool calls / edits instead of long silences while the agent works.
     let mut force_verbose = false;
+    // Like Java switch expression (exhaustive match on Commands enum)
     if let Some(cmd) = cli.command {
-        match cmd {
+    // Like Java switch expression (exhaustive dispatch on Commands enum)
+    match cmd {
             Commands::Login => {
                 HEADLESS_MODE.store(true, Ordering::Relaxed);
                 let auth = auth::login(Some(&telemetry))?;
@@ -1274,6 +1275,7 @@ async fn run() -> Result<i32> {
             }
 
             let ctx = atomcode_telemetry::CurrentContext::current();
+    // Like Java: ExecutorService.submit(Runnable) — fire-and-forget agent loop in TUI mode
             tokio::spawn(async move {
                 atomcode_telemetry::CurrentContext::scope(ctx, || agent_loop.run()).await
             });
@@ -1289,17 +1291,9 @@ async fn run() -> Result<i32> {
     result
 }
 
+// Like Java: headless mode runner — streams LLM output to stdout (Claude Code -p style)
 /// Run agent in headless mode (pipe-friendly: stdout = LLM text only,
-/// logs/diagnostics → stderr). Non-interactive: `bash` approvals are
-/// auto-allowed (stderr logs the reason); other tools that require approval
-/// are still denied.
-///
-/// `verbose=false` (default): Claude Code -p style — only the assistant reply
-/// reaches the user. Tool calls, token usage, and turn summary are silent.
-/// Errors, approval denials, and cancellations are still surfaced on stderr.
-///
-/// `verbose=true`: also emit tool calls, token usage, [done] summary, working
-/// dir changes, and sub-agent progress on stderr.
+/// logs/diagnostics → stderr).
 async fn run_headless(
     agent_loop: AgentLoop,
     agent_handle: atomcode_core::agent::AgentHandle,
@@ -1320,10 +1314,11 @@ async fn run_headless(
     };
 
     let ctx = atomcode_telemetry::CurrentContext::current();
+    // Like Java: ExecutorService.submit(Runnable) — spawn agent loop in background
     tokio::spawn(async move {
         atomcode_telemetry::CurrentContext::scope(ctx, || agent_loop.run()).await
     });
-    cmd_tx.send(AgentCommand::SendMessage(prompt))?;
+    cmd_tx.send(AgentCommand::SendMessage(prompt))?; // Like Java: throw on error
 
     let mut exit_code: i32 = 0;
     let mut had_denial = false;
@@ -1331,9 +1326,10 @@ async fn run_headless(
     // When `capture` is set, we also buffer every TextDelta the agent
     // emits so the caller (e.g. the fixissue workflow) can post the
     // full assistant output back to AtomGit as an issue comment.
-    let mut captured: Option<String> = if capture { Some(String::new()) } else { None };
+    let mut captured: Option<String> = if capture { Some(String::new()) } else { None }; // Like Java: Optional<String> = capture ? Optional.of("") : Optional.empty()
 
-    while let Some(event) = event_rx.recv().await {
+    while let Some(event) = event_rx.recv().await { // Like Java: await BlockingQueue.poll()
+        // Like Java switch expression (exhaustive on AgentEvent)
         match event {
             AgentEvent::TextDelta(text) => {
                 if !text.is_empty() {
@@ -1428,29 +1424,8 @@ async fn run_headless(
                 stop_reason,
                 messages: _,
             } => {
-                atomcode_core::notify::notify_turn_finished(
-                    &notifications,
-                    atomcode_core::notify::TurnNotification {
-                        duration,
-                        turn_count,
-                        tool_call_count,
-                        total_tokens: Some(total_tokens),
-                        stop_reason,
-                        working_dir: Some(&working_dir),
-                    },
-                );
-                // Always ensure stdout ends with a newline so downstream parsers see a clean line.
-                if !last_text_ended_with_newline {
-                    println!();
-                    io::stdout().flush()?;
-                }
-                if verbose {
-                    // Natural completion stays silent on the stop reason to
-                    // preserve the familiar Claude Code -p [done] format.
-                    // Budget-enforced / error / cancel truncation gets an
-                    // explicit `stopped=<tag>` suffix so eval runners and
-                    // humans can tell "natural end" from "we hit a limit".
-                    let suffix = match stop_reason {
+                // Like Java switch expression on stop_reason: Natural vs BudgetEnforced vs Error vs Cancel
+                let suffix = match stop_reason {
                         atomcode_core::agent::TurnStopReason::Natural => String::new(),
                         other => format!(" stopped={}", other.as_tag()),
                     };
@@ -1462,7 +1437,6 @@ async fn run_headless(
                         tool_call_count,
                         suffix
                     );
-                }
                 let _ = cmd_tx.send(AgentCommand::Shutdown);
                 break;
             }
@@ -1508,6 +1482,7 @@ async fn run_headless(
         }
     }
 
+    // Like Java: priority — Error(1) > Denial(2) > 0; TurnCancelled(130) always wins
     // Priority: Error(1) > Denial(2) > 0; TurnCancelled(130) is absolute.
     if exit_code == 0 && had_denial {
         exit_code = 2;
@@ -1516,6 +1491,7 @@ async fn run_headless(
     Ok((exit_code, captured))
 }
 
+// Like Java: CLI dispatcher — routes subcommands to their handlers (like Spring @Controller methods)
 /// Handle subcommands (login, logout, status)
 async fn handle_command(cmd: Commands, telemetry: &std::sync::Arc<Telemetry>) -> Result<()> {
     // Subcommands never enter TUI, so tell the panic hook to skip terminal

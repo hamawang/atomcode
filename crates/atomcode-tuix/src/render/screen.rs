@@ -41,6 +41,8 @@ use super::cell::{diff_cell_frames, serialize_patches, Cell};
 /// Indexing: `cells[row][col]` with `row ∈ 0..height`,
 /// `col ∈ 0..width`. ANSI emit converts to 1-indexed at the
 /// boundary.
+// Like Java: class (virtual frame buffer — like java.awt.image.BufferedImage for terminals)
+// Like Java: Vec<Vec<Cell>> = ArrayList<ArrayList<Cell>> (2D grid of terminal pixels)
 pub struct Screen {
     cells: Vec<Vec<Cell>>,
     prev_cells: Vec<Vec<Cell>>,
@@ -49,6 +51,7 @@ pub struct Screen {
     /// Where to park the terminal cursor after the frame emits.
     /// `None` means "leave it wherever the last patch left it" —
     /// typically only useful in tests.
+    // Like Java: Optional<Pair<Integer, Integer>> cursor position (None = don't move)
     cursor: Option<(u16, u16)>,
     cursor_visible: bool,
 }

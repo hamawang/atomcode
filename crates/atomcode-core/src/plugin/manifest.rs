@@ -4,14 +4,19 @@ use std::path::Path;
 
 /// Top-level marketplace manifest (`.atomcode-plugin/marketplace.json` or
 /// `.claude-plugin/marketplace.json`).
+// Like Java: @Data + Jackson @JsonDeserialize (generates Debug + Clone + serde)
 #[derive(Debug, Clone, Deserialize, Serialize)]
+// Like Java: POJO / data class with serde JSON mapping
 pub struct MarketplaceManifest {
     pub name: String,
     #[serde(default)]
+    // Like Java: List<PluginEntry> with @JsonDefault (empty if missing)
     pub plugins: Vec<PluginEntry>,
 }
 
+// Like Java: @Data + Jackson annotations (serde derives for JSON round-trip)
 #[derive(Debug, Clone, Deserialize, Serialize)]
+// Like Java: POJO representing a plugin entry in the manifest
 pub struct PluginEntry {
     pub name: String,
     /// Either an inline path relative to the marketplace root (legacy / CC
@@ -19,6 +24,7 @@ pub struct PluginEntry {
     #[serde(default)]
     pub source: PluginSource,
     #[serde(default)]
+    // Like Java: Optional<String> (nullable, absent = None)
     pub description: Option<String>,
 }
 
@@ -30,21 +36,26 @@ pub struct PluginEntry {
 ///   2. A tagged object `{"source": "url"|"git"|"github"|"local", ...}`
 ///      describing an external location that must be cloned/copied into the
 ///      plugin's own install directory.
+// Like Java: @Data + @JsonTypeInfo (untagged = Jackson polymorphic deser)
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
+// Like Java: enum acting as sealed class with two variant types (tagged union)
 pub enum PluginSource {
     Inline(String),
     External(ExternalSource),
 }
 
+// Like Java: default constructor / factory method (returns Inline("./"))
 impl Default for PluginSource {
     fn default() -> Self {
         PluginSource::Inline("./".into())
     }
 }
 
+// Like Java: @Data + @JsonTypeInfo(use=Id.NAME, property="source")
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "source", rename_all = "lowercase")]
+// Like Java: enum with tagged variants (each variant carries typed data)
 pub enum ExternalSource {
     /// Arbitrary git URL. Cloned with `git clone`.
     Url {
@@ -68,9 +79,12 @@ pub enum ExternalSource {
     Local { path: String },
 }
 
+// Like Java: @Data @Builder.Default (all fields Optional, default = None)
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+// Like Java: POJO representing git revision pinning (branch/tag/commit/ref)
 pub struct GitPin {
     #[serde(default)]
+    // Like Java: Optional<String> (null = default branch)
     pub branch: Option<String>,
     #[serde(default)]
     pub tag: Option<String>,
@@ -87,9 +101,12 @@ pub struct GitPin {
 /// embedded format — both `skills: "skills"` (string path) and
 /// `skills: ["./skills"]` (CC array form) parse, ditto for `hooks` which
 /// can be either a path string (legacy) or an embedded CC hooks object.
+// Like Java: @Data @Builder.Default (all fields optional, defaultValue on absent)
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+// Like Java: POJO representing a plugin's configuration (name, version, paths)
 pub struct PluginManifest {
     #[serde(default)]
+    // Like Java: Optional<String> (nullable metadata field)
     pub name: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
@@ -110,15 +127,20 @@ pub struct PluginManifest {
 
 /// `"skills"` or `["./skills", "./more"]`. We keep all entries to leave the
 /// door open for multi-dir merging; current callers pick the first.
+// Like Java: @Data + @JsonTypeInfo (untagged = string or array of strings)
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
+// Like Java: enum acting as union type (single String OR List<String>)
 pub enum PathOrList {
     One(String),
+    // Like Java: List<String> (multiple path entries)
     Many(Vec<String>),
 }
 
+// Like Java: instance method with exhaustive switch on enum variants
 impl PathOrList {
     pub fn first(&self) -> &str {
+        // Like Java: switch expression returning the first path element
         match self {
             PathOrList::One(s) => s.as_str(),
             PathOrList::Many(v) => v.first().map(String::as_str).unwrap_or(""),
@@ -127,6 +149,7 @@ impl PathOrList {
 }
 
 /// Either a path to a hooks.json file, or an inline CC hooks map.
+// Like Java: @Data + untagged JSON union type (String path OR inline Map)
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum HooksField {
@@ -138,15 +161,20 @@ pub enum HooksField {
 /// Event names are PascalCase (`PreToolUse`, `UserPromptSubmit`, ...). Each
 /// matcher group contains an optional regex/glob to filter on tool name and
 /// a list of command specs to run.
+// Like Java: Map<String, List<CCHookGroup>> (sorted TreeMap)
 pub type CCHooksMap = std::collections::BTreeMap<String, Vec<CCHookGroup>>;
 
+// Like Java: @Data POJO representing a hook group with optional matcher
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CCHookGroup {
     #[serde(default)]
+    // Like Java: Optional<String> (regex/glob pattern filter)
     pub matcher: Option<String>,
+    // Like Java: List<CCHookSpec> (list of hook command specs)
     pub hooks: Vec<CCHookSpec>,
 }
 
+// Like Java: @Data POJO representing a single hook command spec
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CCHookSpec {
     /// CC always sets this to "command"; reserved for future variants.
@@ -162,6 +190,7 @@ fn default_hook_type() -> String {
     "command".to_string()
 }
 
+// Like Java: instance method impls with Optional.map().orElse() chaining
 impl PluginManifest {
     pub fn skills_path(&self) -> &str {
         self.skills
@@ -181,6 +210,7 @@ impl PluginManifest {
     /// when the field is absent AND when it is the inline CC form (which has
     /// no associated path on disk — its hooks come from the manifest itself).
     pub fn hooks_path(&self) -> &str {
+        // Like Java: switch on Optional enum variant (Path returns value, else default)
         match &self.hooks {
             Some(HooksField::Path(p)) => p.as_str(),
             _ => "hooks.json",
@@ -189,6 +219,7 @@ impl PluginManifest {
     /// CC-style inline hooks, if present. Loader callers convert these into
     /// `HookConfig` entries via `cc_hooks_to_atomcode`.
     pub fn inline_cc_hooks(&self) -> Option<&CCHooksMap> {
+        // Like Java: switch on Optional variant (Some returns map, None returns null)
         match &self.hooks {
             Some(HooksField::Inline(m)) => Some(m),
             _ => None,
@@ -200,6 +231,7 @@ impl PluginManifest {
 /// Order: `.atomcode-plugin/marketplace.json` → `.claude-plugin/marketplace.json`.
 /// Returns `Ok(None)` when neither file exists (single-plugin fallback caller).
 /// Returns `Err` when a file exists but cannot be parsed (fail closed).
+// Like Java: method returning Optional<Manifest> via Result (checked exception)
 pub fn load_marketplace_manifest(marketplace_root: &Path) -> Result<Option<MarketplaceManifest>> {
     for rel in [
         ".atomcode-plugin/marketplace.json",
@@ -209,6 +241,7 @@ pub fn load_marketplace_manifest(marketplace_root: &Path) -> Result<Option<Marke
         if path.exists() {
             let raw = std::fs::read_to_string(&path)
                 .with_context(|| format!("read {}", path.display()))?;
+            // Like Java: Jackson ObjectMapper.readValue(json, Class) — deserialize JSON
             let manifest: MarketplaceManifest =
                 serde_json::from_str(&raw).with_context(|| format!("parse {}", path.display()))?;
             return Ok(Some(manifest));
@@ -223,6 +256,7 @@ pub fn load_marketplace_manifest(marketplace_root: &Path) -> Result<Option<Marke
 ///   3. `<plugin-dir>/plugin.json`                   legacy flat layout
 /// First file that exists wins. Returns the default manifest when none
 /// exist; returns `Err` when a file exists but cannot be parsed (fail closed).
+// Like Java: method returning Result<PluginManifest> (checked exception, defaults on missing)
 pub fn load_plugin_manifest(plugin_dir: &Path) -> Result<PluginManifest> {
     for rel in [
         ".atomcode-plugin/plugin.json",

@@ -1,4 +1,5 @@
 // crates/atomcode-tuix/src/width.rs
+// Like Java: import statement
 use unicode_width::UnicodeWidthChar;
 
 /// Terminal column width of a string, CJK-aware.
@@ -15,7 +16,7 @@ pub fn display_width(s: &str) -> usize {
 /// This is the renderer-side replacement for terminal autowrap: we cannot
 /// trust the terminal to wrap consistently at scroll-region boundaries,
 /// so we wrap ourselves before emitting.
-pub fn wrap_line_to_width(line: &str, max_cols: usize) -> Vec<String> {
+pub fn wrap_line_to_width(line: &str, max_cols: usize) -> Vec<String> { // Like Java: ArrayList<String> return type
     if max_cols == 0 || line.is_empty() {
         return vec![line.to_string()];
     }
@@ -24,11 +25,11 @@ pub fn wrap_line_to_width(line: &str, max_cols: usize) -> Vec<String> {
     let mut cur_width = 0usize;
     let mut chars = line.chars().peekable();
 
-    while let Some(c) = chars.next() {
+    while let Some(c) = chars.next() { // Like Java: while ((c = iterator.next()) != null)
         if c == '\x1b' {
             // SGR passthrough — doesn't count toward display width.
             current.push(c);
-            while let Some(&p) = chars.peek() {
+            while let Some(&p) = chars.peek() { // Like Java: while ((p = iterator.peek()) != null)
                 chars.next();
                 current.push(p);
                 if p.is_ascii_alphabetic() || p == '~' {
@@ -66,7 +67,7 @@ pub fn wrap_with_cursor(
     text: &str,
     max_cols: usize,
     cursor_byte: usize,
-) -> (Vec<String>, usize, usize) {
+) -> (Vec<String>, usize, usize) { // Like Java: returning a Tuple of (ArrayList<String>, int, int)
     if max_cols == 0 {
         return (vec![String::new()], 0, 0);
     }

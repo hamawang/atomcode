@@ -5,8 +5,10 @@ use serde_json::json;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: a stateless singleton service class
 pub struct ListDirTool;
 
+// Like Java: @Data DTO class with Optional fields and default values
 #[derive(Deserialize)]
 struct ListDirArgs {
     path: Option<String>,
@@ -18,7 +20,9 @@ fn default_depth() -> usize {
     2
 }
 
+// Like Java: @Override with @Async — implements Tool interface
 #[async_trait]
+// Like Java: class ListDirTool implements Tool
 impl Tool for ListDirTool {
     fn definition(&self) -> ToolDef {
         ToolDef {

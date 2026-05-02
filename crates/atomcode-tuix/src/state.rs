@@ -4,6 +4,8 @@
 /// writes, no shell commands); Build is full execution with all tools.
 /// Toggled by the Tab key (when the input buffer is empty) or the
 /// `/plan` and `/build` slash commands.
+// Like Java: Lombok @Data + enum (Debug, Clone, Copy, PartialEq, Eq, Default auto-generated)
+// Rust enums are more powerful than Java enums — each variant can carry data like sealed classes
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AgentMode {
     #[default]
@@ -11,9 +13,11 @@ pub enum AgentMode {
     Plan,
 }
 
+// Like Java: enum method implementation
 impl AgentMode {
     /// Human-readable label for status bar display.
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str { // Like Java: returns interned String constant
+        // Like Java: switch expression — compiler guarantees all enum variants are handled
         match self {
             Self::Build => "Build",
             Self::Plan => "Plan",
@@ -22,7 +26,7 @@ impl AgentMode {
 
     /// Return the opposite mode.
     pub fn toggle(self) -> Self {
-        match self {
+        match self { // Like Java: switch expression — compiler ensures all cases are covered
             Self::Build => Self::Plan,
             Self::Plan => Self::Build,
         }
@@ -88,12 +92,8 @@ pub const DONE_LABELS: &[&str] = &[
 
 /// Snapshot of the agent's context budget, cached from `AgentEvent::ContextStats`
 /// and surfaced by the `/context` command.
-///
-/// Merged across two emission paths: the narrow TurnEvent-forwarded one
-/// (system/sent/total_messages) and the rich one from `handle_send_message`
-/// (tool_defs / cold_zone / ctx_window / ctx_name). Each path leaves the
-/// fields it doesn't know at 0 / empty, so we merge by keeping non-zero
-/// updates. See `UiState::on_context_stats`.
+// Like Java: Lombok @Data @NoArgsConstructor (Debug, Clone, Default auto-generated)
+// Pure data class / POJO — no behaviour, just field storage
 #[derive(Debug, Clone, Default)]
 pub struct ContextSnapshot {
     pub system_tokens: usize,
@@ -109,6 +109,7 @@ pub struct ContextSnapshot {
     pub system_prompt: String,
 }
 
+// Like Java: UI state manager class (like Android ViewModel — holds all mutable UI state)
 pub struct UiState {
     pub phase: UiPhase,
     pub agent_mode: AgentMode,
@@ -130,7 +131,7 @@ pub struct UiState {
     /// When the current turn started. Set by on_submit, cleared on
     /// turn-complete / turn-cancelled / error. Used by the spinner to
     /// display live elapsed time.
-    pub turn_started_at: Option<std::time::Instant>,
+    pub turn_started_at: Option<std::time::Instant>, // Like Java: Optional<Instant>
     /// Last observed context breakdown. Populated from
     /// `AgentEvent::ContextStats` — `/context` renders this. `None`
     /// before the first turn completes.
@@ -141,7 +142,7 @@ pub struct UiState {
     /// and restores it to the input buffer so the cancelled message
     /// can be edited + resent without re-typing. `None` between
     /// turns and after any successful completion.
-    pub last_submitted_message: Option<String>,
+    pub last_submitted_message: Option<String>, // Like Java: Optional<String>
     /// `/context` dispatched a `RefreshContextStats` command and is
     /// waiting for the resulting rich ContextStats event to render the
     /// report. `Some(show_prompt)` until the next rich emission lands;
@@ -149,7 +150,7 @@ pub struct UiState {
     /// without forcing /context to block synchronously on the agent
     /// loop. The bool is the `prompt` sub-arg (include full system
     /// prompt body).
-    pub pending_context_render: Option<bool>,
+    pub pending_context_render: Option<bool>, // Like Java: Optional<Boolean>
     /// Whether to show real-time tool output (e.g., bash stdout/stderr).
     /// Toggled by Ctrl+O. When false (default), tool output is hidden
     /// during execution and only shown in the final result.

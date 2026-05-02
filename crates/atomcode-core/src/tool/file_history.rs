@@ -16,18 +16,23 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 /// Per-file version tracker.
+// Like Java: a private inner DTO class tracking version numbers
 struct FileVersions {
     /// Next version number to assign.
     next_version: u32,
     /// version → backup filename
+    // Like Java: ArrayList<Tuple<Integer, String, Instant>>
     backups: Vec<(u32, String, std::time::SystemTime)>,
 }
 
 /// File history manager for one session.
+// Like Java: a @Service class that manages file version snapshots
 pub struct FileHistory {
     /// Base directory: ~/.atomcode/file-history/{session}/
+    // Like Java: java.nio.file.Path (filesystem path object)
     backup_dir: PathBuf,
     /// Track versions per file path.
+    // Like Java: HashMap<String, FileVersions>
     files: HashMap<String, FileVersions>,
 }
 

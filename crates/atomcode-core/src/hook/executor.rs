@@ -20,10 +20,12 @@ fn push_context(acc: &mut String, extra: &str) {
 }
 
 /// Executes hook commands in response to agent lifecycle events.
+// Like Java: struct — executor class holding a Vec<HookConfig> (like a Java class with List<HookConfig> field)
 pub struct HookExecutor {
     hooks: Vec<HookConfig>,
 }
 
+// Like Java: impl — Rust method block, equivalent to Java class methods. Methods use async/await like Java's CompletableFuture.
 impl HookExecutor {
     /// Create an executor with the given hook configurations.
     pub fn new(hooks: Vec<HookConfig>) -> Self {
@@ -55,6 +57,7 @@ impl HookExecutor {
         let mut result = PreHookResult::Allow;
 
         for hook in matched {
+            // Like Java: match — Rust's exhaustive pattern-matching on Result (Ok/Err), equivalent to try-catch with typed error extraction
             match self.execute_hook(hook, ctx).await {
                 Ok(stdout) => {
                     match serde_json::from_str::<PreHookResult>(&stdout) {
@@ -192,6 +195,7 @@ impl HookExecutor {
     /// Variant of `execute_hook` that pipes a payload to stdin and returns
     /// `(exit_ok, stdout, stderr)`. Used by event types that follow CC's
     /// stdin/stdout JSON protocol (currently only UserPromptSubmit).
+    // Like Java: anyhow::Result<(bool, String, String)> — anyhow ~= Java's unchecked exceptions with chaining, Result is the Rust error handling type
     async fn execute_hook_with_stdin(
         &self,
         hook: &HookConfig,

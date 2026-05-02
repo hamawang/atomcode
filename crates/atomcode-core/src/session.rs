@@ -10,9 +10,10 @@ use uuid::Uuid;
 
 use crate::conversation::message::Message;
 
+// Like Java: class SessionId (value object / wrapper — Lombok @Data)
 /// Unique identifier for a session.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct SessionId(String);
+pub struct SessionId(String); // Like Java: String (wrapped)
 
 impl SessionId {
     pub fn new() -> Self {
@@ -41,6 +42,7 @@ impl std::fmt::Display for SessionId {
     }
 }
 
+// Like Java: class Session (entity — Lombok @Data, serde = Jackson)
 /// A session represents an independent conversation context.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -55,7 +57,7 @@ pub struct Session {
     /// Last update timestamp.
     pub updated_at: u64,
     /// Conversation messages.
-    pub messages: Vec<Message>,
+    pub messages: Vec<Message>, // Like Java: ArrayList<Message>
 }
 
 impl Session {
@@ -101,6 +103,7 @@ impl Session {
     }
 }
 
+// Like Java: class SessionMeta (DTO / projection — Lombok @Data)
 /// Metadata for a session (without full message history).
 /// Used for listing sessions efficiently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,12 +133,13 @@ impl From<&Session> for SessionMeta {
     }
 }
 
+// Like Java: class SessionManager (service — persistence layer)
 /// Session manager handles persistence and lifecycle.
 pub struct SessionManager {
     /// Root directory for session storage (~/.atomcode/sessions/).
-    sessions_dir: PathBuf,
+    sessions_dir: PathBuf, // Like Java: java.nio.file.Path
     /// Hash of the current project's working directory.
-    project_hash: String,
+    project_hash: String, // Like Java: String
 }
 
 impl SessionManager {

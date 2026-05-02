@@ -12,6 +12,7 @@
 // `crates/atomcode-tuix/src/modals/`). This module only defines the
 // trait + action enum.
 
+// Like Java: Result<T, E> ≈ checked-exception-as-a-type — like `T throws E` in method signatures
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -33,6 +34,8 @@ pub use session_picker::SessionPicker;
 pub use welcome_wizard::WelcomeWizard;
 
 /// Result of a modal consuming one key event.
+// Like Java: #[derive] auto-generates trait impls — comparable to Lombok's @Data / @Value annotations
+// Like Java: enum ≈ sealed class hierarchy (Java 17+) — each variant is a named subclass that can carry data
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalAction {
     /// Modal stays active; keep dispatching keys to it next time.
@@ -48,6 +51,7 @@ pub enum ModalAction {
 /// responsible for painting itself whenever its visible state changes
 /// — the event loop only calls `draw` once at open time and once more
 /// after `Close` to restore the idle prompt.
+// Like Java: trait ≈ interface with default method implementations — `Send` bound = thread-safe marker
 pub trait Modal: Send {
     /// Process one keystroke. Must either fully handle it (including
     /// any re-paint the modal wants) or report that the modal is now

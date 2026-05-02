@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+// Like Java static method: load existing device UUID or generate and persist a new one
+// Like Java checked exception (try-catch): Result<Uuid> propagates errors via ?
 pub fn load_or_create(atomcode_dir: &Path) -> Result<Uuid> {
     let path = atomcode_dir.join("device_id");
     match fs::read_to_string(&path) {
@@ -31,6 +33,8 @@ pub fn load_or_create(atomcode_dir: &Path) -> Result<Uuid> {
 ///
 /// Note: This crate forbids unsafe code, so we cannot use getpwnam_r.
 /// Instead, we use environment variables and construct the path.
+// Like Java static method: resolve real user home directory (handles sudo scenarios)
+// Like Java Optional<T>: Option<PathBuf> returns Some(path) or None
 pub fn real_home_dir() -> Option<PathBuf> {
     // Check if we're running under sudo
     if let Ok(sudo_user) = env::var("SUDO_USER") {
@@ -51,6 +55,8 @@ pub fn real_home_dir() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
+// Like Java static method: compute default .atomcode directory path
+// Like Java Optional<T>: Option<PathBuf> may be None if home dir unknown
 pub fn default_atomcode_dir() -> Option<PathBuf> {
     real_home_dir().map(|h| h.join(".atomcode"))
 }

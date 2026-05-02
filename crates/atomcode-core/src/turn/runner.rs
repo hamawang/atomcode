@@ -28,6 +28,7 @@ use super::permission::PermissionDecider;
 ///
 /// Does NOT handle: retries, discipline (anti-loop, step limits), or conversation management.
 /// The caller (AgentLoop / SubagentLoop) owns those responsibilities.
+// Like Java: class TurnRunner
 pub struct TurnRunner {
     pub provider: std::sync::Arc<dyn LlmProvider>,
     pub tools: std::sync::Arc<ToolRegistry>,
@@ -64,6 +65,7 @@ pub struct TurnRunner {
 /// so reading different functions of a large file produces different keys
 /// and doesn't cap. Shared so `DisciplineState` and the agent loop write
 /// counts under the same key the guard will read back.
+// Like Java: static final int READ_REGION_BUCKET
 pub(crate) const READ_REGION_BUCKET: u64 = 50;
 
 /// Extract the region-bucket key for a `read_file` call so that writers
@@ -71,6 +73,7 @@ pub(crate) const READ_REGION_BUCKET: u64 = 50;
 /// Prefer a canonical workspace-resolved path to avoid nested workspace and
 /// basename collisions. Missing / malformed offset → bucket 0 (which is also
 /// the bucket for "whole-file" reads).
+// Like Java: static method (utility)
 pub(crate) fn read_region_key(args: &str, working_dir: Option<&Path>) -> (String, u64) {
     let file_key = read_file_key(args, working_dir).unwrap_or_else(|| "<malformed>".to_string());
     let offset = serde_json::from_str::<serde_json::Value>(args)
@@ -80,12 +83,14 @@ pub(crate) fn read_region_key(args: &str, working_dir: Option<&Path>) -> (String
     (file_key, offset / READ_REGION_BUCKET)
 }
 
+// Like Java: private static method
 fn read_file_key(args: &str, working_dir: Option<&Path>) -> Option<String> {
     let v = serde_json::from_str::<serde_json::Value>(args).ok()?;
     let fp = v.get("file_path").and_then(|v| v.as_str())?;
     Some(canonical_or_lexical_path_key(fp, working_dir))
 }
 
+// Like Java: private static method
 fn canonical_or_lexical_path_key(raw_path: &str, working_dir: Option<&Path>) -> String {
     if let Some(working_dir) = working_dir {
         if let Ok(access) = crate::tool::inspect_path_access(raw_path, working_dir) {
@@ -106,6 +111,7 @@ fn canonical_or_lexical_path_key(raw_path: &str, working_dir: Option<&Path>) -> 
         .to_string()
 }
 
+// Like Java: private static method
 fn expand_home_for_loop_key(path: &str) -> PathBuf {
     if path == "~" {
         return crate::tool::real_home_dir().unwrap_or_else(|| PathBuf::from(path));
@@ -118,6 +124,7 @@ fn expand_home_for_loop_key(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+// Like Java: private static method
 fn lexical_normalize_for_loop_key(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -143,6 +150,7 @@ fn lexical_normalize_for_loop_key(path: &Path) -> PathBuf {
     normalized
 }
 
+// Like Java: class methods / implements TurnRunner
 impl TurnRunner {
     /// Execute one LLM turn: stream response, execute any tool calls, return result.
     pub async fn run(
@@ -1330,6 +1338,7 @@ impl TurnRunner {
 /// is stable whether the model omits the field or sends it as `null`.
 ///
 /// For every other tool we hash the whole `args` string.
+// Like Java: static utility method (private)
 fn loop_args_hash(tool_name: &str, args: &str, working_dir: Option<&Path>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1362,6 +1371,7 @@ fn loop_args_hash(tool_name: &str, args: &str, working_dir: Option<&Path>) -> u6
 /// Extract a file path hint from partial JSON args (e.g. `{"file_path":"/src/main.rs"`).
 /// Returns the short filename on success, empty on failure. Only fires once — caller
 /// should stop calling after the first hit.
+// Like Java: private static method
 fn extract_path_hint(partial_json: &str) -> Option<String> {
     // Look for "file_path":"..." or "path":"..."
     for key in &["file_path", "path"] {
@@ -1389,6 +1399,7 @@ fn extract_path_hint(partial_json: &str) -> Option<String> {
 /// Legitimate tool names are short ASCII identifiers (`bash`, `read_file`,
 /// `mcp__server__tool`), so any whitespace/quote/`=`/`<`/`>` or a length
 /// far above what we register is a strong corruption signal.
+// Like Java: private static method
 fn name_looks_corrupt(name: &str) -> bool {
     if name.is_empty() {
         return true;
@@ -1400,6 +1411,7 @@ fn name_looks_corrupt(name: &str) -> bool {
         .any(|c| c.is_whitespace() || matches!(c, '"' | '=' | '<' | '>'))
 }
 
+// Like Java: private static utility method
 fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -1412,6 +1424,7 @@ fn truncate(s: &str, max: usize) -> String {
 
 /// DeepSeek uses `<think>...</think>`, QwQ uses similar patterns.
 /// These should not be shown to the user or stored in conversation.
+// Like Java: private static method
 fn strip_model_tags(text: &str) -> String {
     let mut result = text.to_string();
     while let Some(start) = result.find("<think>") {
@@ -1433,6 +1446,7 @@ fn strip_model_tags(text: &str) -> String {
 /// `<tool_call>name(arg=value)</tool_call>` or `<tool_call>name(json)</tool_call>`
 /// instead of using the standard function calling format.
 /// Returns rescued ToolCalls, empty vec if nothing found.
+// Like Java: private static method (returns ArrayList<ToolCall>)
 fn rescue_text_tool_calls(text: &str) -> Vec<ToolCall> {
     let mut calls = Vec::new();
     let mut remaining = text;
@@ -1500,6 +1514,7 @@ fn rescue_text_tool_calls(text: &str) -> Vec<ToolCall> {
 /// we merge them into one edit_file(file, edits=[...]) before execution and before
 /// the assistant tool-call message is written into conversation history.
 /// Returns the ids of calls that were merged away.
+// Like Java: private static method
 fn merge_edit_calls(calls: &mut Vec<ToolCall>) -> Vec<String> {
     use std::collections::HashMap;
 

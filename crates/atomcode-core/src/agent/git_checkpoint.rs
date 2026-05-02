@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Create a checkpoint. Returns SHA if there are uncommitted changes, None if clean.
+// Like Java: static method — returns Optional<String> (Option<String>), creates git stash snapshot
 pub fn create_checkpoint(working_dir: &Path) -> Option<String> {
     // Check if git repo
     let is_git = Command::new("git")

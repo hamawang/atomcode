@@ -10,9 +10,10 @@ use crate::{
 };
 
 // ============================================================================
-// Request DTOs
+// Request DTOs — Like Java Spring @RequestBody POJOs for provider CRUD
 // ============================================================================
 
+// Like Java Lombok @Data: Deserialize from JSON request body
 /// POST /providers - Create or replace a provider.
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateProviderRequest {
@@ -20,8 +21,8 @@ pub(crate) struct CreateProviderRequest {
     #[serde(rename = "type")]
     pub provider_type: String,
     pub model: String,
-    pub api_key: Option<String>,
-    pub base_url: Option<String>,
+    pub api_key: Option<String>, // Like Java Optional<String> — API key is optional
+    pub base_url: Option<String>, // Like Java Optional<String>
     pub user_agent: Option<String>,
     pub context_window: Option<usize>,
     pub max_tokens: Option<usize>,
@@ -31,11 +32,12 @@ pub(crate) struct CreateProviderRequest {
     pub thinking_enabled: Option<bool>,
     pub thinking_budget: Option<u32>,
     #[serde(default)]
-    pub skip_tls_verify: bool,
+    pub skip_tls_verify: bool, // Like Java boolean primitive (defaults to false)
     #[serde(default)]
     pub set_default: bool,
 }
 
+// Like Java Lombok @Data for PATCH requests — all fields are Optional for partial updates
 /// PATCH /providers/:name - Partially update a provider.
 #[derive(Debug, Deserialize)]
 pub(crate) struct PatchProviderRequest {
@@ -75,9 +77,10 @@ pub(crate) struct PatchThinkingRequest {
 }
 
 // ============================================================================
-// Handlers
+// Handlers — Like Java Spring @RestController provider endpoints
 // ============================================================================
 
+// Like Java: Spring @GetMapping("/providers") — lists all LLM providers
 /// GET /providers - List all providers with sanitized info.
 pub(crate) async fn get_providers() -> impl IntoResponse {
     let config = match load_config() {
@@ -96,6 +99,7 @@ pub(crate) async fn get_providers() -> impl IntoResponse {
     .into_response()
 }
 
+// Like Java: Spring @PostMapping("/providers") — creates (or replaces) a provider config
 /// POST /providers - Create or replace a provider.
 pub(crate) async fn create_provider(Json(req): Json<CreateProviderRequest>) -> impl IntoResponse {
     // Validate name
@@ -176,6 +180,7 @@ pub(crate) async fn create_provider(Json(req): Json<CreateProviderRequest>) -> i
         .into_response()
 }
 
+// Like Java: Spring @PatchMapping("/providers/:name") — partial update of provider fields
 /// PATCH /providers/:name - Partially update a provider.
 pub(crate) async fn patch_provider(
     Path(name): Path<String>,
@@ -268,6 +273,7 @@ pub(crate) async fn patch_provider(
     Json(provider_info(&name, p, &default_provider)).into_response()
 }
 
+// Like Java: Spring @DeleteMapping("/providers/:name") — removes a provider
 /// DELETE /providers/:name - Delete a provider.
 pub(crate) async fn delete_provider(Path(name): Path<String>) -> impl IntoResponse {
     let mut config = match load_config() {
@@ -306,6 +312,7 @@ pub(crate) async fn delete_provider(Path(name): Path<String>) -> impl IntoRespon
     .into_response()
 }
 
+// Like Java: Spring @PostMapping("/providers/:name/default") — sets the active provider
 /// POST /providers/:name/default - Set default provider.
 pub(crate) async fn set_default_provider(Path(name): Path<String>) -> impl IntoResponse {
     let mut config = match load_config() {
@@ -329,6 +336,7 @@ pub(crate) async fn set_default_provider(Path(name): Path<String>) -> impl IntoR
     Json(config_response(&config)).into_response()
 }
 
+// Like Java: Spring @PatchMapping("/providers/:name/thinking") — updates thinking/reasoning settings
 /// PATCH /providers/:name/thinking - Update thinking settings.
 pub(crate) async fn patch_thinking(
     Path(name): Path<String>,

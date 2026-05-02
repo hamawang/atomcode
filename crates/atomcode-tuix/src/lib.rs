@@ -39,6 +39,9 @@ use crate::render::{
 };
 use crate::terminal::TerminalCaps;
 
+// Like Java: class with AutoCloseable semantics — constructor acquires
+// resources (raw mode, bracketed paste), destructor releases them.
+//
 /// RAII guard: enables raw mode + bracketed paste on construction,
 /// unconditionally restores both on drop (even during panic).
 struct TerminalGuard {
@@ -50,6 +53,7 @@ struct TerminalGuard {
     kbd_flags_pushed: bool,
 }
 
+// Like Java: class method implementation (methods for TerminalGuard class)
 impl TerminalGuard {
     /// Activate terminal capabilities. Returns `(guard, kbd_enhanced)` where
     /// `kbd_enhanced` indicates whether the Kitty keyboard protocol (CSI u)
@@ -137,6 +141,8 @@ impl TerminalGuard {
     }
 }
 
+// Like Java: try-with-resources / AutoCloseable.close() — runs even during
+// panic unwinding, guaranteeing resource cleanup.
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         use std::io::Write as _;
@@ -164,14 +170,16 @@ impl Drop for TerminalGuard {
     }
 }
 
+// Like Java: public static void main() returning CompletableFuture<Void>
+// (async fn compiles to a state machine that yields at .await points)
 pub async fn run(
     config: Config,
-    model_name: String,
+    model_name: String, // Like Java: String (heap-allocated, mutable)
     agent_handle: AgentHandle,
     _tool_context: ToolContext,
-    working_dir: std::path::PathBuf,
-    session_to_continue: Option<atomcode_core::session::Session>,
-    mcp_registry: Option<std::sync::Arc<atomcode_core::mcp::McpRegistry>>,
+    working_dir: std::path::PathBuf, // Like Java: java.nio.file.Path
+    session_to_continue: Option<atomcode_core::session::Session>, // Like Java: Optional<Session>
+    mcp_registry: Option<std::sync::Arc<atomcode_core::mcp::McpRegistry>>, // Like Java: Optional<shared reference> (Arc = reference-counted, no GC)
     mcp_connect_rx: Option<
         tokio::sync::mpsc::UnboundedReceiver<atomcode_core::mcp::McpConnectEvent>,
     >,
@@ -330,6 +338,8 @@ pub async fn run(
     // TTY → retained-mode Ink-style cell-diff renderer.
     // Non-TTY (pipe, CI, dumb terminal, force_plain) → PlainRenderer,
     // which just writes plain text without ANSI cursor positioning.
+    // Like Java: interface reference (Box<dyn Trait> = heap-allocated trait object,
+    // equivalent to storing a reference to an interface implementation)
     let inner: Box<dyn Renderer> = if want_alt_screen {
         // Alt-screen renderer: takes over the alternate screen buffer
         // (`\x1b[?1049h`) so it can use absolute cursor positioning
@@ -362,6 +372,7 @@ pub async fn run(
     // stop us from racing the child for stdin bytes. Pipe mode doesn't
     // need that — no browser handoff there — so it stays as a plain
     // JoinHandle held separately.
+    // Like Java: LinkedBlockingQueue for async message passing between threads
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let mut reader_handle: Option<reader::ReaderHandle> = None;
     let mut pipe_reader: Option<std::thread::JoinHandle<()>> = None;
@@ -410,12 +421,17 @@ pub async fn run(
     // the task (a) stores the version in the shared mutex and (b) sends
     // a wake pulse so the event loop redraws the status row immediately
     // instead of waiting for the user's next keystroke.
+    // Like Java: shared reference wrapping a synchronized value
+    // (Arc = reference-counted shared pointer, Mutex = ReentrantLock)
     let update_hint = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    // Like Java: BlockingQueue with capacity 1 (rendezvous channel —
+    // sender waits until receiver consumes the previous item)
     let (wake_tx, wake_rx) = tokio::sync::mpsc::channel::<()>(1);
 
     // Seed the hint from any prior-session staged upgrade so the user
     // sees the pending status on the very first frame rather than
     // waiting for the next poll to rediscover it.
+    // Like Java: if (x instanceof Some(var pending)) — pattern-matching destructure
     if let Ok(Some(pending)) = atomcode_core::self_update::read_pending() {
         if let Ok(mut g) = update_hint.lock() {
             *g = Some(pending.version);
@@ -425,8 +441,12 @@ pub async fn run(
     {
         let slot = update_hint.clone();
         let wake = wake_tx.clone();
+        // Like Java: ExecutorService.submit(() -> { ... }) — runs the async block
+        // on the tokio runtime's thread pool, detached from the caller's lifecycle.
         tokio::spawn(async move {
             let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+            // Like Java: future.get() but non-blocking — suspends this task until
+            // the HTTP call completes, allowing other tasks to make progress.
             if let Some(latest) = atomcode_core::version_check::check_latest(&current).await {
                 if let Ok(mut g) = slot.lock() {
                     *g = Some(latest);
@@ -532,6 +552,7 @@ pub async fn run(
         );
     }
 
+    // Like Java: future.get() — blocks this async fn until run_loop completes
     let result = run_loop(ctx, renderer.as_mut()).await;
 
     renderer.shutdown();

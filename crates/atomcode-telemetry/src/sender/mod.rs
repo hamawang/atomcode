@@ -13,9 +13,12 @@ use tokio::sync::Mutex;
 use tokio::time::sleep;
 use tracing::warn;
 
+// Like Java class: background service that drains disk segments and POSTs them via HTTP
 pub struct SenderRuntime {
+    // Like Java shared reference (thread-safe, ref-counted): disk queue shared with telemetry
     queue: Arc<Mutex<Queue>>,
     http: HttpSender,
+    // Like Java shared reference (thread-safe, ref-counted): atomic counters
     counters: Arc<Counters>,
     health_path: PathBuf,
 }
@@ -36,6 +39,7 @@ impl SenderRuntime {
     }
 
     /// Process one pending segment (oldest). Returns `Ok(None)` if queue empty.
+    // Like Java: returns CompletableFuture<Optional<PathBuf>>
     pub async fn flush_one(&self) -> Result<Option<PathBuf>, SendError> {
         let (seg, dropped) = {
             let q = self.queue.lock().await;
@@ -101,6 +105,7 @@ impl SenderRuntime {
     }
 
     /// Backoff schedule per spec §6: 2s, 8s, 30s, 120s, 300s (capped).
+    // Like Java static method: exponential backoff calculator
     pub fn backoff(attempt: u32) -> Duration {
         match attempt {
             0 => Duration::from_secs(2),
@@ -112,8 +117,11 @@ impl SenderRuntime {
     }
 
     /// Drain-loop step. Caller owns the tick-or-shutdown select.
+    // Like Java: retry loop with exponential backoff and error-specific handling
+    // Like Java: await CompletableFuture on each flush
     pub async fn drain_with_backoff(&self) {
         let mut attempt = 0u32;
+        // Like Java switch expression (exhaustive): handle each flush outcome
         loop {
             match self.flush_one().await {
                 Ok(None) => break,

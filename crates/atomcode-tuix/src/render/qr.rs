@@ -24,6 +24,7 @@
 use qrcode::render::unicode::Dense1x2;
 use qrcode::{Color, QrCode};
 
+// Like Java: enum (two rendering styles: Braille = 2x4 packing, Dense1x2 = 1x2 blocks)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QrStyle {
     Braille,
@@ -33,8 +34,10 @@ pub enum QrStyle {
 /// Render `url` as a multi-line QR string. Returns `None` only when QR
 /// encoding itself fails (URL exceeds version 40 capacity ~4 KB —
 /// never the case for OAuth URLs in practice).
+// Like Java: static method returning Optional<String> (None = encoding failed, Some = rendered QR string)
 pub fn render_login_qr(url: &str, style: QrStyle) -> Option<String> {
-    let code = QrCode::new(url.as_bytes()).ok()?;
+    let code = QrCode::new(url.as_bytes()).ok()?; // Like Java: .orElse(null) + early return
+    // Like Java: switch (style) — each variant maps to a different QR renderer
     let s = match style {
         QrStyle::Braille => render_braille(&code),
         QrStyle::Dense1x2 => code

@@ -15,16 +15,19 @@ use crate::tool::{ToolCall, ToolDef};
 
 use super::LlmProvider;
 
+// Like Java: public class ClaudeProvider — private fields, constructed via factory method
 pub struct ClaudeProvider {
     client: Client,
     api_key: String,
     model: String,
     base_url: String,
     max_tokens: usize,
+    // Like Java: boolean primitive — Rust uses bool, no autoboxing
     thinking_enabled: bool,
     thinking_budget: u32,
 }
 
+// Like Java: class methods block — static factory constructor returning Result<Self> ≈ throws Exception
 impl ClaudeProvider {
     pub fn new(config: &ProviderConfig) -> Result<Self> {
         let api_key = config
@@ -40,6 +43,7 @@ impl ClaudeProvider {
             base_url: config
                 .base_url
                 .clone()
+// Like Java: Optional.orElseGet(() -> "fallback") — unwrap_or_else lazily evaluates the fallback value
                 .unwrap_or_else(|| "https://api.anthropic.com".to_string()),
             max_tokens: config
                 .max_tokens
@@ -54,6 +58,7 @@ impl ClaudeProvider {
         let mut msgs = Vec::new();
 
         for m in messages {
+            // Like Java: switch(m.getRole()) { case SYSTEM: ... } — exhaustive match over variants
             match m.role {
                 Role::System => {
                     let text = match &m.content {
@@ -131,6 +136,7 @@ impl ClaudeProvider {
 
 // ── SSE deserialization structs ──────────────────────────────────────────────
 
+// Like Java: @JsonDeserialize — generates JSON→struct mapping at compile time (no reflection)
 #[derive(Deserialize)]
 struct ClaudeSSE {
     #[serde(rename = "type")]
@@ -174,6 +180,7 @@ struct ClaudeDelta {
 
 // ── Request body construction ────────────────────────────────────────────────
 
+// Like Java: private static class method for creating JSON request payload
 impl ClaudeProvider {
     /// Build the JSON request body for the Claude API.
     /// Extracted for testability — the same logic is used by chat_stream.
@@ -244,6 +251,7 @@ impl ClaudeProvider {
 
 // ── LlmProvider impl ─────────────────────────────────────────────────────────
 
+// Like Java: class ClaudeProvider implements LlmProvider with @Async methods
 #[async_trait]
 impl LlmProvider for ClaudeProvider {
     fn chat_stream(
@@ -373,6 +381,7 @@ impl LlmProvider for ClaudeProvider {
                         Err(_) => continue,
                     };
 
+// Like Java: switch(evt.eventType) — exhaustive match over SSE event types
                     match evt.event_type.as_str() {
                         "content_block_start" => {
                             if let Some(block) = &evt.content_block {

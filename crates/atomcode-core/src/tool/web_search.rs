@@ -31,10 +31,14 @@ fn floor_char_boundary(s: &str, index: usize) -> usize {
     i
 }
 
+// Like Java: public class WebSearchTool { } (unit struct = singleton)
 pub struct WebSearchTool;
 
+// Like Java: @JsonDeserialize — Jackson annotation for automatic deserialization
 #[derive(Deserialize)]
+// Like Java: POJO/DTO class for JSON deserialization
 struct WebSearchArgs {
+    // Like Java: java.lang.String — owned UTF-8 text
     query: String,
     #[serde(default = "default_max")]
     max_results: usize,
@@ -44,7 +48,9 @@ fn default_max() -> usize {
     8
 }
 
+// Like Java: @FunctionalInterface with default methods — enables async trait methods
 #[async_trait]
+// Like Java: class WebSearchTool implements Tool interface
 impl Tool for WebSearchTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -72,7 +78,9 @@ impl Tool for WebSearchTool {
         ApprovalRequirement::AutoApprove
     }
 
+    // Like Java: CompletableFuture<ToolResult> execute(String args, ToolContext ctx)
     async fn execute(&self, args: &str, _ctx: &ToolContext) -> Result<ToolResult> {
+        // Like Java: Jackson ObjectMapper.readValue(args, WebSearchArgs.class)
         let parsed: WebSearchArgs = serde_json::from_str(args)?;
         let max = parsed.max_results.min(20);
 
@@ -94,8 +102,10 @@ impl Tool for WebSearchTool {
                 "-L", // follow redirects
             ])
             .output()
+            // Like Java: future.get() — suspends until the async task completes
             .await;
 
+        // Like Java: switch expression with exhaustive case matching
         let html = match output {
             Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
             Err(e) => {
@@ -148,7 +158,9 @@ impl Tool for WebSearchTool {
     }
 }
 
+// Like Java: POJO with fields (no getters/setters needed)
 struct SearchResult {
+    // Like Java: String — owned UTF-8 text
     title: String,
     url: String,
     snippet: String,
@@ -157,7 +169,9 @@ struct SearchResult {
 /// Parse DuckDuckGo HTML search results page.
 /// Actual structure: <a rel="nofollow" class="result__a" href="URL">title</a>
 ///                   <a class="result__snippet" href="URL">snippet</a>
+// Like Java: ArrayList<SearchResult> — growable heap-allocated collection
 fn parse_ddg_results(html: &str, max: usize) -> Vec<SearchResult> {
+    // Like Java: new ArrayList<>()
     let mut results = Vec::new();
 
     let mut pos = 0;
@@ -183,6 +197,7 @@ fn parse_ddg_results(html: &str, max: usize) -> Vec<SearchResult> {
         let tag_region = &html[tag_start..safe_tag_end_plus4]; // include </a>
 
         // Extract href from the tag — search the entire <a ...> tag for href="..."
+        // Like Java: Optional<String>.ifPresent() with destructuring + else
         let url = if let Some(hp) = tag_region.find("href=\"") {
             let hs = hp + 6;
             let he = tag_region[hs..].find('"').map(|e| hs + e).unwrap_or(hs);
@@ -249,8 +264,10 @@ fn parse_ddg_results(html: &str, max: usize) -> Vec<SearchResult> {
 }
 
 /// Extract actual URL from DuckDuckGo redirect URL.
+// Like Java: static String helper — returns owned String
 fn extract_ddg_url(raw: &str) -> String {
     // DDG format: //duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com&...
+    // Like Java: Optional<String>.ifPresentOrElse()
     if let Some(uddg_pos) = raw.find("uddg=") {
         let start = uddg_pos + 5;
         let end = raw[start..]

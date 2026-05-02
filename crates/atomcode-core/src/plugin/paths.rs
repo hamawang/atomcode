@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 /// Root directory: `${ATOMCODE_HOME:-$HOME}/.atomcode/plugins/`.
+// Like Java: Optional<Path> — returns None when home dir is unavailable
 pub fn plugins_root() -> Option<PathBuf> {
     let home: PathBuf = std::env::var("ATOMCODE_HOME")
         .ok()
@@ -10,14 +11,17 @@ pub fn plugins_root() -> Option<PathBuf> {
     Some(home.join(".atomcode").join("plugins"))
 }
 
+// Like Java: Optional<Path> — delegates to plugins_root() with .map()
 pub fn marketplaces_root() -> Option<PathBuf> {
     Some(plugins_root()?.join("marketplaces"))
 }
 
+// Like Java: Optional<Path> — path to marketplaces.json state file
 pub fn marketplaces_file() -> Option<PathBuf> {
     Some(plugins_root()?.join("marketplaces.json"))
 }
 
+// Like Java: Optional<Path> — path to installed_plugins.json state file
 pub fn installed_plugins_file() -> Option<PathBuf> {
     Some(plugins_root()?.join("installed_plugins.json"))
 }

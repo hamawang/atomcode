@@ -7,14 +7,18 @@ use serde_json::json;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: a stateless singleton service class
 pub struct CdTool;
 
+// Like Java: @Data DTO class
 #[derive(Deserialize)]
 struct CdArgs {
     path: String,
 }
 
+// Like Java: @Override with @Async — implements Tool interface
 #[async_trait]
+// Like Java: class CdTool implements Tool
 impl Tool for CdTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
