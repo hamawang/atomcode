@@ -74,7 +74,7 @@ pub async fn login(
     }
 
     // Generate tokens with different expiry
-    let access_token = jwt::generate_access_token(&user.0, &user.3, secret)?;
+    let access_token = jwt::generate_access_token_with_expiry(&user.0, &user.3, secret, config.auth.token_expiry_hours as i64)?;
     let refresh_token = jwt::generate_refresh_token(&user.0, &user.3, secret)?;
 
     // Update last login

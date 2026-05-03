@@ -1,6 +1,7 @@
 use anyhow::Result;
 use axum::Router;
 use axum::http::Method;
+use axum::middleware;
 use axum::routing::{get, post};
 use clap::Parser;
 use std::sync::Arc;
@@ -61,6 +62,7 @@ async fn main() -> Result<()> {
 
     // Initialize database
     let db = Arc::new(DatabasePool::new(&config.database.path)?);
+    let config = Arc::new(config);
 
     // Configure CORS (restricted)
     let cors = CorsLayer::new()
@@ -79,23 +81,35 @@ async fn main() -> Result<()> {
         ])
         .max_age(std::time::Duration::from_secs(3600));
 
-    // Build router with combined state
-    let app = Router::new()
-        // Auth routes (no auth required)
+    // Build public routes (no auth required)
+    let public_routes = Router::new()
         .route("/auth/login", post(api::auth::login))
-        // Health check (no auth required)
-        .route("/health", get(|| async { "OK" }))
-        // Session routes (auth required via middleware)
+        .route("/health", get(|| async { "OK" }));
+
+    // Build protected routes (auth required)
+    let protected_routes = Router::new()
         .route("/sessions", get(api::sessions::list_sessions))
         .route("/sessions", post(api::sessions::create_session))
         .route("/sessions/:id", get(api::sessions::get_session))
         .route("/sessions/:id", axum::routing::delete(api::sessions::delete_session))
-        // WebSocket route (auth handled in handler)
-        .route("/ws/connect", get(ws::handler::ws_handler))
-        .with_state((db, Arc::new(config.clone())))
+        .layer(middleware::from_fn_with_state(
+            config.clone(),
+            auth::middleware::auth_middleware,
+        ));
+
+    // Build WebSocket route (auth handled in handler)
+    let ws_routes = Router::new()
+        .route("/ws/connect", get(ws::handler::ws_handler));
+
+    // Combine all routes
+    let app = Router::new()
+        .merge(public_routes)
+        .merge(protected_routes)
+        .merge(ws_routes)
+        .with_state((db, config.clone()))
         .layer(cors);
 
-    let addr = format!("{}:{}", cli.host, cli.port);
+    let addr = format!("{}:{}", config.server.host, config.server.port);
     info!("Server listening on {}", addr);
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;

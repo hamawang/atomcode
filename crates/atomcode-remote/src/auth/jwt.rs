@@ -13,10 +13,15 @@ pub struct Claims {
     pub token_type: String,
 }
 
-/// Generate access token (short-lived, 1 hour)
+/// Generate access token (short-lived, configurable)
 pub fn generate_access_token(user_id: &str, role: &str, secret: &str) -> Result<String> {
+    generate_access_token_with_expiry(user_id, role, secret, 1)
+}
+
+/// Generate access token with custom expiry hours
+pub fn generate_access_token_with_expiry(user_id: &str, role: &str, secret: &str, expiry_hours: i64) -> Result<String> {
     let now = Utc::now();
-    let expires = now + Duration::hours(1);
+    let expires = now + Duration::hours(expiry_hours);
 
     let claims = Claims {
         sub: user_id.to_string(),

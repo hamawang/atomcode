@@ -33,11 +33,12 @@ pub struct SessionData {
 
 pub async fn list_sessions(
     State((db, _config)): State<(Arc<DatabasePool>, Arc<Config>)>,
+    axum::Extension(user_id): axum::Extension<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let conn = db.get()?;
 
     let mut stmt = conn.prepare(
-        "SELECT id, name, status, working_dir, created_at FROM remote_sessions ORDER BY last_activity DESC"
+        "SELECT id, name, status, working_dir, created_at FROM remote_sessions WHERE user_id = ?1 ORDER BY last_activity DESC"
     )?;
 
     let sessions = stmt.query_map([], |row| {
@@ -60,6 +61,7 @@ pub async fn list_sessions(
 
 pub async fn create_session(
     State((db, _config)): State<(Arc<DatabasePool>, Arc<Config>)>,
+    axum::Extension(user_id): axum::Extension<String>,
     Json(request): Json<CreateSessionRequest>,
 ) -> Result<Json<SessionResponse>, AppError> {
     let conn = db.get()?;
@@ -71,7 +73,7 @@ pub async fn create_session(
 
     conn.execute(
         "INSERT INTO remote_sessions (id, name, user_id, working_dir, spawn_mode) VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![session_id, name, "default-user", working_dir, spawn_mode],
+        rusqlite::params![session_id, name, user_id, working_dir, spawn_mode],
     )?;
 
     Ok(Json(SessionResponse {
@@ -89,12 +91,13 @@ pub async fn create_session(
 pub async fn get_session(
     Path(id): Path<String>,
     State((db, _config)): State<(Arc<DatabasePool>, Arc<Config>)>,
+    axum::Extension(user_id): axum::Extension<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let conn = db.get()?;
 
     let session = conn.query_row(
-        "SELECT id, name, status, working_dir, created_at FROM remote_sessions WHERE id = ?1",
-        [&id],
+        "SELECT id, name, status, working_dir, created_at FROM remote_sessions WHERE id = ?1 AND user_id = ?2",
+        rusqlite::params![id, user_id],
         |row| {
             Ok(serde_json::json!({
                 "id": row.get::<_, String>(0)?,
@@ -115,12 +118,13 @@ pub async fn get_session(
 pub async fn delete_session(
     Path(id): Path<String>,
     State((db, _config)): State<(Arc<DatabasePool>, Arc<Config>)>,
+    axum::Extension(user_id): axum::Extension<String>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let conn = db.get()?;
 
     let rows_affected = conn.execute(
-        "DELETE FROM remote_sessions WHERE id = ?1",
-        [&id],
+        "DELETE FROM remote_sessions WHERE id = ?1 AND user_id = ?2",
+        rusqlite::params![id, user_id],
     )?;
 
     if rows_affected == 0 {
