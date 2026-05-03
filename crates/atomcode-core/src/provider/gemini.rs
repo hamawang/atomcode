@@ -77,7 +77,6 @@ impl GeminiProvider {
 
     fn format_messages(&self, messages: &[Message]) -> Vec<serde_json::Value> {
         let mut contents = Vec::new();
-        let mut system_parts = Vec::new();
 
         // 1. 先收集 call_id -> tool_name 映射（用于 ToolResult 关联）
         let mut call_id_to_name: std::collections::HashMap<String, String> =
@@ -150,7 +149,10 @@ impl GeminiProvider {
                     };
                     // Use tool name (not call_id) so Gemini can match the response
                     let tool_name = call_id_to_name.get(&r.call_id).cloned()
-                        .unwrap_or_else(|| "tool_result".to_string());
+                        .unwrap_or_else(|| {
+                            eprintln!("WARN: tool name not found for call_id={}, using call_id as fallback", r.call_id);
+                            r.call_id.clone()
+                        });
                     contents.push(json!({
                         "role": "user",
                         "parts": [{
@@ -190,29 +192,6 @@ impl GeminiProvider {
                         }]
                     }));
                 }
-
-        // Merge system parts into first user message, or prepend as first message
-        if !system_parts.is_empty() {
-            let system_text = system_parts.join("\n");
-            if let Some(first) = contents.first_mut() {
-                // Prepend system text to first user/model message's text part
-                if let Some(parts) = first.get_mut("parts").and_then(|p| p.as_array_mut()) {
-                    for part in parts {
-                        if let Some(text) = part.get_mut("text") {
-                            if let Some(s) = text.as_str() {
-                                *text = format!("{}\n{}", system_text, s).into();
-                            }
-                            break;
-                        }
-                    }
-                }
-            } else {
-                contents.push(json!({
-                    "role": "user",
-                    "parts": [{"text": system_text}]
-                }));
-            }
-        }
 
         contents
     }
