@@ -6,6 +6,7 @@ members = [
     "crates/atomcode-cli",
     "crates/atomcode-daemon",
     "crates/atomcode-telemetry",
+    "crates/atomcode-remote",
 ]
 
 [profile.release]
