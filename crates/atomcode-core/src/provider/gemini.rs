@@ -172,11 +172,17 @@ impl GeminiProvider {
                     } else {
                         r.summary.clone()
                     };
+                    // Use call_id_to_name mapping to get the correct tool name,
+                    // matching how ToolResult handles it (fixes functionResponse.name bug).
+                    let tool_name = call_id_to_name
+                        .get(&r.call_id)
+                        .cloned()
+                        .unwrap_or_else(|| "tool_result".to_string());
                     contents.push(json!({
                         "role": "user",
                         "parts": [{
                             "functionResponse": {
-                                "name": r.call_id,
+                                "name": tool_name,
                                 "response": {
                                     "content": summary
                                 }
@@ -184,7 +190,6 @@ impl GeminiProvider {
                         }]
                     }));
                 }
-        }
 
         // Merge system parts into first user message, or prepend as first message
         if !system_parts.is_empty() {
