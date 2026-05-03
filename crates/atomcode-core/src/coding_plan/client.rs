@@ -18,11 +18,13 @@ use crate::auth;
 pub const API_BASE: &str = "https://api.gitcode.com/api/v5";
 
 /// Token-authenticated blocking REST client for CodingPlan endpoints.
+// Like Java: struct — HTTP client wrapper holding a reqwest client + OAuth token, equivalent to a Java class wrapping HttpClient with Bearer auth
 pub struct Client {
     http: reqwest::blocking::Client,
     token: String,
 }
 
+// Like Java: impl — Rust method block. Result<Self> ~= factory method returning either the object or an exception (like checked exceptions in Java)
 impl Client {
     /// Build a client using the currently-stored OAuth token. Refreshes
     /// the token if expired. Errors with a user-facing message if the
@@ -56,6 +58,7 @@ impl Client {
     /// server reports `duplicate=true` when the user already has an
     /// in-flight application or a still-valid entitlement; callers should
     /// treat that as "proceed", not as an error.
+    // Like Java: Result<ClaimResponse> — Rust's error-handling return type, equivalent to Java method that either returns a value or throws an exception
     pub fn claim(&self) -> Result<ClaimResponse> {
         let url = format!("{}/coding-plan/claim", API_BASE);
         let resp = self
@@ -170,6 +173,7 @@ fn truncate_for_error(s: &str, max_chars: usize) -> String {
 /// `descriptor` is a short name for the caller (`claim` / `models` /
 /// `status`) used only in shape-3 fallback where no structured info exists.
 fn format_api_error(descriptor: &str, status: reqwest::StatusCode, body: &str) -> String {
+    // Like Java: serde_json::Value — equivalent to Jackson's JsonNode, for parsing arbitrary JSON without a predefined schema
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
         // Shape 1: product payload with non-empty `message`.
         if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {

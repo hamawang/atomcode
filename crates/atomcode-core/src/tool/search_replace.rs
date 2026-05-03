@@ -6,8 +6,10 @@ use serde_json::json;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: a stateless singleton service class
 pub struct SearchReplaceTool;
 
+// Like Java: @Data DTO class with Optional fields
 #[derive(Deserialize)]
 struct SearchReplaceArgs {
     /// Search pattern (literal string by default, regex if `regex` is true)
@@ -25,7 +27,9 @@ struct SearchReplaceArgs {
     regex: bool,
 }
 
+// Like Java: @Override with @Async — implements Tool interface
 #[async_trait]
+// Like Java: class SearchReplaceTool implements Tool
 impl Tool for SearchReplaceTool {
     fn definition(&self) -> ToolDef {
         ToolDef {

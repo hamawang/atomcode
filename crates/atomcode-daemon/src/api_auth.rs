@@ -10,20 +10,23 @@ use atomcode_core::auth;
 
 use crate::{api_config::cleanup_expired_sessions, json_error, AppState, LoginSessionEntry};
 
+// Like Java enum: represents the outcome of polling an OAuth login session
 pub(crate) enum LoginPollStep {
     Pending,
-    Authorized(auth::UserInfo),
+    Authorized(auth::UserInfo), // Like Java enum variant with payload (like sealed class in Java 17+)
 }
 
+// Like Java private enum: internal poll result (never exposed via API)
 enum BlockingLoginPollStep {
     Pending(LoginSessionEntry),
     Authorized(auth::UserInfo),
 }
 
 // ============================================================================
-// Response DTOs
+// Response DTOs — Like Java Spring @ResponseBody JSON POJOs
 // ============================================================================
 
+// Like Java Lombok @Data: auto-generates Debug, Serialize
 #[derive(Debug, Serialize)]
 struct AuthStatusResponse {
     logged_in: bool,
@@ -50,7 +53,7 @@ struct LoginStartResponse {
 #[derive(Debug, Serialize)]
 struct LoginPollResponse {
     status: String,
-    user: Option<auth::UserInfo>,
+    user: Option<auth::UserInfo>, // Like Java Optional<UserInfo> — null when pending
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,9 +67,10 @@ fn default_true() -> bool {
 }
 
 // ============================================================================
-// Handlers
+// Handlers — Like Java Spring @RestController authentication endpoints
 // ============================================================================
 
+// Like Java: Spring @GetMapping("/auth/status") — returns login state
 /// GET /auth/status - Returns whether the user is signed in.
 pub(crate) async fn auth_status() -> impl IntoResponse {
     let auth_path = auth::auth_file_path();
@@ -98,14 +102,16 @@ pub(crate) async fn auth_status() -> impl IntoResponse {
     }
 }
 
+// Like Java: Spring @PostMapping("/auth/login/start") — initiates OAuth flow
 /// POST /auth/login/start - Starts OAuth login and returns URL + login_id.
 pub(crate) async fn auth_login_start(
     State(state): State<AppState>,
     Json(req): Json<LoginStartRequest>,
 ) -> impl IntoResponse {
     // Clean up expired sessions first
-    cleanup_expired_sessions(&state.login_sessions).await;
+    cleanup_expired_sessions(&state.login_sessions).await; // Like Java: await CompletableFuture
 
+    // Like Java: ExecutorService.submit(Callable) — auth::start_login() blocks on HTTP
     let start_result =
         tokio::task::spawn_blocking(move || -> anyhow::Result<(auth::LoginSession, String)> {
             let session = auth::start_login()?;
@@ -115,7 +121,7 @@ pub(crate) async fn auth_login_start(
             }
             Ok((session, url))
         })
-        .await;
+        .await; // Like Java: await the Future result // Like Java: await the Future from ExecutorService.submit
 
     let (session, url) = match start_result {
         Ok(Ok(v)) => v,
@@ -141,10 +147,11 @@ pub(crate) async fn auth_login_start(
         created_at: std::time::Instant::now(),
     };
 
+    // Like Java synchronized: write lock on the HashMap of login sessions
     state
         .login_sessions
         .write()
-        .await
+        .await // Like Java: await CompletableFuture from the RwLock
         .insert(login_id.clone(), entry);
 
     Json(LoginStartResponse {
@@ -155,6 +162,7 @@ pub(crate) async fn auth_login_start(
     .into_response()
 }
 
+// Like Java: Spring @PostMapping("/auth/login/:login_id/poll") — checks OAuth completion
 /// POST /auth/login/:login_id/poll - Polls one OAuth login session.
 pub(crate) async fn auth_login_poll(
     State(state): State<AppState>,
@@ -175,6 +183,7 @@ pub(crate) async fn auth_login_poll(
     }
 }
 
+// Like Java: Spring @DeleteMapping("/auth/login/:login_id") — cancels in-flight OAuth
 /// DELETE /auth/login/:login_id - Cancels and removes an in-flight login session.
 pub(crate) async fn auth_login_cancel(
     State(state): State<AppState>,
@@ -188,6 +197,7 @@ pub(crate) async fn auth_login_cancel(
     }
 }
 
+// Like Java: Spring @PostMapping("/auth/logout") — clears stored auth
 /// POST /auth/logout - Logs out (removes stored auth).
 pub(crate) async fn auth_logout() -> impl IntoResponse {
     match auth::logout() {
@@ -210,6 +220,8 @@ pub(crate) async fn auth_logout() -> impl IntoResponse {
     }
 }
 
+// Like Java: package-private utility — polls an OAuth session (blocking HTTP on spawn_blocking)
+// Returns Result<LoginPollStep, (StatusCode, String)> = checked exception with HTTP-aware error
 pub(crate) async fn poll_login_session(
     state: &AppState,
     login_id: &str,
@@ -230,9 +242,11 @@ pub(crate) async fn poll_login_session(
         entry
     };
 
+    // Like Java: ExecutorService.submit(Callable) — poll_once() does blocking HTTP
     let poll_result =
         tokio::task::spawn_blocking(move || -> anyhow::Result<BlockingLoginPollStep> {
-            match entry.session.poll_once()? {
+            // Like Java switch expression (exhaustive match on PollOutcome)
+            match entry.session.poll_once()? { // Like Java: throw on error
                 auth::PollOutcome::Pending => Ok(BlockingLoginPollStep::Pending(entry)),
                 auth::PollOutcome::Authorized => {
                     let auth_info = entry.session.finish(None)?;

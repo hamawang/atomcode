@@ -1,32 +1,41 @@
 use std::fs;
 use std::io::{self, Write};
+// Like Java java.nio.file.Path — PathBuf = owned mutable path, Path = read-only reference
 use std::path::{Path, PathBuf};
 
 const MAX_MEMORY_FILE_SIZE: u64 = 64 * 1024;
 const DEFAULT_CHAR_LIMIT: usize = 4000;
 
+// Like Java class — persistent key-value memory store (backed by markdown file)
 pub struct MemoryStore {
+    // Like Java java.nio.file.Path — owned, mutable file path
     path: PathBuf,
 }
 
+// Like Java class methods — impl block adds methods to MemoryStore struct
 impl MemoryStore {
+    // Like Java constructor — takes PathBuf = Java Path
     pub fn new(path: PathBuf) -> Self {
         Self { path }
     }
 
+    // Like Java static factory method — returns global memory store (~/.atomcode/memory.md)
     pub fn global() -> Self {
         let dir = super::Config::config_dir();
         Self::new(dir.join("memory.md"))
     }
 
+    // Like Java public method — &Path = Java Path reference (borrowed, not owned)
     pub fn project(project_root: &Path) -> Self {
         Self::new(project_root.join(".atomcode").join("memory.md"))
     }
 
+    // Like Java getter — returns borrowed Path reference (not a clone)
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    // Like Java public method — returns Vec<String> = ArrayList<String> (owned list)
     pub fn load(&self) -> Vec<String> {
         let content = match fs::metadata(&self.path) {
             Ok(meta) => {
@@ -34,7 +43,8 @@ impl MemoryStore {
                     let bytes = fs::read(&self.path).unwrap_or_default();
                     let start = bytes.len().saturating_sub(MAX_MEMORY_FILE_SIZE as usize);
                     // Scan forward to the next newline to avoid splitting UTF-8 chars
-                    let safe_start = bytes[start..].iter()
+                    let safe_start = bytes[start..]
+                        .iter()
                         .position(|&b| b == b'\n')
                         .map(|pos| start + pos + 1)
                         .unwrap_or(start);
@@ -58,6 +68,7 @@ impl MemoryStore {
             .collect()
     }
 
+    // Like Java public method — &str = borrowed string slice (like passing String by reference); io::Result = checked IOException
     pub fn append(&self, content: &str) -> io::Result<()> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
@@ -112,7 +123,12 @@ impl MemoryStore {
             .collect()
     }
 
-    pub fn merged_for_prompt(global: &MemoryStore, project: &MemoryStore, project_name: &str) -> String {
+    // Like Java public static method — merges global + project memory entries into prompt text
+    pub fn merged_for_prompt(
+        global: &MemoryStore,
+        project: &MemoryStore,
+        project_name: &str,
+    ) -> String {
         let global_entries = global.load();
         let project_entries = project.load();
 
@@ -120,7 +136,9 @@ impl MemoryStore {
             return String::new();
         }
 
-        let mut result = String::from("=== MEMORY ===\nThe user has asked you to remember these facts and preferences:\n");
+        let mut result = String::from(
+            "=== MEMORY ===\nThe user has asked you to remember these facts and preferences:\n",
+        );
 
         if !global_entries.is_empty() {
             result.push_str("\n[Global]\n");

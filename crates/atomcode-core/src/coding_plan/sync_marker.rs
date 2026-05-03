@@ -21,6 +21,7 @@ use crate::config::Config;
 
 const FILE_NAME: &str = "codingplan_sync.json";
 
+// Like Java: struct with #[derive(Serialize, Deserialize)] — simple JSON-persistable DTO, equivalent to Gson/Jackson annotated Java POJO
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SyncMarker {
     /// Unix seconds. We use a numeric timestamp instead of an RFC3339
@@ -30,6 +31,7 @@ struct SyncMarker {
     last_sync_unix_secs: u64,
 }
 
+// Like Java: PathBuf — owned filesystem path, equivalent to java.nio.file.Path. join() appends a filename like Path.resolve()
 fn marker_path() -> PathBuf {
     Config::config_dir().join(FILE_NAME)
 }
@@ -37,6 +39,7 @@ fn marker_path() -> PathBuf {
 /// Read the last-sync timestamp. Returns `None` when the file doesn't
 /// exist, fails to parse, or is unreadable — all of which the caller
 /// interprets as "treat as stale". This function never returns an error.
+// Like Java: Option<SystemTime> — Rust's null-safe return, equivalent to Java's Optional<Instant>. Never throws — uses ? operator for graceful None propagation.
 pub fn read_last_sync() -> Option<SystemTime> {
     let path = marker_path();
     let bytes = std::fs::read(&path).ok()?;

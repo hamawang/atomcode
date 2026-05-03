@@ -10,10 +10,14 @@ use url::Url;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: public class WebFetchTool { } (unit struct = singleton)
 pub struct WebFetchTool;
 
+// Like Java: @JsonDeserialize — Jackson annotation for automatic deserialization
 #[derive(Deserialize)]
+// Like Java: POJO/DTO class for JSON deserialization
 struct WebFetchArgs {
+    // Like Java: String — owned UTF-8 text
     url: String,
     #[serde(default = "default_max_chars")]
     max_chars: usize,
@@ -36,6 +40,7 @@ const MAX_REDIRECTS: u8 = 5;
 const REQUEST_TIMEOUT_SECS: u64 = 20;
 const CONNECT_TIMEOUT_SECS: u64 = 5;
 
+// Like Java: enum-style validation returning Optional<String> (Err = validation failure)
 fn validate_scheme(url: &Url) -> Result<(), String> {
     match url.scheme() {
         "http" | "https" => Ok(()),
@@ -131,6 +136,7 @@ fn is_safe_ip(ip: IpAddr) -> Result<(), String> {
 /// we can add later if the threat model warrants it. Today's protection still
 /// eliminates the 99% of SSRF attempts that rely on literal-IP or static-DNS
 /// targets (file://, localhost, 169.254.169.254, fixed internal hostnames).
+// Like Java: CompletableFuture<Result<(), String>> — async SSRF validation
 async fn validate_host(url: &Url) -> Result<(), String> {
     let host = url
         .host_str()
@@ -141,6 +147,7 @@ async fn validate_host(url: &Url) -> Result<(), String> {
     }
     let port = url.port_or_known_default().unwrap_or(80);
     let addrs = tokio::net::lookup_host((host, port))
+        // Like Java: future.get() — await DNS resolution
         .await
         .map_err(|e| format!("DNS resolution failed for `{}`: {}", host, e))?;
     let mut saw_any = false;
@@ -179,7 +186,9 @@ fn host_is_auto_approved(host: &str) -> bool {
         .any(|allowed| host == *allowed || host.ends_with(&format!(".{}", allowed)))
 }
 
+// Like Java: @FunctionalInterface with default methods — enables async trait methods
 #[async_trait]
+// Like Java: class WebFetchTool implements Tool interface
 impl Tool for WebFetchTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -211,7 +220,9 @@ impl Tool for WebFetchTool {
         ApprovalRequirement::AutoApprove
     }
 
+    // Like Java: CompletableFuture<ToolResult> execute(String args, ToolContext ctx)
     async fn execute(&self, args: &str, _ctx: &ToolContext) -> Result<ToolResult> {
+        // Like Java: Jackson ObjectMapper.readValue(args, WebFetchArgs.class)
         let parsed: WebFetchArgs = match serde_json::from_str(args) {
             Ok(p) => p,
             Err(e) => {
@@ -223,6 +234,7 @@ impl Tool for WebFetchTool {
         };
         let max = parsed.max_chars.min(50000);
 
+        // Like Java: OkHttpClient — async HTTP client (OkHttp equivalent in Rust)
         let client = match reqwest::Client::builder()
             // Handle redirects manually so every hop re-runs scheme + IP checks.
             // reqwest's built-in follower would let a 302 rebind to 127.0.0.1
@@ -251,6 +263,7 @@ impl Tool for WebFetchTool {
                 return Ok(err_result(format!("Blocked: {}", e)));
             }
 
+            // Like Java: response = httpClient.newCall(request).execute() (async)
             let resp = match client.get(url.clone()).send().await {
                 Ok(r) => r,
                 Err(e) => return Ok(err_result(format!("Failed to fetch {}: {}", url, e))),
@@ -315,8 +328,10 @@ impl Tool for WebFetchTool {
         // Stream with a byte cap. Prevents OOM on an endless slow-serve attack
         // that would otherwise creep under the per-request timeout.
         let mut stream = response.bytes_stream();
+        // Like Java: ArrayList<Byte> — growable byte buffer for streaming response
         let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
         let mut hit_cap = false;
+        // Like Java: while (stream.hasNext()) { byte[] chunk = stream.next(); } (async)
         while let Some(chunk) = stream.next().await {
             let chunk = match chunk {
                 Ok(c) => c,
@@ -447,6 +462,7 @@ fn html_to_text(html: &str) -> String {
         .replace("&#160;", " ");
 
     // Phase 5: Clean up whitespace — collapse blank lines, trim
+    // Like Java: ArrayList<String> — collecting trimmed lines
     let mut lines: Vec<&str> = Vec::new();
     let mut prev_blank = false;
     for line in text.lines() {

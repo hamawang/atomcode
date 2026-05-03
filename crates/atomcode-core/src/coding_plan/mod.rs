@@ -15,6 +15,7 @@
 pub mod client;
 pub mod setup;
 pub mod sync_marker;
+// Like Java: module types — Rust's pub mod ~= Java's package visibility plus module system. pub use re-exports types like Java's wildcard imports.
 pub mod types;
 
 pub use client::{Client, API_BASE};

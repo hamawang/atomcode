@@ -15,12 +15,15 @@ use crate::tool::ToolDef;
 
 use super::LlmProvider;
 
+// Like Java: public class OllamaProvider — local LLM provider, no API key needed
 pub struct OllamaProvider {
     client: Client,
     model: String,
+    // Like Java: String field for endpoint URL — no Optional needed here, always set
     base_url: String,
 }
 
+// Like Java: class methods — constructor uses unwrap_or_else for Optional fallback
 impl OllamaProvider {
     pub fn new(config: &ProviderConfig) -> Result<Self> {
         Ok(Self {
@@ -29,6 +32,7 @@ impl OllamaProvider {
             base_url: config
                 .base_url
                 .clone()
+// Like Java: Optional.orElse("fallback") — provides default Ollama endpoint if not configured
                 .unwrap_or_else(|| "http://localhost:11434".to_string()),
         })
     }
@@ -92,6 +96,7 @@ impl OllamaProvider {
 }
 
 /// A single tool call from Ollama response.
+// Like Java: @JsonDeserialize — serde derives generate JSON parsing logic at compile time
 #[derive(Deserialize, Debug)]
 struct OllamaToolCall {
     function: OllamaFunction,
@@ -121,6 +126,7 @@ struct OllamaMessage {
     tool_calls: Option<Vec<OllamaToolCall>>,
 }
 
+// Like Java: class OllamaProvider implements LlmProvider — local provider, simpler stream handling
 #[async_trait]
 impl LlmProvider for OllamaProvider {
     fn chat_stream(
@@ -138,14 +144,17 @@ impl LlmProvider for OllamaProvider {
         // Pass tool definitions to Ollama (supported since v0.3+)
         if let Some(tool_defs) = tools {
             if !tool_defs.is_empty() {
-                body["tools"] = json!(tool_defs.iter().map(|td| json!({
-                    "type": "function",
-                    "function": {
-                        "name": td.name,
-                        "description": td.description,
-                        "parameters": td.parameters,
-                    }
-                })).collect::<Vec<_>>());
+                body["tools"] = json!(tool_defs
+                    .iter()
+                    .map(|td| json!({
+                        "type": "function",
+                        "function": {
+                            "name": td.name,
+                            "description": td.description,
+                            "parameters": td.parameters,
+                        }
+                    }))
+                    .collect::<Vec<_>>());
             }
         }
 
@@ -222,6 +231,7 @@ impl LlmProvider for OllamaProvider {
                         continue;
                     }
 
+// Like Java: if (json.tryParse().isSuccess()) — if let Ok combines destructuring with error handling
                     if let Ok(chunk) = serde_json::from_str::<OllamaChunk>(&line) {
                         // Handle tool calls from message
                         if let Some(ref msg) = chunk.message {
@@ -241,7 +251,7 @@ impl LlmProvider for OllamaProvider {
                                             id: call_id,
                                             name: tc.function.name.clone(),
                                             arguments: args,
-                                        }
+                                        },
                                     )));
                                 }
                             }

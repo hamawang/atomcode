@@ -1,12 +1,15 @@
 //! HTTP transport for MCP servers.
 
 use std::collections::BTreeMap;
+// Like Java: AtomicLong (thread-safe atomic integer, lock-free)
 use std::sync::atomic::{AtomicU64, Ordering};
+// Like Java: AtomicReference (thread-safe, reference-counted pointer for shared ownership)
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
+// Like Java: ReentrantLock (async-aware mutual exclusion lock)
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
@@ -21,16 +24,21 @@ const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MCP_HTTP_ACCEPT: &str = "application/json, text/event-stream";
 
 /// HTTP-based MCP client.
+// Like Java: client class (wraps HTTP communication for MCP server interactions)
 pub struct HttpClient {
     server_name: String,
     url: String,
+    // Like Java: TreeMap<String, String> (sorted key-value pairs for HTTP headers)
     headers: BTreeMap<String, String>,
     timeout_ms: u64,
+    // Like Java: AtomicReference<ReentrantLock<ServerStatus>> (thread-safe status with lock)
     status: Arc<Mutex<ServerStatus>>,
+    // Like Java: AtomicLong (thread-safe atomic counter for request IDs)
     next_id: AtomicU64,
     client: reqwest::Client,
 }
 
+// Like Java: class body (methods implemented on HttpClient)
 impl HttpClient {
     /// Create a new HTTP client.
     pub fn new(
@@ -58,9 +66,11 @@ impl HttpClient {
     }
 
     /// Send a request and wait for response.
+    // Like Java: private method returning CompletableFuture<JsonNode> (non-blocking async, Result = checked)
     async fn send_request(
         &self,
         method: &str,
+        // Like Java: Optional<JsonNode> (absent-or-present params, null-safety through type system)
         params: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -70,9 +80,15 @@ impl HttpClient {
         // Some MCP servers (notably JS SDK-based) can hang when they receive `"params": null`
         // for methods where params should be absent (e.g. tools/list).
         let mut request = serde_json::Map::new();
-        request.insert("jsonrpc".to_string(), serde_json::Value::String("2.0".to_string()));
+        request.insert(
+            "jsonrpc".to_string(),
+            serde_json::Value::String("2.0".to_string()),
+        );
         request.insert("id".to_string(), serde_json::Value::Number(id.into()));
-        request.insert("method".to_string(), serde_json::Value::String(method.to_string()));
+        request.insert(
+            "method".to_string(),
+            serde_json::Value::String(method.to_string()),
+        );
         if let Some(p) = params {
             request.insert("params".to_string(), p);
         }
@@ -93,6 +109,7 @@ impl HttpClient {
         }
 
         let timeout_duration = Duration::from_millis(self.timeout_ms);
+        // Like Java: future.get(timeout, MILLISECONDS) — sends HTTP request with timeout
         let response = timeout(timeout_duration, req.send())
             .await
             .with_context(|| {
@@ -126,9 +143,10 @@ impl HttpClient {
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
 
-        let body = response.text().await.with_context(|| {
-            format!("Failed to read MCP HTTP body from {}", self.server_name)
-        })?;
+        let body = response
+            .text()
+            .await
+            .with_context(|| format!("Failed to read MCP HTTP body from {}", self.server_name))?;
 
         let result: super::types::JsonRpcResponse = if content_type.contains("text/event-stream") {
             parse_sse_jsonrpc(&body, id).with_context(|| {
@@ -151,12 +169,7 @@ impl HttpClient {
         };
 
         if let Some(error) = result.error {
-            bail!(
-                "MCP error {} (code {}): {}",
-                error.message,
-                error.code,
-                ""
-            );
+            bail!("MCP error {} (code {}): {}", error.message, error.code, "");
         }
 
         result
@@ -165,7 +178,9 @@ impl HttpClient {
     }
 }
 
+// Like Java: no exact equivalent — enables async methods in trait implementations
 #[async_trait]
+// Like Java: implements McpClient interface (HttpClient fulfills the MCP communication contract)
 impl McpClient for HttpClient {
     async fn initialize(&mut self) -> Result<InitializeResult> {
         let mut status = self.status.lock().await;
@@ -185,8 +200,8 @@ impl McpClient for HttpClient {
 
         let result = self.send_request("initialize", Some(params)).await?;
 
-        let init_result: InitializeResult = serde_json::from_value(result)
-            .context("Failed to parse initialize result")?;
+        let init_result: InitializeResult =
+            serde_json::from_value(result).context("Failed to parse initialize result")?;
 
         let mut status = self.status.lock().await;
         *status = ServerStatus::Connected;
@@ -199,7 +214,11 @@ impl McpClient for HttpClient {
         serde_json::from_value(result).context("Failed to parse tools/list result")
     }
 
-    async fn call_tool(&self, tool_name: &str, arguments: serde_json::Value) -> Result<CallToolResult> {
+    async fn call_tool(
+        &self,
+        tool_name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<CallToolResult> {
         let params = serde_json::json!({
             "name": tool_name,
             "arguments": arguments
@@ -245,6 +264,7 @@ impl McpClient for HttpClient {
 /// response.
 fn parse_sse_jsonrpc(body: &str, request_id: u64) -> Result<super::types::JsonRpcResponse> {
     let mut current = String::new();
+    // Like Java: private Predicate/Function lambda — closure that tries to parse and match
     let try_match = |buf: &str| -> Option<super::types::JsonRpcResponse> {
         if buf.is_empty() {
             return None;
@@ -262,6 +282,7 @@ fn parse_sse_jsonrpc(body: &str, request_id: u64) -> Result<super::types::JsonRp
 
     for line in body.lines() {
         if line.is_empty() {
+            // Like Java: Optional.ifPresent() — checks if value exists and matches
             if let Some(resp) = try_match(&current) {
                 return Ok(resp);
             }
@@ -279,6 +300,7 @@ fn parse_sse_jsonrpc(body: &str, request_id: u64) -> Result<super::types::JsonRp
         // event:, id:, retry:, and `:`-comments are deliberately ignored.
     }
     // Last frame may not be terminated by a blank line.
+    // Like Java: Optional.ifPresent() — checks last buffered frame
     if let Some(resp) = try_match(&current) {
         return Ok(resp);
     }
@@ -294,12 +316,16 @@ mod sse_tests {
 
     #[test]
     fn single_data_frame_with_event_header() {
-        let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n";
+        let body =
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n";
         let resp = parse_sse_jsonrpc(body, 1).expect("parse");
         assert_eq!(resp.id, 1);
         assert!(resp.error.is_none());
         assert_eq!(
-            resp.result.as_ref().and_then(|v| v.get("ok")).and_then(|v| v.as_bool()),
+            resp.result
+                .as_ref()
+                .and_then(|v| v.get("ok"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
     }
@@ -321,7 +347,10 @@ mod sse_tests {
         let resp = parse_sse_jsonrpc(body, 42).expect("parse");
         assert_eq!(resp.id, 42);
         assert_eq!(
-            resp.result.as_ref().and_then(|v| v.get("hit")).and_then(|v| v.as_bool()),
+            resp.result
+                .as_ref()
+                .and_then(|v| v.get("hit"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
     }

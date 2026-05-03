@@ -2,19 +2,25 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+// Like Java: @Data + @JsonProperty — derive macro generates Debug, Clone, Serialize, Deserialize
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LspServerConfig {
     pub command: String,
+    // Like Java: List<String> — command-line args for the LSP server, defaults to empty via serde
     #[serde(default)]
     pub args: Vec<String>,
+    // Like Java: List<String> — project root marker files (e.g. Cargo.toml), defaults to empty
     #[serde(default)]
     pub root_markers: Vec<String>,
 }
 
+// Like Java: Map<String, LspServerConfig> — maps file extensions to LSP server commands
 pub struct LspServerRegistry {
+    // Like Java: HashMap<String, LspServerConfig> — key=extension, value=command config
     servers: HashMap<String, LspServerConfig>,
 }
 
+// Like Java: class methods — factory (withDefaults), lookup (get), merge (mergeUserConfig)
 impl LspServerRegistry {
     pub fn empty() -> Self {
         Self {
@@ -23,6 +29,7 @@ impl LspServerRegistry {
     }
 
     pub fn with_defaults() -> Self {
+        // Like Java: new HashMap<>() — pre-register well-known LSP server commands for common languages
         let mut servers = HashMap::new();
         servers.insert(
             "rs".into(),
@@ -83,10 +90,12 @@ impl LspServerRegistry {
         Self { servers }
     }
 
+    // Like Java: Optional<LspServerConfig> — returns None if no server configured for this extension
     pub fn get(&self, extension: &str) -> Option<&LspServerConfig> {
         self.servers.get(extension)
     }
 
+    // Like Java: Optional<LspServerConfig> — resolves config from file path by extracting extension
     pub fn server_for_file(&self, file_path: &str) -> Option<&LspServerConfig> {
         let ext = file_path.rsplit('.').next()?;
         self.servers.get(ext)

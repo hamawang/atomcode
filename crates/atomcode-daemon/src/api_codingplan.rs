@@ -11,31 +11,35 @@ use crate::{
 };
 
 // ============================================================================
-// Request/Response DTOs
+// Request/Response DTOs — Like Java Spring @RequestBody / @ResponseBody DTOs
 // ============================================================================
 
+// Like Java: simple DTO with Lombok @Data (Debug, Deserialize auto-generated)
 #[derive(Debug, Deserialize)]
 pub(crate) struct CodingPlanSetupRequest {
-    pub login_id: Option<String>,
+    pub login_id: Option<String>, // Like Java Optional<String> — may be None
 }
 
+// Like Java Lombok @Data: derive Debug + Serialize for JSON serialization
 #[derive(Debug, Serialize)]
 struct CodingPlanSetupResponse {
     success: bool,
     report_text: String,
     default_provider: String,
-    providers: Vec<crate::ProviderInfo>,
+    providers: Vec<crate::ProviderInfo>, // Like Java ArrayList<ProviderInfo>
     steps: SetupSteps,
 }
 
 #[derive(Debug, Serialize)]
 struct SetupSteps {
+    // Like Java POJO fields: each step reports its own status + message
     login: StepInfo,
     claim: StepInfo,
     models: StepInfo,
     status: StepInfo,
 }
 
+// Like Java Lombok @Data DTO for step-level status reporting
 #[derive(Debug, Serialize)]
 struct StepInfo {
     status: String,
@@ -43,22 +47,24 @@ struct StepInfo {
 }
 
 // ============================================================================
-// Handlers
+// Handlers — Like Java Spring @RestController endpoints
 // ============================================================================
 
+// Like Java: Spring @PostMapping("/codingplan/setup") — orchestrates multi-step setup
 /// POST /codingplan/setup - Runs CodingPlan provider setup.
 pub(crate) async fn codingplan_setup(
     State(state): State<AppState>,
     Json(req): Json<CodingPlanSetupRequest>,
 ) -> impl IntoResponse {
     // Clean up expired sessions
-    cleanup_expired_sessions(&state.login_sessions).await;
+    cleanup_expired_sessions(&state.login_sessions).await; // Like Java: await CompletableFuture
 
     // Check if already logged in
-    let is_logged_in = auth::get_stored_auth().is_some();
+    let is_logged_in = auth::get_stored_auth().is_some(); // Like Java Optional.isPresent()
 
     if !is_logged_in {
         // Not logged in — check if a login_id was provided
+        // Like Java switch expression (exhaustive match on Option)
         match req.login_id {
             None => {
                 return json_error(
@@ -95,6 +101,7 @@ pub(crate) async fn codingplan_setup(
 
     // coding_plan::setup::run uses blocking HTTP internally; keep it off
     // the async runtime worker threads.
+    // Like Java: ExecutorService.submit(Callable) — runs blocking work off the async pool
     let setup_result = tokio::task::spawn_blocking(move || {
         // step_login will see is_logged_in() == true and skip.
         let report = coding_plan::run(&mut config, None)?;
@@ -154,8 +161,10 @@ pub(crate) async fn codingplan_setup(
     .into_response()
 }
 
+// Like Java: helper that maps StepResult enum → StepInfo DTO (exhaustive match = exhaustive switch)
 /// Convert a StepResult to a StepInfo for JSON serialization.
 fn step_info_from_result<T: std::fmt::Debug>(result: &coding_plan::StepResult<T>) -> StepInfo {
+    // Like Java switch expression (exhaustive — all variants must be covered)
     match result {
         coding_plan::StepResult::Ok(_) => StepInfo {
             status: "ok".to_string(),

@@ -3,10 +3,14 @@ pub mod memory;
 pub mod prompt_sections;
 pub mod provider;
 
+// Like Java java.util.HashMap<K,V>
 use std::collections::HashMap;
+// Like Java java.nio.file.Path (PathBuf = mutable, Path = read-only reference)
 use std::path::{Path, PathBuf};
 
+// Like Java checked exceptions — `Result<T,E>` ~ `throws E`; `Context` = adds error context
 use anyhow::{Context, Result};
+// Like Java Jackson annotations (@JsonProperty, @JsonIgnore, @JsonInclude)
 use serde::{Deserialize, Serialize};
 
 use atomcode_telemetry::TelemetryConfig;
@@ -47,11 +51,16 @@ pub fn platform_rules() -> &'static str {
     }
 }
 
+// Like Java Lombok @Data + Jackson @JsonSerialize/@JsonDeserialize (auto-generates Display/Clone/Serialize/Deserialize)
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Like Java POJO/VO class — global settings bean (equivalent of Spring Boot application.yml deserialized)
 pub struct Config {
+    // Like Java String — owned UTF-8 string
     pub default_provider: String,
     /// Default working directory. Saved on /cd, restored on startup.
+    // Like Java Optional<String> — may be None (absent)
     pub default_workdir: Option<String>,
+    // Like Java HashMap<String, ProviderConfig>
     pub providers: HashMap<String, ProviderConfig>,
     /// Per-turn datalog settings. Missing from older configs → defaults to
     /// enabled=true, dir="~/.atomcode/datalog" (project slug appended underneath).
@@ -60,6 +69,7 @@ pub struct Config {
     /// `save()` writes this section manually with explanatory comments and
     /// the resolved default `dir` value so users can see and edit it without
     /// having to know the field names in advance.
+    // Like Java: use default if field missing in JSON/YAML
     #[serde(default, skip_serializing)]
     pub datalog: DatalogConfig,
     /// Task-finished notifications. Saved manually with help comments so users
@@ -170,6 +180,7 @@ impl Default for LspConfig {
     }
 }
 
+// Like Java private static final — default value factory, not a field
 fn default_true() -> bool {
     true
 }
@@ -180,6 +191,7 @@ fn default_notification_min_duration_secs() -> u64 {
     8
 }
 
+// Like Java: implements Default interface — provides no-arg constructor defaults
 impl Default for DatalogConfig {
     fn default() -> Self {
         Self {
@@ -257,12 +269,18 @@ fn render_instructions_section() -> String {
     out.push_str("# AtomCode loads instructions from three levels (low → high priority):\n");
     out.push_str("#\n");
     out.push_str("#   1. ~/.atomcode/ATOMCODE.md           (global — your personal defaults)\n");
-    out.push_str("#   2. <project>/.atomcode.md            (project — team-shared, commit to git)\n");
+    out.push_str(
+        "#   2. <project>/.atomcode.md            (project — team-shared, commit to git)\n",
+    );
     out.push_str("#      or <project>/ATOMCODE.md\n");
-    out.push_str("#   3. <project>/.atomcode.user.md       (user — personal per-project, .gitignore)\n");
+    out.push_str(
+        "#   3. <project>/.atomcode.user.md       (user — personal per-project, .gitignore)\n",
+    );
     out.push_str("#\n");
     out.push_str("# Higher priority files appear later in the prompt (recency effect).\n");
-    out.push_str("# Use /status to see which files are loaded. Use /init to generate a template.\n");
+    out.push_str(
+        "# Use /status to see which files are loaded. Use /init to generate a template.\n",
+    );
     out.push_str("#\n");
     out.push_str("# Example ~/.atomcode/ATOMCODE.md:\n");
     out.push_str("#   ## Global Preferences\n");
@@ -305,6 +323,7 @@ fn render_hooks_json_section() -> String {
     out
 }
 
+// Like Java class methods — impl block adds methods to Config (no separate class definition)
 impl Config {
     /// Context window of the currently-selected default provider.
     /// Falls back to 128_000 when the default_provider is missing or
@@ -317,6 +336,7 @@ impl Config {
             .unwrap_or(128_000)
     }
 
+    // Like Java public method — returns Result = checked exception; &Path = Java Path reference
     pub fn load(path: &Path) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read config: {}", path.display()))?;
@@ -353,6 +373,7 @@ impl Config {
         Ok(())
     }
 
+    // Like Java public method — Option<&str> = Java Optional<String>; Result<T> = checked exception
     pub fn active_provider(&self, override_name: Option<&str>) -> Result<&ProviderConfig> {
         // Defence against an accidentally-empty `default_provider` (e.g.
         // an older /logout path wrote "" back to config.toml). Rather
@@ -380,6 +401,7 @@ impl Config {
 
     /// Resolve the atomcode config dir. Pure function for testability —
     /// `config_dir()` is a thin wrapper that injects real env + real home.
+    // Like Java private static method (no `pub` = package-private / private)
     fn resolve_config_dir(env_atomcode_home: Option<String>, home: Option<PathBuf>) -> PathBuf {
         if let Some(p) = env_atomcode_home {
             return PathBuf::from(p);
@@ -387,6 +409,7 @@ impl Config {
         home.unwrap_or_else(|| PathBuf::from(".")).join(".atomcode")
     }
 
+    // Like Java public static method — returns PathBuf = java.nio.file.Path (owned, mutable path)
     pub fn config_dir() -> PathBuf {
         Self::resolve_config_dir(
             std::env::var("ATOMCODE_HOME")
@@ -658,7 +681,6 @@ mod tests {
             "unexpected error: {err}"
         );
     }
-
 }
 
 #[cfg(test)]

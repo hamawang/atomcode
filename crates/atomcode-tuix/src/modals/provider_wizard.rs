@@ -8,6 +8,7 @@
 // EditPick, DeletePick, SetDefaultPick) reuse the `MenuPayload` footer
 // palette. Esc cancels at any point.
 
+// Like Java: Result<T, E> ≈ checked-exception-as-a-type — like `T throws E` in method signatures
 use anyhow::Result;
 use atomcode_core::config::provider::ProviderConfig;
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -18,6 +19,7 @@ use crate::input::key_action::classify;
 use crate::render::{MenuPayload, Renderer, UiLine};
 use crate::state::UiState;
 
+// Like Java: enum variants with fields ≈ sealed class hierarchy — each arm is a distinct state that can hold data
 pub enum ProviderWizard {
     /// Initial picker: Add / Edit / Delete / Set Default.
     MainMenu { selected: usize },
@@ -52,6 +54,7 @@ pub enum ProviderWizard {
     },
 }
 
+// Like Java: #[derive] auto-generates trait implementations — comparable to Lombok annotations
 #[derive(Clone, Copy, Debug)]
 pub enum WizardStep {
     Name,
@@ -61,6 +64,7 @@ pub enum WizardStep {
     Model,
 }
 
+// Like Java: struct ≈ final data class with all-public fields — String ≈ java.lang.String (UTF-8 owned)
 #[derive(Clone, Debug, Default)]
 pub struct DraftProvider {
     pub name: String,
@@ -70,6 +74,7 @@ pub struct DraftProvider {
     pub model: String,
 }
 
+// Like Java: impl block ≈ class body — methods are like member functions
 impl DraftProvider {
     /// Merge this draft onto `base` — empty fields leave `base` untouched.
     /// Used by Edit so an empty Enter at a prompt keeps the existing value.
@@ -78,6 +83,7 @@ impl DraftProvider {
             base.provider_type = self.provider_type.clone();
         }
         if !self.base_url.is_empty() {
+            // Like Java: Option<String> ≈ Optional<String> — Some(x) wraps a value, None is empty
             base.base_url = Some(self.base_url.clone());
         }
         if !self.api_key.is_empty() {
@@ -153,13 +159,14 @@ fn handle_key(
     if matches!(code, KeyCode::Esc) {
         buf.text.clear();
         buf.cursor = 0;
-        push(renderer, "(cancelled)");
+        push(renderer, "(已取消)");
         return Ok(ModalAction::Close);
     }
 
     // Take the current state out so we can move fields; put it back
     // (or replace it) before returning Continue.
     let current = std::mem::replace(wizard, ProviderWizard::MainMenu { selected: 0 });
+    // Like Java: match on enum ≈ pattern-matching switch — each variant destructures its fields
     match current {
         // ── Menu states: Up / Down / Enter navigate; others ignored. ──
         ProviderWizard::MainMenu { mut selected } => {
@@ -176,6 +183,7 @@ fn handle_key(
                     *wizard = ProviderWizard::MainMenu { selected };
                 }
                 KeyCode::Enter => {
+                    // Like Java: Vec<String> ≈ ArrayList<String> — heap-allocated, resizable list
                     let providers: Vec<String> = {
                         let mut v: Vec<String> = ctx.config.providers.keys().cloned().collect();
                         v.sort();
@@ -199,7 +207,7 @@ fn handle_key(
                             *wizard = new;
                         }
                         "edit" | "delete" | "set-default" if providers.is_empty() => {
-                            push(renderer, "No providers configured yet.");
+                            push(renderer, "尚未配置任何 provider。");
                             return Ok(ModalAction::Close);
                         }
                         "edit" => {
@@ -294,7 +302,7 @@ fn handle_key(
                 }
                 KeyCode::Enter => {
                     let target = providers[selected].clone();
-                    push(renderer, &format!("Delete \"{}\"? [y/N]", target));
+                    push(renderer, &format!("删除 \"{}\"? [y/N]", target));
                     *wizard = ProviderWizard::DeleteConfirm { target };
                     redraw(buf, state, ctx, wizard, renderer);
                     return Ok(ModalAction::Continue);
@@ -327,7 +335,7 @@ fn handle_key(
                         ctx.model_name = p.model.clone();
                     }
                     save_and_reload(ctx, renderer);
-                    push(renderer, &format!("Default set to {}.", chosen));
+                    push(renderer, &format!("默认 provider 已切换为 {}。", chosen));
                     return Ok(ModalAction::Close);
                 }
                 _ => {}
@@ -356,10 +364,10 @@ fn handle_key(
                             .unwrap_or_default();
                     }
                     save_and_reload(ctx, renderer);
-                    push(renderer, &format!("Removed \"{}\".", target));
+                    push(renderer, &format!("已删除 \"{}\"。", target));
                 }
                 _ => {
-                    push(renderer, "(kept)");
+                    push(renderer, "(已保留)");
                 }
             }
             Ok(ModalAction::Close)
@@ -395,7 +403,7 @@ fn handle_key(
                         push(
                             renderer,
                             &format!(
-                                "Added provider \"{}\" and switched to {} · {}.",
+                                "已添加 provider \"{}\"，并切换至 {} · {}。",
                                 name, name, model
                             ),
                         );
@@ -422,7 +430,7 @@ fn handle_key(
                     &format!(
                         "  ↳ {}",
                         if answer.is_empty() {
-                            "(keep)"
+                            "(保持原值)"
                         } else {
                             answer.as_str()
                         }
@@ -444,11 +452,12 @@ fn handle_key(
                     }
                     None => {
                         // Commit edit: merge draft onto existing provider.
+                        // Like Java: if let ≈ pattern-match with single-arm — like Optional.ifPresent()
                         if let Some(existing) = ctx.config.providers.get_mut(&target) {
                             draft.apply_onto(existing);
                         }
                         save_and_reload(ctx, renderer);
-                        push(renderer, &format!("Updated \"{}\".", target));
+                        push(renderer, &format!("已更新 \"{}\"。", target));
                         return Ok(ModalAction::Close);
                     }
                 }
@@ -478,10 +487,10 @@ fn redraw(
     let menu = match wizard {
         ProviderWizard::MainMenu { selected } => Some(MenuPayload {
             items: vec![
-                ("add".into(), "Add a new provider".into()),
-                ("edit".into(), "Edit an existing provider".into()),
-                ("delete".into(), "Remove a provider".into()),
-                ("set-default".into(), "Switch the default provider".into()),
+                ("add".into(), "添加新的 provider".into()),
+                ("edit".into(), "编辑已有 provider".into()),
+                ("delete".into(), "删除 provider".into()),
+                ("set-default".into(), "切换默认 provider".into()),
             ],
             selected: *selected,
         }),
@@ -540,30 +549,30 @@ fn push(renderer: &mut dyn Renderer, text: &str) {
 /// as a hint in Edit mode so the user sees what empty-Enter will keep.
 fn step_prompt_text(step: WizardStep, existing: Option<&ProviderConfig>) -> String {
     match (step, existing) {
-        (WizardStep::Name, _) => "Provider name?".into(),
-        (WizardStep::ProviderType, None) => "Type? (openai / claude / ollama)".into(),
+        (WizardStep::Name, _) => "Provider 名称？".into(),
+        (WizardStep::ProviderType, None) => "类型？ (openai / claude / ollama)".into(),
         (WizardStep::ProviderType, Some(p)) => {
             format!(
-                "Type? [{}] (openai / claude / ollama, blank to keep)",
+                "类型？ [{}] (openai / claude / ollama，留空则保持原值)",
                 p.provider_type
             )
         }
-        (WizardStep::BaseUrl, None) => "Base URL? (blank to use provider default)".into(),
+        (WizardStep::BaseUrl, None) => "API URL？ (留空则使用默认地址)".into(),
         (WizardStep::BaseUrl, Some(p)) => {
-            let hint = p.base_url.as_deref().unwrap_or("provider default");
-            format!("Base URL? [{}] (blank to keep)", hint)
+            let hint = p.base_url.as_deref().unwrap_or("默认地址");
+            format!("API URL？ [{}] (留空则保持原值)", hint)
         }
-        (WizardStep::ApiKey, None) => "API key? (blank to leave unset)".into(),
+        (WizardStep::ApiKey, None) => "API Key？ (留空则不设置)".into(),
         (WizardStep::ApiKey, Some(p)) => {
             let hint = if p.api_key.is_some() {
-                "set — blank to keep"
+                "已设置 — 留空则保持原值"
             } else {
-                "unset"
+                "未设置"
             };
-            format!("API key? [{}]", hint)
+            format!("API Key？ [{}]", hint)
         }
-        (WizardStep::Model, None) => "Model?".into(),
-        (WizardStep::Model, Some(p)) => format!("Model? [{}] (blank to keep)", p.model),
+        (WizardStep::Model, None) => "模型名称？".into(),
+        (WizardStep::Model, Some(p)) => format!("模型名称？ [{}] (留空则保持原值)", p.model),
     }
 }
 
@@ -593,7 +602,7 @@ fn advance_add(
     match step {
         WizardStep::Name => {
             if ans.is_empty() {
-                push(renderer, "Name cannot be empty.");
+                push(renderer, "名称不能为空。");
                 return Some(WizardStep::Name);
             }
             draft.name = ans.to_string();
@@ -601,7 +610,7 @@ fn advance_add(
         }
         WizardStep::ProviderType => {
             if !["openai", "claude", "ollama"].contains(&ans) {
-                push(renderer, "Unknown type. Choose openai / claude / ollama.");
+                push(renderer, "未知类型。请选择 openai / claude / ollama。");
                 return Some(WizardStep::ProviderType);
             }
             draft.provider_type = ans.to_string();
@@ -617,7 +626,7 @@ fn advance_add(
         }
         WizardStep::Model => {
             if ans.is_empty() {
-                push(renderer, "Model cannot be empty.");
+                push(renderer, "模型名称不能为空。");
                 return Some(WizardStep::Model);
             }
             draft.model = ans.to_string();

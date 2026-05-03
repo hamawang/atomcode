@@ -1,6 +1,8 @@
+// Like Java: HashSet
 use std::collections::HashSet;
 use std::path::Path;
 
+// Like Java: checked exception (or Result<T,E>)
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -8,14 +10,18 @@ use serde_json::json;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: class (unit struct — stateless singleton)
 pub struct BlastRadiusTool;
 
+// Like Java: @Annotation / Lombok
 #[derive(Deserialize)]
+// Like Java: class (DTO / record)
 struct BlastRadiusArgs {
     file: String,
 }
 
 fn shorten_path(path: &Path) -> String {
+    // Like Java: ArrayList<PathComponent>
     let components: Vec<_> = path.components().collect();
     if components.len() <= 3 {
         return path.display().to_string();
@@ -29,12 +35,15 @@ fn shorten_path(path: &Path) -> String {
         last3
             .iter()
             .map(|s| s.to_string_lossy())
+            // Like Java: Collectors.toList()
             .collect::<Vec<_>>()
             .join("/")
     )
 }
 
+// Like Java: async proxy / @FunctionalInterface
 #[async_trait]
+// Like Java: implements Tool interface
 impl Tool for BlastRadiusTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -77,8 +86,10 @@ impl Tool for BlastRadiusTool {
         }
     }
 
+    // Like Java: CompletableFuture<ToolResult> execute()
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: BlastRadiusArgs = serde_json::from_str(args)?;
+        // Like Java: readLock.lock(); future.get() — RwLock read + .await
         let wd = ctx.working_dir.read().await.clone();
         let file_path = match super::inspect_path_access(&parsed.file, &wd) {
             Ok(access) => access.path,
@@ -103,6 +114,7 @@ impl Tool for BlastRadiusTool {
             });
         }
 
+        // Like Java: switch expression (on Optional)
         let symbols = match graph.symbols_in_file(&file_path) {
             Some(ids) => ids.clone(),
             None => {
@@ -118,11 +130,14 @@ impl Tool for BlastRadiusTool {
         };
 
         // Direct dependents (depth 1): files whose symbols directly call this file's symbols
+        // Like Java: new HashSet<>()
         let mut direct = HashSet::new();
         for &sym_id in &symbols {
+            // Like Java: if (opt.isPresent()) { var edges = opt.get(); }
             if let Some(edges) = graph.callers(sym_id) {
                 for edge in edges {
                     if let Some(node) = graph.node(edge.to) {
+                        // Like Java: PathBuf → java.nio.file.Path comparison
                         if node.file != file_path {
                             direct.insert(node.file.clone());
                         }

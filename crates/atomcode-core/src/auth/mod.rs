@@ -1,14 +1,15 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result}; // Like Java: Result<T,E> = checked exception, Context = wrapped error
 
 pub mod oauth;
 
 pub use oauth::*;
 
+// Like Java: public static void writeAuthFileSecure(Path path, String content) throws IOException
 pub fn write_auth_file_secure(path: &Path, content: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent() { // Like Java Optional: path.getParent().ifPresent(parent -> ...)
         ensure_private_dir(parent)?;
     }
 
@@ -26,11 +27,11 @@ pub fn write_auth_file_secure(path: &Path, content: &str) -> Result<()> {
             .open(&tmp_path)
             .with_context(|| {
                 format!("Failed to create temp auth file at {}", tmp_path.display())
-            })?;
+            })?; // Like Java: throw on error (re-throws via ? operator)
 
         file.write_all(content.as_bytes())
-            .context("Failed to write auth content")?;
-        file.sync_all().context("Failed to sync auth file")?;
+            .context("Failed to write auth content")?; // Like Java: throw on error
+        file.sync_all().context("Failed to sync auth file")?; // Like Java: throw on error
         drop(file);
 
         std::fs::rename(&tmp_path, path).with_context(|| {

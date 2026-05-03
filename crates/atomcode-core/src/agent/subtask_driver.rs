@@ -12,6 +12,8 @@
 use std::collections::HashSet;
 
 /// A subtask = one file to modify.
+// Like Java: class (POJO — file + done flag)
+// Like Java: Lombok @Data / auto-gen (via #[derive])
 #[derive(Debug, Clone)]
 pub struct Subtask {
     pub file: String, // Short file name (e.g., "TagRebuildTaskService.java")
@@ -19,6 +21,8 @@ pub struct Subtask {
 }
 
 /// Driver state for subtask execution.
+// Like Java: class (stateful iterator — tracks current file index, active flag)
+// Like Java: Lombok @Data / auto-gen (via #[derive])
 #[derive(Debug, Clone)]
 pub struct SubtaskDriver {
     pub subtasks: Vec<Subtask>,
@@ -26,7 +30,9 @@ pub struct SubtaskDriver {
     pub active: bool,
 }
 
+// Like Java: class methods / implements (ATLAS-style plan decomposition and serial execution)
 impl SubtaskDriver {
+    // Like Java: constructor
     pub fn new() -> Self {
         Self {
             subtasks: Vec::new(),

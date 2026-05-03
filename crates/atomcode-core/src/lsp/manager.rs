@@ -44,8 +44,10 @@ fn extension_to_language_id(ext: &str) -> &str {
 /// Each extension maps to at most one running server instance.
 /// Servers are started when first needed and remain running until
 /// explicitly shut down or the manager is dropped.
+// Like Java: service orchestrator — ConcurrentHashMap of LspClient instances, one per file extension
 pub struct LspManager {
     /// Running clients keyed by file extension.
+    // Like Java: ConcurrentHashMap<String, AtomicReference<LspClient>> — shared across async tasks
     clients: Arc<RwLock<HashMap<String, Arc<LspClient>>>>,
     /// Server registry (default + user overrides).
     registry: LspServerRegistry,
@@ -57,6 +59,7 @@ pub struct LspManager {
     diagnostics_settle_delay_ms: u64,
 }
 
+// Like Java: class method implementations — factory, lifecycle, and query methods for LSP manager
 impl LspManager {
     /// Create a new LSP manager.
     pub fn new(
@@ -82,6 +85,7 @@ impl LspManager {
     /// Ensure a language server is running for the given file's extension.
     /// Returns `Ok(true)` if a server is (now) running, `Ok(false)` if no
     /// server is configured or the command is not installed.
+    // Like Java: CompletableFuture<Boolean> ensureServer(Path) — lazily starts LSP on first use
     pub async fn ensure_server(&self, file_path: &Path) -> Result<bool> {
         if !self.enabled {
             return Ok(false);
@@ -92,7 +96,7 @@ impl LspManager {
             None => return Ok(false),
         };
 
-        // Fast path: check under read lock first.
+        // Like Java: readLock.lock() — acquires shared read lock asynchronously, released at scope end
         {
             let clients = self.clients.read().await;
             if clients.contains_key(&ext) {
@@ -101,6 +105,7 @@ impl LspManager {
         }
 
         // Look up server config.
+        // Like Java: Optional.map(config -> ...).orElse(false) — lookup server config by extension
         let config = match self.registry.get(&ext) {
             Some(c) => c.clone(),
             None => return Ok(false),
@@ -114,12 +119,14 @@ impl LspManager {
         let language_id = extension_to_language_id(&ext);
 
         // Acquire write lock and double-check to prevent TOCTOU race.
+        // Like Java: writeLock.lock() — acquires exclusive write lock for server insertion
         let mut clients = self.clients.write().await;
         if clients.contains_key(&ext) {
             return Ok(true);
         }
 
         // Start the client while holding the write lock.
+        // Like Java: try { start LSP } catch (Exception e) { log; return false; } — best-effort startup
         match LspClient::start(&config, &self.project_root, language_id).await {
             Ok(client) => {
                 let arc = Arc::new(client);
@@ -139,6 +146,7 @@ impl LspManager {
 
     /// Get diagnostics for a specific file.
     /// Returns an empty vector if no server is running for that file type.
+    // Like Java: CompletableFuture<List<Diagnostic>> — queries the appropriate server's cached diagnostics
     pub async fn diagnostics(&self, path: &Path) -> Vec<Diagnostic> {
         let ext = match path.extension().and_then(|e| e.to_str()) {
             Some(e) => e.to_string(),
@@ -146,6 +154,7 @@ impl LspManager {
         };
 
         let clients = self.clients.read().await;
+        // Like Java: Optional.map(client -> client.getDiagnostics(path)).orElse(emptyList())
         match clients.get(&ext) {
             Some(client) => client.diagnostics(path).await,
             None => Vec::new(),
@@ -154,8 +163,10 @@ impl LspManager {
 
     /// Get all diagnostics from all running servers.
     /// Aggregates diagnostics across all file types with active servers.
+    // Like Java: CompletableFuture<List<Diagnostic>> — collects diagnostics from ALL running servers
     pub async fn all_diagnostics(&self) -> Vec<Diagnostic> {
         let clients = self.clients.read().await;
+        // Like Java: new ArrayList<>() — Vec is a growable array, populated via extend() from iterator
         let mut all = Vec::new();
         for client in clients.values() {
             all.extend(client.all_diagnostics().await);
@@ -166,6 +177,7 @@ impl LspManager {
     /// Ensure the appropriate server is running, then notify it that a file changed.
     /// This triggers the server to re-analyze the file and publish updated diagnostics.
     /// Returns `Ok(true)` if a server received the notification, `Ok(false)` otherwise.
+    // Like Java: CompletableFuture<Boolean> — notifies LSP of file change, triggers re-analysis
     pub async fn notify_file_changed(&self, path: &Path, content: &str) -> Result<bool> {
         if !self.ensure_server(path).await? {
             return Ok(false);
@@ -177,6 +189,7 @@ impl LspManager {
         };
 
         let clients = self.clients.read().await;
+        // Like Java: Optional.ifPresent(client -> client.syncDocument(...)) — notify server if running
         if let Some(client) = clients.get(&ext) {
             let language_id = extension_to_language_id(&ext);
             // Use sync_document for proper didOpen/didChange versioning.
@@ -189,8 +202,10 @@ impl LspManager {
 
     /// List the file extensions that have active servers.
     /// Useful for debugging and status display.
+    // Like Java: CompletableFuture<List<String>> — collect sorted keys from ConcurrentHashMap
     pub async fn active_servers(&self) -> Vec<String> {
         let clients = self.clients.read().await;
+        // Like Java: new ArrayList<>(map.keySet()); Collections.sort(list) — collect and sort extension keys
         let mut exts: Vec<String> = clients.keys().cloned().collect();
         exts.sort();
         exts
@@ -199,6 +214,7 @@ impl LspManager {
     /// Shutdown all running language servers gracefully.
     /// Sends shutdown request, exit notification, then kills the process.
     /// Errors are logged but not propagated.
+    // Like Java: CompletableFuture<Void> — shutdown all servers, drain map, log errors but never throw
     pub async fn shutdown(&self) {
         let mut clients = self.clients.write().await;
         for (ext, client) in clients.drain() {

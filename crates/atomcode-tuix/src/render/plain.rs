@@ -17,18 +17,7 @@ const SGR_DIM: &str = "\x1b[2m";
 /// Plain-text renderer for pipes, CI, dumb terminals, and TUI-incompatible
 /// terminals (e.g. JetBrains JediTerm — see `lib.rs` JediTerm fallback).
 /// No raw-mode dependencies, no DECSTBM, no cursor positioning.
-///
-/// Plain mode does support a few low-effort UX wins on top of bare
-/// printf, all gated by `TerminalCaps`:
-///   * **Spinner via `\r`** — overwrites the same line during streaming,
-///     so users see "in progress" feedback without animation tearing
-///     (cooked-mode `\r` always works; this is what `read`-with-progress
-///     scripts have used for decades).
-///   * **SGR colours** — red errors, green/red ✓/✗, cyan tool-call names
-///     when `caps.colors` is on. Pure inline SGR; no positioning required.
-///   * **`❯` chevron** — replaces `> ` when `caps.unicode_symbols` is on,
-///     so the prompt visually matches the retained-mode chevron. Same
-///     two-cell width as `> ` so layout math is unchanged.
+// Like Java: class (generic struct — PlainRenderer<W extends Writer & Send>)
 pub struct PlainRenderer<W: Write + Send> {
     out: W,
     caps: TerminalCaps,
@@ -62,6 +51,7 @@ pub struct PlainRenderer<W: Write + Send> {
     transient_active: bool,
 }
 
+// Like Java: static factory / class constructor (concrete Stdout variant)
 impl PlainRenderer<BufWriter<Stdout>> {
     /// Convenience for the common "stdout + probe caps" path. Tests
     /// should use `with_writer_and_caps` so they can pin caps deterministically.
@@ -70,12 +60,14 @@ impl PlainRenderer<BufWriter<Stdout>> {
     }
 }
 
+// Like Java: default constructor (Default trait = @NoArgsConstructor / no-arg factory)
 impl Default for PlainRenderer<BufWriter<Stdout>> {
     fn default() -> Self {
         Self::new()
     }
 }
 
+// Like Java: class methods (generic impl block — all instance methods for PlainRenderer<W>)
 impl<W: Write + Send> PlainRenderer<W> {
     /// Backwards-compat constructor used by older test paths. Probes
     /// caps from the environment — fine for production, but tests that
@@ -124,8 +116,10 @@ impl<W: Write + Send> PlainRenderer<W> {
     }
 }
 
+// Like Java: class PlainRenderer implements Renderer (trait impl = "implements Interface")
 impl<W: Write + Send> Renderer for PlainRenderer<W> {
     fn render(&mut self, line: UiLine) {
+        // Like Java: switch (line) on sealed enum — each variant is a case branch
         match line {
             UiLine::Welcome { model, working_dir } => {
                 self.drop_transient();
@@ -165,7 +159,12 @@ impl<W: Write + Send> Renderer for PlainRenderer<W> {
                 self.drop_transient();
                 let _ = self.out.write_all(b"\n");
             }
-            UiLine::ToolCall { name, detail } | UiLine::ToolCallInFlight { id: _, name, detail } => {
+            UiLine::ToolCall { name, detail }
+            | UiLine::ToolCallInFlight {
+                id: _,
+                name,
+                detail,
+            } => {
                 // Plain mode has no in-place rewrite, so the in-flight
                 // variant degrades to the same single static line that
                 // the static `ToolCall` produces — the user just sees
@@ -178,11 +177,7 @@ impl<W: Write + Send> Renderer for PlainRenderer<W> {
                 if detail.is_empty() {
                     let _ = writeln!(self.out, "{}▸ {}{}", arrow_color, name, reset);
                 } else {
-                    let _ = writeln!(
-                        self.out,
-                        "{}▸ {}{}({})",
-                        arrow_color, name, reset, detail
-                    );
+                    let _ = writeln!(self.out, "{}▸ {}{}({})", arrow_color, name, reset, detail);
                 }
             }
             UiLine::ToolCallCommit { call_id: _ } => {
@@ -193,7 +188,11 @@ impl<W: Write + Send> Renderer for PlainRenderer<W> {
                 self.drop_transient();
                 let icon = if success { "✓" } else { "✗" };
                 let icon_color = if self.caps.colors {
-                    if success { SGR_GREEN } else { SGR_RED }
+                    if success {
+                        SGR_GREEN
+                    } else {
+                        SGR_RED
+                    }
                 } else {
                     ""
                 };
@@ -211,7 +210,11 @@ impl<W: Write + Send> Renderer for PlainRenderer<W> {
                 self.drop_transient();
                 let sign = if added { "+" } else { "-" };
                 let color = if self.caps.colors {
-                    if added { SGR_GREEN } else { SGR_RED }
+                    if added {
+                        SGR_GREEN
+                    } else {
+                        SGR_RED
+                    }
                 } else {
                     ""
                 };
@@ -230,7 +233,11 @@ impl<W: Write + Send> Renderer for PlainRenderer<W> {
                 for entry in entries {
                     let sign = if entry.added { "+" } else { "-" };
                     let color = if self.caps.colors {
-                        if entry.added { SGR_GREEN } else { SGR_RED }
+                        if entry.added {
+                            SGR_GREEN
+                        } else {
+                            SGR_RED
+                        }
                     } else {
                         ""
                     };
@@ -421,7 +428,11 @@ mod tests {
         });
         r.flush();
         let s = String::from_utf8(buf).unwrap();
-        assert!(!s.contains('\x1b'), "dumb mode must emit zero SGR. got: {}", s);
+        assert!(
+            !s.contains('\x1b'),
+            "dumb mode must emit zero SGR. got: {}",
+            s
+        );
         assert!(s.contains("▸ read_file(x.rs)"));
         assert!(s.contains("✓ done"));
     }
@@ -438,8 +449,16 @@ mod tests {
         r.flush();
         let s = String::from_utf8(buf).unwrap();
         // Red ✗ and red [Error: …] both present.
-        assert!(s.contains("\x1b[31m"), "expected red SGR for failure / error. got: {}", s);
-        assert!(s.contains("\x1b[0m"), "expected SGR reset after coloured spans. got: {}", s);
+        assert!(
+            s.contains("\x1b[31m"),
+            "expected red SGR for failure / error. got: {}",
+            s
+        );
+        assert!(
+            s.contains("\x1b[0m"),
+            "expected SGR reset after coloured spans. got: {}",
+            s
+        );
     }
 
     #[test]
@@ -460,11 +479,25 @@ mod tests {
         // the CR and the braille glyph, so we assert each piece exists
         // rather than that they're contiguous: CR (so the next frame
         // overwrites), the glyph itself, and EL after each frame.
-        assert!(s.starts_with('\r'), "spinner must start with CR. got: {:?}", s);
+        assert!(
+            s.starts_with('\r'),
+            "spinner must start with CR. got: {:?}",
+            s
+        );
         assert!(s.contains("⠋"), "first frame missing. got: {:?}", s);
         assert!(s.contains("⠙"), "second frame missing. got: {:?}", s);
-        assert_eq!(s.matches('\r').count(), 2, "expected exactly 2 CR (one per frame). got: {:?}", s);
-        assert_eq!(s.matches("\x1b[K").count(), 2, "expected EL per frame. got: {:?}", s);
+        assert_eq!(
+            s.matches('\r').count(),
+            2,
+            "expected exactly 2 CR (one per frame). got: {:?}",
+            s
+        );
+        assert_eq!(
+            s.matches("\x1b[K").count(),
+            2,
+            "expected EL per frame. got: {:?}",
+            s
+        );
     }
 
     #[test]
@@ -477,7 +510,11 @@ mod tests {
         });
         r.flush();
         let s = String::from_utf8(buf).unwrap();
-        assert!(s.is_empty(), "no-spinner caps must produce no output. got: {:?}", s);
+        assert!(
+            s.is_empty(),
+            "no-spinner caps must produce no output. got: {:?}",
+            s
+        );
     }
 
     /// Spinner stays on screen until something else needs to write —
@@ -513,11 +550,8 @@ mod tests {
         // is covered by `input_prompt_suppressed_in_pipe_mode` below).
         // Unicode caps → `❯ ` (U+276F + space, two display columns).
         let mut buf = Vec::new();
-        let mut r = PlainRenderer::with_writer_caps_and_interactive(
-            &mut buf,
-            caps_jediterm_ish(),
-            true,
-        );
+        let mut r =
+            PlainRenderer::with_writer_caps_and_interactive(&mut buf, caps_jediterm_ish(), true);
         r.render(UiLine::InputPrompt {
             buf: "hi".into(),
             cursor_byte: 2,
@@ -526,7 +560,11 @@ mod tests {
         });
         r.flush();
         let s = String::from_utf8(buf).unwrap();
-        assert!(s.starts_with("\u{276f} "), "unicode caps must use ❯ chevron. got: {:?}", s);
+        assert!(
+            s.starts_with("\u{276f} "),
+            "unicode caps must use ❯ chevron. got: {:?}",
+            s
+        );
 
         // Dumb caps → ASCII `> ` fallback.
         let mut buf = Vec::new();
@@ -539,7 +577,11 @@ mod tests {
         });
         r.flush();
         let s = String::from_utf8(buf).unwrap();
-        assert!(s.starts_with("> "), "dumb caps must use ASCII chevron. got: {:?}", s);
+        assert!(
+            s.starts_with("> "),
+            "dumb caps must use ASCII chevron. got: {:?}",
+            s
+        );
     }
 
     /// Real-TTY force_plain (JediTerm / conhost / ATOMCODE_PLAIN=1):

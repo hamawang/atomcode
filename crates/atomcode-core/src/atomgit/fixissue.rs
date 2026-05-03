@@ -1,7 +1,7 @@
 //! Fixissue workflow: pull an issue, check it's assigned to the current
 //! user, and produce a prompt that the agent can act on.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Result}; // Like Java: Result<T,E> = checked exception
 
 use crate::auth;
 
@@ -14,6 +14,7 @@ pub const FIXED_LABEL: &str = "fixed";
 
 /// Result of prepping a fix-issue run. Either "go, here's the prompt" or
 /// "skip, here's why" — callers typically just print the reason and exit 0.
+// Like Java sealed class: algebraic data type with two variants
 pub enum Prepared {
     Run {
         prompt: String,
@@ -46,7 +47,7 @@ pub fn post_completion(issue_ref: &IssueRef, summary: &str) -> anyhow::Result<()
 /// Given an issue URL, resolve it via the AtomGit API and — if it's
 /// assigned to the logged-in user — build a prompt that briefs the agent
 /// on what to fix.
-pub fn prepare(issue_url: &str, working_dir: &std::path::Path) -> Result<Prepared> {
+pub fn prepare(issue_url: &str, working_dir: &std::path::Path) -> Result<Prepared> { // Like Java: Prepared prepare(String url, Path dir) throws Exception
     let r = IssueRef::parse(issue_url)?;
 
     // Validate cwd's git origin matches the issue's repo so the agent

@@ -1,9 +1,11 @@
 use super::*;
 use crate::conversation::message::MessageContent;
 
+// Like Java: class methods / implements (AgentLoop event forwarding and tool result processing)
 impl AgentLoop {
     /// Forward a TurnEvent to the TUI as an AgentEvent.
     /// Also writes to the datalog for persistent turn logging.
+    // Like Java: switch expression (exhaustive) — translates internal events to UI events
     pub(crate) fn forward_turn_event(&mut self, event: TurnEvent) {
         match event {
             TurnEvent::TextDelta(text) => {
@@ -99,7 +101,11 @@ impl AgentLoop {
                         }
                     }
                 }
-                if let Some(pos) = output.find("Wrote ").or_else(|| output.find("Overwrote ")).or_else(|| output.find("Created new file ")) {
+                if let Some(pos) = output
+                    .find("Wrote ")
+                    .or_else(|| output.find("Overwrote "))
+                    .or_else(|| output.find("Created new file "))
+                {
                     let keyword_len = if output[pos..].starts_with("Overwrote ") {
                         10
                     } else if output[pos..].starts_with("Created new file ") {
@@ -229,6 +235,7 @@ impl AgentLoop {
     /// 300-line universal cap, 32K char cap, per-turn budget) moved
     /// into `TurnRunner::run_with_filter` so daemon + any other caller
     /// gets it for free — previously each caller had to remember.
+    // Like Java: @PostExecute hook — enrichs tool results after TurnRunner completes
     pub(crate) fn post_process_tool_results(&mut self, tool_count: usize) {
         // Error file pre-injection: when a bash command fails, extract file paths
         // from the output and inject their content. This saves the model from

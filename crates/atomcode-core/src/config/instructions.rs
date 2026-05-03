@@ -6,18 +6,24 @@
 // 2. Project: <project>/.atomcode.md or ATOMCODE.md — team-shared, committed to git
 // 3. User:    <project>/.atomcode.user.md — personal per-project, in .gitignore
 
+// Like Java java.nio.file.Path — PathBuf = owned mutable; Path = read-only reference
 use std::path::{Path, PathBuf};
 
 /// Maximum size for a single instruction file (1 MB).
 const MAX_INSTRUCTION_SIZE: usize = 1_048_576;
 
+// Like Java Lombok @ToString — auto-generates Debug (Display) trait
 #[derive(Debug)]
+// Like Java POJO/VO — holds a single loaded instruction file's metadata + content
 pub struct InstructionFile {
+    // Like Java java.nio.file.Path — owned file path
     pub path: PathBuf,
+    // Like Java String — owned content of the instruction file
     pub content: String,
     pub level: InstructionLevel,
 }
 
+// Like Java enum — defines the three instruction tiers
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InstructionLevel {
     Global,
@@ -25,7 +31,9 @@ pub enum InstructionLevel {
     User,
 }
 
+// Like Java enum methods — impl block adds behavior to InstructionLevel enum
 impl InstructionLevel {
+    // Like Java enum method — returns display label for each variant
     pub fn label(&self) -> &'static str {
         match self {
             Self::Global => "GLOBAL",
@@ -41,18 +49,22 @@ impl std::fmt::Display for InstructionLevel {
     }
 }
 
+// Like Java class — container for the three-tier layered instruction files (global/project/user)
 pub struct LayeredInstructions {
+    // Like Java Optional<InstructionFile> — may be None if file doesn't exist or is empty
     pub global: Option<InstructionFile>,
     pub project: Option<InstructionFile>,
     pub user: Option<InstructionFile>,
 }
 
+// Like Java class methods
 impl LayeredInstructions {
     /// Load all three instruction tiers from disk.
     ///
     /// - Global:  `~/.atomcode/ATOMCODE.md`
     /// - Project: `<project_root>/.atomcode.md` (preferred) or `ATOMCODE.md`
     /// - User:    `<project_root>/.atomcode.user.md`
+    // Like Java public method — &Path = Java Path reference (borrowed, not taking ownership)
     pub fn load(project_root: &Path) -> Self {
         let config_dir = crate::config::Config::config_dir();
         let global = Self::try_load(&config_dir.join("ATOMCODE.md"), InstructionLevel::Global);
@@ -62,8 +74,10 @@ impl LayeredInstructions {
             .iter()
             .find_map(|name| Self::try_load(&project_root.join(name), InstructionLevel::Project));
 
-        let user =
-            Self::try_load(&project_root.join(".atomcode.user.md"), InstructionLevel::User);
+        let user = Self::try_load(
+            &project_root.join(".atomcode.user.md"),
+            InstructionLevel::User,
+        );
 
         Self {
             global,
@@ -72,6 +86,7 @@ impl LayeredInstructions {
         }
     }
 
+    // Like Java private method (no `pub`) — loads a single instruction file from disk
     fn try_load(path: &Path, level: InstructionLevel) -> Option<InstructionFile> {
         let content = std::fs::read_to_string(path).ok()?;
         if content.trim().is_empty() {
@@ -92,6 +107,7 @@ impl LayeredInstructions {
 
     /// Merge all levels into prompt text. Low priority first, high last
     /// (recency effect: user > project > global).
+    // Like Java public method — returns String = Java String; merges all tiers into LLM prompt text
     pub fn merged(&self) -> String {
         let mut parts = Vec::new();
         if let Some(ref g) = self.global {
@@ -122,6 +138,7 @@ impl LayeredInstructions {
     }
 
     /// Return status for all three levels (loaded path or None).
+    // Like Java public method — returns Vec<(InstructionLevel, Option<&Path>)> = ArrayList of tuples
     pub fn status_lines(&self) -> Vec<(InstructionLevel, Option<&Path>)> {
         vec![
             (
@@ -139,6 +156,7 @@ impl LayeredInstructions {
         ]
     }
 
+    // Like Java public method — returns bool = Java boolean; checks if any instruction file is loaded
     pub fn has_any(&self) -> bool {
         self.global.is_some() || self.project.is_some() || self.user.is_some()
     }
@@ -188,14 +206,9 @@ mod tests {
         fs::write(tmp.path().join("ATOMCODE.md"), "uppercase loses").unwrap();
 
         // Simulate the load logic: .atomcode.md is checked first.
-        let project = [".atomcode.md", "ATOMCODE.md"]
-            .iter()
-            .find_map(|name| {
-                LayeredInstructions::try_load(
-                    &tmp.path().join(name),
-                    InstructionLevel::Project,
-                )
-            });
+        let project = [".atomcode.md", "ATOMCODE.md"].iter().find_map(|name| {
+            LayeredInstructions::try_load(&tmp.path().join(name), InstructionLevel::Project)
+        });
         assert!(project.is_some());
         assert!(project.unwrap().content.contains("lowercase wins"));
     }
@@ -249,14 +262,8 @@ mod tests {
         let global_pos = merged.find("GLOBAL_CONTENT").unwrap();
         let project_pos = merged.find("PROJECT_CONTENT").unwrap();
         let user_pos = merged.find("USER_CONTENT").unwrap();
-        assert!(
-            global_pos < project_pos,
-            "global must come before project"
-        );
-        assert!(
-            project_pos < user_pos,
-            "project must come before user"
-        );
+        assert!(global_pos < project_pos, "global must come before project");
+        assert!(project_pos < user_pos, "project must come before user");
     }
 
     #[test]
@@ -290,10 +297,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let big = "x".repeat(MAX_INSTRUCTION_SIZE + 100);
         fs::write(tmp.path().join("big.md"), &big).unwrap();
-        let loaded = LayeredInstructions::try_load(
-            &tmp.path().join("big.md"),
-            InstructionLevel::Global,
-        );
+        let loaded =
+            LayeredInstructions::try_load(&tmp.path().join("big.md"), InstructionLevel::Global);
         assert!(loaded.is_some());
         let f = loaded.unwrap();
         assert!(f.content.ends_with("[Truncated — file exceeds 1MB]"));

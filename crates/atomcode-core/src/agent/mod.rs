@@ -33,6 +33,7 @@ use crate::turn::event::{TurnEvent, TurnResult};
 use crate::turn::runner::TurnRunner;
 
 /// Commands sent FROM the UI TO the agent loop.
+// Like Java: enum / sealed class (message queue commands from UI via mpsc channel)
 #[derive(Debug)]
 pub enum AgentCommand {
     /// User sent a message (may include attached file content).
@@ -61,14 +62,23 @@ pub enum AgentCommand {
     /// Manually compact conversation history. `prompt` is accepted for
     /// forward-compat with an eventual LLM-backed summarize-with-instruction
     /// path; currently unused — this is the mechanical path only.
-    Compact { prompt: Option<String> },
-    Remember { content: String, global: bool },
-    Forget { keyword: String },
+    Compact {
+        prompt: Option<String>,
+    },
+    Remember {
+        content: String,
+        global: bool,
+    },
+    Forget {
+        keyword: String,
+    },
     ShowMemory,
     /// Run a one-shot task in an isolated background context (read-only-ish
     /// tool subset, independent conversation, capped turns + timeout).
     /// Result is returned via `AgentEvent::BackgroundComplete`.
-    Background { task: String },
+    Background {
+        task: String,
+    },
     /// Recompute and re-emit a rich ContextStats snapshot. `/context` sends
     /// this before rendering so the user never sees a stale cache — the
     /// cache is only refreshed on LLM round-trips, so between turns (or
@@ -86,6 +96,8 @@ pub enum AgentCommand {
 /// Reason the agent's turn loop stopped. Carried on TurnComplete so downstream
 /// consumers (CLI [done] line, eval harness) can distinguish natural completion
 /// from budget-enforced truncation.
+// Like Java: enum (state transition reason, comparable)
+// Like Java: Lombok @Data / auto-gen (via #[derive])
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnStopReason {
     /// Model responded with text only — no more tool calls, conversation done.
@@ -108,9 +120,11 @@ struct CompressionOutcome {
     removed_messages: usize,
 }
 
+// Like Java: class methods / implements
 impl TurnStopReason {
     /// Short machine-parseable tag (snake_case) for logs / CLI output.
     pub fn as_tag(&self) -> &'static str {
+        // Like Java: switch expression (exhaustive)
         match self {
             TurnStopReason::Natural => "natural",
             TurnStopReason::TurnLimit => "turn_limit",
@@ -122,6 +136,7 @@ impl TurnStopReason {
 }
 
 /// Events sent FROM the agent loop TO the UI.
+// Like Java: enum / sealed class (event bus messages via mpsc channel)
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
     /// LLM text delta (streaming).
@@ -144,10 +159,7 @@ pub enum AgentEvent {
     },
     /// Real-time output chunk from a running tool (e.g., bash command).
     /// Sent during tool execution before ToolCallResult.
-    ToolOutputChunk {
-        call_id: String,
-        chunk: String,
-    },
+    ToolOutputChunk { call_id: String, chunk: String },
     /// A tool call completed with a result.
     ToolCallResult {
         call_id: String,
@@ -234,6 +246,7 @@ pub enum AgentEvent {
 }
 
 /// The current phase of the agent (for UI display).
+// Like Java: enum (agent lifecycle state)
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentPhase {
     Idle,
@@ -245,6 +258,7 @@ pub enum AgentPhase {
 /// Discipline tracking state — counters for loop detection, stagnation,
 /// error streaks, and tool usage patterns. Extracted from AgentLoop to
 /// keep the God Object manageable.
+// Like Java: class (POJO / monitoring state) + Lombok @Data (via #[derive(Default)])
 #[derive(Default)]
 pub(crate) struct DisciplineState {
     pub consecutive_reads: usize,
@@ -281,6 +295,7 @@ pub(crate) struct DisciplineState {
 }
 
 /// The agent loop state.
+// Like Java: class (Spring @Service — main agent state machine, mpsc-based event loop)
 pub struct AgentLoop {
     // Core components
     pub conversation: Conversation,
@@ -418,6 +433,7 @@ pub struct AgentLoop {
 }
 
 /// Handle for the UI to communicate with the agent.
+// Like Java: class (facade holding mpsc channel ends — like Spring's event publisher + listener)
 pub struct AgentHandle {
     pub cmd_tx: mpsc::UnboundedSender<AgentCommand>,
     pub event_rx: mpsc::UnboundedReceiver<AgentEvent>,
@@ -431,8 +447,10 @@ pub struct AgentHandle {
     pub skill_registry: std::sync::Arc<std::sync::RwLock<SkillRegistry>>,
 }
 
+// Like Java: class methods / implements (AgentLoop lifecycle and event processing)
 impl AgentLoop {
     /// Create a new agent loop and its corresponding UI handle.
+    // Like Java: constructor with dependency injection (provider, tools, conversation)
     pub fn new(
         config: Config,
         provider: Box<dyn LlmProvider>,
@@ -560,9 +578,7 @@ impl AgentLoop {
             };
 
         let hooks = crate::hook::json_config::load_hooks_config(&working_dir);
-        let hook_executor = std::sync::Arc::new(
-            crate::hook::executor::HookExecutor::new(hooks)
-        );
+        let hook_executor = std::sync::Arc::new(crate::hook::executor::HookExecutor::new(hooks));
 
         let turn_runner = TurnRunner {
             provider,
@@ -649,6 +665,7 @@ impl AgentLoop {
 
     /// Run the agent loop. This is the main entry point — call from a tokio task.
     /// The loop processes commands from the UI and emits events back.
+    // Like Java: returns CompletableFuture (async fn)  // Like Java: ExecutorService.submit() (tokio::spawn)
     pub async fn run(mut self) {
         // Spawn background code graph indexer
         {
@@ -676,18 +693,25 @@ impl AgentLoop {
 
         // --- SessionStart Hook ---
         if self.hook_executor.has_hooks() {
-            let wd = self.turn_runner.context.working_dir
+            let wd = self
+                .turn_runner
+                .context
+                .working_dir
                 .try_read()
                 .map(|g| g.display().to_string())
                 .unwrap_or_default();
             let ctx = crate::hook::HookContext {
                 event: "session_start".into(),
-                tool_name: None, tool_args: None,
-                tool_result: None, tool_success: None,
+                tool_name: None,
+                tool_args: None,
+                tool_result: None,
+                tool_success: None,
                 session_id: String::new(),
                 working_dir: wd,
             };
-            self.hook_executor.run_session_event(crate::hook::HookEvent::SessionStart, &ctx).await;
+            self.hook_executor
+                .run_session_event(crate::hook::HookEvent::SessionStart, &ctx)
+                .await;
         }
 
         while let Some(cmd) = self.cmd_rx.recv().await {
@@ -723,14 +747,16 @@ impl AgentLoop {
                         .map(|p| p.provider_type.clone());
                     self.config = new_config;
                     // Rebuild hook executor from JSON config files.
-                    let wd = self.turn_runner.context.working_dir
+                    let wd = self
+                        .turn_runner
+                        .context
+                        .working_dir
                         .try_read()
                         .map(|g| g.clone())
                         .unwrap_or_else(|_| std::path::PathBuf::from("."));
                     let hooks = crate::hook::json_config::load_hooks_config(&wd);
-                    self.hook_executor = std::sync::Arc::new(
-                        crate::hook::executor::HookExecutor::new(hooks)
-                    );
+                    self.hook_executor =
+                        std::sync::Arc::new(crate::hook::executor::HookExecutor::new(hooks));
                     self.turn_runner.hook_executor = self.hook_executor.clone();
                     let new_provider_name = self.config.default_provider.clone();
                     let new_type = self
@@ -829,36 +855,49 @@ impl AgentLoop {
                     let store = if global {
                         MemoryStore::global()
                     } else {
-                        let wd = self.turn_runner.context.working_dir.try_read()
-                            .map(|g| g.clone()).unwrap_or_default();
+                        let wd = self
+                            .turn_runner
+                            .context
+                            .working_dir
+                            .try_read()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
                         MemoryStore::project(&wd)
                     };
                     match store.append(&content) {
                         Ok(_) => {
                             let scope = if global { "global" } else { "project" };
-                            let _ = self.event_tx.send(AgentEvent::TextDelta(
-                                format!("(remembered in {} memory: {})\n", scope, content)
-                            ));
+                            let _ = self.event_tx.send(AgentEvent::TextDelta(format!(
+                                "(remembered in {} memory: {})\n",
+                                scope, content
+                            )));
                         }
                         Err(e) => {
-                            let _ = self.event_tx.send(AgentEvent::TextDelta(
-                                format!("(failed to save memory: {})\n", e)
-                            ));
+                            let _ = self.event_tx.send(AgentEvent::TextDelta(format!(
+                                "(failed to save memory: {})\n",
+                                e
+                            )));
                         }
                     }
                 }
                 AgentCommand::Forget { keyword } => {
                     use crate::config::memory::MemoryStore;
-                    let wd = self.turn_runner.context.working_dir.try_read()
-                        .map(|g| g.clone()).unwrap_or_default();
+                    let wd = self
+                        .turn_runner
+                        .context
+                        .working_dir
+                        .try_read()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
                     let global = MemoryStore::global();
                     let project = MemoryStore::project(&wd);
                     let g_matches = global.find_matching(&keyword);
                     let p_matches = project.find_matching(&keyword);
                     if g_matches.is_empty() && p_matches.is_empty() {
-                        let _ = self.event_tx.send(AgentEvent::TextDelta(
-                            format!("(no memory entries matching '{}')\n", keyword)
-                        ));
+                        let _ = self.event_tx.send(AgentEvent::TextDelta(format!(
+                            "(no memory entries matching '{}')\n",
+                            keyword
+                        )));
                     } else {
                         let mut msg = String::new();
                         for entry in &g_matches {
@@ -870,34 +909,50 @@ impl AgentLoop {
                         let g_result = global.remove_matching(&keyword);
                         let p_result = project.remove_matching(&keyword);
                         if g_result.is_err() || p_result.is_err() {
-                            msg.push_str("(warning: some entries could not be removed from disk)\n");
+                            msg.push_str(
+                                "(warning: some entries could not be removed from disk)\n",
+                            );
                         }
                         let total = g_matches.len() + p_matches.len();
-                        msg.push_str(&format!("(removed {} matching entr{})\n", total, if total == 1 { "y" } else { "ies" }));
+                        msg.push_str(&format!(
+                            "(removed {} matching entr{})\n",
+                            total,
+                            if total == 1 { "y" } else { "ies" }
+                        ));
                         let _ = self.event_tx.send(AgentEvent::TextDelta(msg));
                     }
                 }
                 AgentCommand::ShowMemory => {
                     use crate::config::memory::MemoryStore;
-                    let wd = self.turn_runner.context.working_dir.try_read()
-                        .map(|g| g.clone()).unwrap_or_default();
+                    let wd = self
+                        .turn_runner
+                        .context
+                        .working_dir
+                        .try_read()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
                     let global = MemoryStore::global();
                     let project = MemoryStore::project(&wd);
                     let g_entries = global.load();
                     let p_entries = project.load();
                     if g_entries.is_empty() && p_entries.is_empty() {
                         let _ = self.event_tx.send(AgentEvent::TextDelta(
-                            "(no memories saved yet — use /remember <fact> to add one)\n".to_string()
+                            "(no memories saved yet — use /remember <fact> to add one)\n"
+                                .to_string(),
                         ));
                     } else {
                         let mut msg = String::new();
                         if !g_entries.is_empty() {
                             msg.push_str(&format!("  [Global] ({})\n", global.path().display()));
-                            for e in &g_entries { msg.push_str(&format!("    - {}\n", e)); }
+                            for e in &g_entries {
+                                msg.push_str(&format!("    - {}\n", e));
+                            }
                         }
                         if !p_entries.is_empty() {
                             msg.push_str(&format!("  [Project] ({})\n", project.path().display()));
-                            for e in &p_entries { msg.push_str(&format!("    - {}\n", e)); }
+                            for e in &p_entries {
+                                msg.push_str(&format!("    - {}\n", e));
+                            }
                         }
                         let _ = self.event_tx.send(AgentEvent::TextDelta(msg));
                     }
@@ -907,7 +962,8 @@ impl AgentLoop {
                     // completion so the next dispatcher sees the cleared flag.
                     if self.background_running.swap(true, Ordering::AcqRel) {
                         let _ = self.event_tx.send(AgentEvent::Error(
-                            "A background task is already running. Wait for it to finish.".to_string(),
+                            "A background task is already running. Wait for it to finish."
+                                .to_string(),
                         ));
                     } else {
                         let provider = self.turn_runner.provider.clone();
@@ -941,8 +997,10 @@ impl AgentLoop {
                                         .try_read()
                                         .map(|g| g.clone())
                                         .unwrap_or_default();
-                                    match git_auto_commit::auto_commit_edited_files(&wd, files_edited)
-                                    {
+                                    match git_auto_commit::auto_commit_edited_files(
+                                        &wd,
+                                        files_edited,
+                                    ) {
                                         git_auto_commit::AutoCommitOutcome::Committed {
                                             sha,
                                             message,
@@ -970,7 +1028,8 @@ impl AgentLoop {
                     let (msgs, _) = self
                         .ctx
                         .build_messages(&self.conversation, &system_prompt, "");
-                    self.emit_rich_context_stats(&self.conversation, &msgs).await;
+                    self.emit_rich_context_stats(&self.conversation, &msgs)
+                        .await;
                 }
                 AgentCommand::ReloadHooks => {
                     // Triggered by /plugin install|uninstall in the TUI so
@@ -985,26 +1044,32 @@ impl AgentLoop {
                         .map(|g| g.clone())
                         .unwrap_or_else(|_| std::path::PathBuf::from("."));
                     let hooks = crate::hook::json_config::load_hooks_config(&wd);
-                    self.hook_executor = std::sync::Arc::new(
-                        crate::hook::executor::HookExecutor::new(hooks),
-                    );
+                    self.hook_executor =
+                        std::sync::Arc::new(crate::hook::executor::HookExecutor::new(hooks));
                     self.turn_runner.hook_executor = self.hook_executor.clone();
                 }
                 AgentCommand::Shutdown => {
                     // --- SessionEnd Hook ---
                     if self.hook_executor.has_hooks() {
-                        let wd = self.turn_runner.context.working_dir
+                        let wd = self
+                            .turn_runner
+                            .context
+                            .working_dir
                             .try_read()
                             .map(|g| g.display().to_string())
                             .unwrap_or_default();
                         let ctx = crate::hook::HookContext {
                             event: "session_end".into(),
-                            tool_name: None, tool_args: None,
-                            tool_result: None, tool_success: None,
+                            tool_name: None,
+                            tool_args: None,
+                            tool_result: None,
+                            tool_success: None,
                             session_id: String::new(),
                             working_dir: wd,
                         };
-                        self.hook_executor.run_session_event(crate::hook::HookEvent::SessionEnd, &ctx).await;
+                        self.hook_executor
+                            .run_session_event(crate::hook::HookEvent::SessionEnd, &ctx)
+                            .await;
                     }
                     break;
                 }
@@ -1016,6 +1081,7 @@ impl AgentLoop {
     // Core agent logic
     // -------------------------------------------------------------------------
 
+    // Like Java: event handler (processes user message through full LLM pipeline)
     async fn handle_send_message(&mut self, mut content: String) {
         self.current_task = content.clone();
 
@@ -1240,6 +1306,7 @@ impl AgentLoop {
     /// Multi-turn execution loop using TurnRunner.
     /// Each iteration calls TurnRunner.run() for one LLM turn, then applies
     /// discipline (reminders, step limits) and decides whether to continue.
+    // Like Java: event loop — processes LLM response → tools → results, repeat (state machine)
     async fn run_turn_loop(&mut self) {
         loop {
             // Turn budget check BEFORE incrementing, so the reported
@@ -2034,7 +2101,11 @@ impl AgentLoop {
         let summarize_prompt = Self::default_summarize_prompt(&content);
 
         let summary = self.run_llm_summary(&summarize_prompt).await;
-        let final_summary = if summary.trim().is_empty() { content } else { summary };
+        let final_summary = if summary.trim().is_empty() {
+            content
+        } else {
+            summary
+        };
 
         let _ = self.try_apply_compression(system_prompt, n_turns, final_summary, true);
     }
@@ -2176,7 +2247,8 @@ impl AgentLoop {
     /// made it unreliable.
     async fn run_compact(&mut self, prompt: Option<String>) {
         let system_prompt = self.build_system_prompt();
-        let Some((mechanical_content, n_msgs)) = self.ctx.compression_plan(&self.conversation) else {
+        let Some((mechanical_content, n_msgs)) = self.ctx.compression_plan(&self.conversation)
+        else {
             let _ = self.event_tx.send(AgentEvent::TextDelta(
                 "(nothing to compact — conversation is short)\n".to_string(),
             ));
@@ -2214,17 +2286,22 @@ impl AgentLoop {
                 fmt_k_tokens(outcome.before_tokens),
                 fmt_k_tokens(outcome.after_tokens),
             )));
-            let (msgs, _) =
-                self.ctx
-                    .build_messages(&self.conversation, &system_prompt, "");
-            self.emit_rich_context_stats(&self.conversation, &msgs).await;
+            let (msgs, _) = self
+                .ctx
+                .build_messages(&self.conversation, &system_prompt, "");
+            self.emit_rich_context_stats(&self.conversation, &msgs)
+                .await;
             return;
         }
 
         let _ = self.event_tx.send(AgentEvent::TextDelta(format!(
             "(compacted — dropped {} message{}, {} → {} tokens)\n",
             outcome.removed_messages,
-            if outcome.removed_messages == 1 { "" } else { "s" },
+            if outcome.removed_messages == 1 {
+                ""
+            } else {
+                "s"
+            },
             fmt_k_tokens(outcome.before_tokens),
             fmt_k_tokens(outcome.after_tokens),
         )));
@@ -2232,7 +2309,8 @@ impl AgentLoop {
         let (msgs, _) = self
             .ctx
             .build_messages(&self.conversation, &system_prompt, "");
-        self.emit_rich_context_stats(&self.conversation, &msgs).await;
+        self.emit_rich_context_stats(&self.conversation, &msgs)
+            .await;
     }
 
     fn default_summarize_prompt(content: &str) -> String {
@@ -2258,7 +2336,11 @@ impl AgentLoop {
             let stream_timeout = std::time::Duration::from_secs(30);
             let mut got_token = false;
             loop {
-                let timeout = if got_token { stream_timeout } else { first_timeout };
+                let timeout = if got_token {
+                    stream_timeout
+                } else {
+                    first_timeout
+                };
                 match tokio::time::timeout(timeout, stream.next()).await {
                     Ok(Some(Ok(crate::stream::StreamEvent::Delta(text)))) => {
                         got_token = true;

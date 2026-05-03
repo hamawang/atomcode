@@ -1,3 +1,4 @@
+// Like Java: checked exception (or Result<T,E>)
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -5,15 +6,20 @@ use serde_json::json;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: class (unit struct — stateless singleton)
 pub struct TraceCallersTool;
 
+// Like Java: @Annotation / Lombok
 #[derive(Deserialize)]
+// Like Java: class (DTO / record)
 struct TraceCallersArgs {
     symbol: String,
+    // Like Java: Optional<Integer>
     depth: Option<usize>,
 }
 
 fn shorten_path(path: &std::path::Path) -> String {
+    // Like Java: ArrayList<PathComponent>
     let components: Vec<_> = path.components().collect();
     if components.len() <= 3 {
         return path.display().to_string();
@@ -32,7 +38,9 @@ fn shorten_path(path: &std::path::Path) -> String {
     )
 }
 
+// Like Java: async proxy / @FunctionalInterface
 #[async_trait]
+// Like Java: implements Tool interface
 impl Tool for TraceCallersTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -57,10 +65,12 @@ impl Tool for TraceCallersTool {
         ApprovalRequirement::AutoApprove
     }
 
+    // Like Java: CompletableFuture<ToolResult> execute()
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: TraceCallersArgs = serde_json::from_str(args)?;
         let depth = parsed.depth.unwrap_or(3).min(5);
 
+        // Like Java: readLock.lock().get() — RwLock.read() + future.get()
         let graph = ctx.graph.read().await;
 
         if !graph.is_ready() {
@@ -86,6 +96,7 @@ impl Tool for TraceCallersTool {
             });
         }
 
+        // Like Java: StringBuilder / String
         let mut out = String::new();
         for sym in &matches {
             out.push_str(&format!(

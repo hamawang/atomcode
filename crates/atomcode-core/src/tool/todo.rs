@@ -1,19 +1,25 @@
 //! TodoWrite tool — lets the agent track tasks during a session.
 
+// Like Java: java.util.concurrent.atomic.AtomicReference — shared ownership across threads
 use std::sync::Arc;
 
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
+// Like Java: java.util.concurrent.locks.ReentrantLock — async-aware mutual exclusion
 use tokio::sync::Mutex;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: @Data @AllArgsConstructor — Lombok-style auto-generated boilerplate
 #[derive(Debug, Clone)]
+// Like Java: POJO with fields (no getters/setters needed)
 struct TodoItem {
     id: usize,
+    // Like Java: String — owned UTF-8 text
     content: String,
+    // Like Java: String — "pending" | "in_progress" | "completed"
     status: String, // "pending", "in_progress", "completed"
 }
 
@@ -22,26 +28,32 @@ struct TodoItem {
 /// and registered as a single instance in the ToolRegistry. All execute() calls
 /// reference the same Arc<Mutex> fields, so items persist across the session.
 pub struct TodoTool {
+    // Like Java: AtomicReference<ReentrantLock<ArrayList<TodoItem>>> — thread-safe shared mutable list
     items: Arc<Mutex<Vec<TodoItem>>>,
+    // Like Java: AtomicReference<ReentrantLock<Integer>> — thread-safe shared counter
     next_id: Arc<Mutex<usize>>,
 }
 
 impl TodoTool {
     pub fn new() -> Self {
         Self {
+            // Like Java: new AtomicReference<>(new ReentrantLock<>(new ArrayList<>()))
             items: Arc::new(Mutex::new(Vec::new())),
             next_id: Arc::new(Mutex::new(1)),
         }
     }
 
     /// Format the todo list for display.
+    // Like Java: public static CompletableFuture<String> formatList(...)
     pub async fn format_list(items: &Arc<Mutex<Vec<TodoItem>>>) -> String {
+        // Like Java: lock.lock(); try { ... } finally { lock.unlock(); } (async)
         let items = items.lock().await;
         if items.is_empty() {
             return "No tasks.".to_string();
         }
         let mut out = String::new();
         for item in items.iter() {
+            // Like Java: switch (status) { case "completed" -> "[x]"; ... }
             let icon = match item.status.as_str() {
                 "completed" => "[x]",
                 "in_progress" => "[>]",
@@ -53,9 +65,12 @@ impl TodoTool {
     }
 }
 
+// Like Java: @JsonDeserialize — Jackson annotation for automatic deserialization
 #[derive(Deserialize)]
+// Like Java: POJO/DTO with Optional fields (nullable)
 struct TodoArgs {
     action: String,
+    // Like Java: Optional<String> — Rust's null-safety via Option enum
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
@@ -64,7 +79,9 @@ struct TodoArgs {
     status: Option<String>,
 }
 
+// Like Java: @FunctionalInterface with default methods — enables async trait methods
 #[async_trait]
+// Like Java: class TodoTool implements Tool interface
 impl Tool for TodoTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -101,12 +118,16 @@ impl Tool for TodoTool {
         ApprovalRequirement::AutoApprove
     }
 
+    // Like Java: CompletableFuture<ToolResult> execute(String args, ToolContext ctx)
     async fn execute(&self, args: &str, _ctx: &ToolContext) -> Result<ToolResult> {
+        // Like Java: Jackson ObjectMapper.readValue(args, TodoArgs.class)
         let parsed: TodoArgs = serde_json::from_str(args)?;
 
+        // Like Java: switch (action) with exhaustive matching (add/update/list/other)
         match parsed.action.as_str() {
             "add" => {
                 let content = parsed.content.unwrap_or_else(|| "Untitled task".to_string());
+                // Like Java: lock.lock(); try { id = counter; counter++; } finally { lock.unlock(); }
                 let mut id_guard = self.next_id.lock().await;
                 let id = *id_guard;
                 *id_guard += 1;
@@ -117,6 +138,7 @@ impl Tool for TodoTool {
                     content: content.clone(),
                     status: "pending".to_string(),
                 };
+                // Like Java: lock.lock(); try { items.add(item); } finally { lock.unlock(); }
                 self.items.lock().await.push(item);
 
                 Ok(ToolResult {
@@ -130,6 +152,7 @@ impl Tool for TodoTool {
                 let status = parsed.status.unwrap_or_else(|| "in_progress".to_string());
 
                 let mut items = self.items.lock().await;
+                // Like Java: Optional<TodoItem>.ifPresent() — find and update by ID
                 if let Some(item) = items.iter_mut().find(|i| i.id == id) {
                     item.status = status.clone();
                     Ok(ToolResult {

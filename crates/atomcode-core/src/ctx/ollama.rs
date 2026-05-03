@@ -32,7 +32,9 @@ use crate::conversation::{ContextStats, Conversation};
 use crate::tool::ToolResult;
 
 /// 本地 Ollama 模型的上下文策略。
+// Like Java Lombok @Data: auto-generates Debug, Clone
 #[derive(Debug, Clone)]
+// Like Java class: OllamaCtx (small-window context strategy for local models)
 pub struct OllamaCtx {
     /// Token budget, 至少 4K(再低就没意义了)
     ctx_window: usize,
@@ -43,6 +45,7 @@ pub struct OllamaCtx {
     model_id: String,
 }
 
+// Like Java class method: OllamaCtx constructor + helpers
 impl OllamaCtx {
     pub fn new(provider: &ProviderConfig) -> Self {
         // Ollama 的默认 ctx 是 8000(见 default_context_window_for).
@@ -60,13 +63,14 @@ impl OllamaCtx {
     }
 }
 
+// Like Java implements: CtxBuilder -> OllamaCtx (small-window compression strategy)
 impl CtxBuilder for OllamaCtx {
     fn build_messages(
-        &self,
+        &self, // Like Java 'this' reference
         conv: &Conversation,
         system_prompt: &str,
         turn_reminder: &str,
-    ) -> (Vec<Message>, ContextStats) {
+    ) -> (Vec<Message>, ContextStats) { // Like Java ArrayList<Message>
         // 渲染透传给默认 render 管道,仅把 ctx_window 传下去决定
         // token 预算; cold zone / microcompact / hard-cut / turn_reminder
         // 注入的具体策略由 ctx::render 统一执行。

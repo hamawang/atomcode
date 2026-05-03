@@ -24,6 +24,9 @@ use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+// Like Java: static fields with lazy initialization (lazy singleton pattern)
+// Mutex = ReentrantLock for thread-safe access, OnceLock = lazy one-time init
+// Option<Mutex<File>> = Optional<ReentrantLock<FileWriter>> — None means tracing is off
 static SINK: OnceLock<Option<Mutex<File>>> = OnceLock::new();
 static ORIGIN: OnceLock<Instant> = OnceLock::new();
 
@@ -31,7 +34,7 @@ pub fn enabled() -> bool {
     sink().is_some()
 }
 
-fn sink() -> Option<&'static Mutex<File>> {
+fn sink() -> Option<&'static Mutex<File>> { // Like Java: Optional<ReentrantLock<FileWriter>>
     // STRICTLY opt-in. Earlier versions defaulted to writing
     // `/tmp/tuix.log` unconditionally so users didn't have to set an
     // env var to produce diagnostic logs. That turned the trace
@@ -78,7 +81,7 @@ pub fn write_line(cat: &str, args: std::fmt::Arguments<'_>) {
     let us = origin().elapsed().as_micros();
     let tid = std::thread::current().name().unwrap_or("?").to_string();
     let line = format!("+{:>10}us [{:>3}] {:>14} {}\n", us, cat, tid, args);
-    if let Ok(mut f) = sink.lock() {
+    if let Ok(mut f) = sink.lock() { // Like Java: synchronized (sink) { } — acquires Mutex lock
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -93,6 +96,8 @@ pub fn write_line(cat: &str, args: std::fmt::Arguments<'_>) {
 ///   THR — InputThrottle paint/park decision
 ///   REN — render worker command processed
 ///   RD  — raw reader thread event
+// Like Java: no direct equivalent — Rust macros are compile-time code generation
+// (closest Java analogue would be a preprocessor or annotation processor)
 #[macro_export]
 macro_rules! tuix_trace {
     ($cat:expr, $($arg:tt)*) => {{

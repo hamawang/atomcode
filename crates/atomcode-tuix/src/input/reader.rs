@@ -1,10 +1,12 @@
 // crates/atomcode-tuix/src/input/reader.rs
+// Like Java: mpsc (multi-producer, single-consumer) ≈ BlockingQueue / LinkedBlockingQueue — thread-safe channel
 use std::sync::mpsc::{self as stdmpsc, TryRecvError};
 use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::event::{DisableFocusChange, EnableFocusChange};
 use crossterm::execute;
+// Like Java: tokio::mpsc ≈ reactive non-blocking queue — like Project Reactor's Flux / RxJava, used for async event streams
 use tokio::sync::mpsc;
 
 use super::InputEvent;
@@ -50,6 +52,7 @@ fn paste_candidate_char(ev: &Event) -> Option<char> {
 /// Lifecycle commands for the reader thread. Sent from the event loop
 /// whenever an external process (OAuth browser flow, `/shell`, etc.)
 /// needs stdin/stdout in cooked mode without our reader racing for bytes.
+// Like Java: #[derive] auto-generates trait impls; enum ≈ sealed class hierarchy — each variant is a distinct command
 #[derive(Debug)]
 pub enum ReaderCommand {
     /// Stop calling `event::poll` / `event::read`. The reader blocks on
@@ -66,6 +69,7 @@ pub enum ReaderCommand {
 
 /// Control handle returned from `spawn`. Owns the join handle + the
 /// command channel; dropping the handle shuts the reader down cleanly.
+// Like Java: struct ≈ final class — Option<JoinHandle<()>> ≈ Optional<Thread> (None = thread already exited)
 pub struct ReaderHandle {
     join: Option<std::thread::JoinHandle<()>>,
     cmd_tx: stdmpsc::Sender<(ReaderCommand, Option<stdmpsc::Sender<()>>)>,
@@ -129,6 +133,7 @@ impl Drop for ReaderHandle {
 /// - the `ReaderHandle` is dropped (Shutdown sent),
 /// - `tx` is closed (send returns Err),
 /// - or a fatal crossterm read error fires.
+// Like Java: spawn ≈ new Thread(Runnable).start() — std::thread::spawn creates a dedicated OS thread, not a virtual thread
 pub fn spawn(tx: mpsc::UnboundedSender<InputEvent>) -> ReaderHandle {
     let focus_tracking_enabled = terminal_supports_focus_tracking();
     if focus_tracking_enabled {
@@ -156,6 +161,7 @@ fn terminal_supports_focus_tracking() -> bool {
 /// result and whether the input channel is still alive. Extracted from
 /// `run` so the four-way classification can be unit-tested without
 /// spinning up a real TTY.
+// Like Java: #[derive] auto-generates trait impls — PartialEq + Eq ≈ @EqualsAndHashCode; enum ≈ sealed class
 #[derive(Debug, PartialEq, Eq)]
 enum PollAction {
     /// `poll` said "event available" — proceed to `event::read`.
@@ -242,6 +248,7 @@ fn run(
             Err(TryRecvError::Empty) => {}
         }
 
+        // Like Java: match on enum ≈ exhaustive switch — PollAction drives the reader FSM
         match classify_poll(event::poll(Duration::from_millis(100)), tx.is_closed()) {
             PollAction::Read => {}
             PollAction::Continue => continue,
@@ -301,7 +308,9 @@ fn run(
         // Enter falls through to the normal per-key path — it looks
         // the same to the user either way and keeps the heuristic
         // conservative.
+        // Like Java: if let Some ≈ Optional.ifPresent() — pattern-match on Option without full match block
         if let Some(c0) = paste_candidate_char(&ev) {
+            // Like Java: Vec<T> ≈ ArrayList<T> — heap-allocated, growable sequence
             let mut chars = vec![c0];
             let mut has_enter = c0 == '\n';
             let mut trailing: Option<Event> = None;
@@ -406,6 +415,7 @@ fn run(
             continue;
         }
 
+        // Like Java: match on enum ≈ exhaustive switch — every crossterm Event variant is handled
         let msg = match ev {
             Event::Key(k) => {
                 crate::tuix_trace!("RD", "key {:?} {:?}", k.kind, k.code);

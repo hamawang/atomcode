@@ -9,6 +9,7 @@ use tokio::process::Command;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: a stateless singleton service class (no fields)
 pub struct BashTool;
 
 /// Default overall timeout for bash commands. Bumped from 30→60 so common long
@@ -72,14 +73,19 @@ where
     deserializer.deserialize_any(LenientU64)
 }
 
+// Like Java: @Data via Lombok (auto-generates getters/setters/constructor)
 #[derive(Deserialize)]
 struct BashArgs {
+    // Like Java: String command
     command: String,
     #[serde(default, deserialize_with = "deserialize_lenient_u64")]
+    // Like Java: Optional<Long> timeout (null = use default)
     timeout: Option<u64>,
 }
 
+// Like Java: @Override with @Async annotation
 #[async_trait]
+// Like Java: class BashTool implements Tool interface
 impl Tool for BashTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -145,6 +151,8 @@ impl Tool for BashTool {
         base
     }
 
+    // Like Java: public CompletableFuture<ToolResult> execute(String args, ToolContext ctx)
+    // .await is like Java's .get() on CompletableFuture — it suspends until the future resolves
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         // Capture workspace state before exec. If the command later turns out
         // to have modified files, we surface the list to the agent so it can
@@ -669,10 +677,7 @@ fn check_destructive_command(command: &str) -> Option<String> {
     }
 
     fn token_uses_shell_expansion(token: &str) -> bool {
-        token.contains('$')
-            || token.contains("${")
-            || token.contains("$(")
-            || token.contains('`')
+        token.contains('$') || token.contains("${") || token.contains("$(") || token.contains('`')
     }
 
     fn has_rm_flags(cmd: &str) -> (bool, bool) {
@@ -737,9 +742,8 @@ fn check_destructive_command(command: &str) -> Option<String> {
     // Helper: Extract command after wrapper commands
     fn strip_wrappers(cmd_lower: &str) -> String {
         let wrappers = [
-            "env", "nice", "nohup", "timeout", "strace", "ionice",
-            "taskset", "setsid", "screen", "tmux", "script",
-            "unshare", "nsenter", "chroot", "setarch", "linux32", "linux64",
+            "env", "nice", "nohup", "timeout", "strace", "ionice", "taskset", "setsid", "screen",
+            "tmux", "script", "unshare", "nsenter", "chroot", "setarch", "linux32", "linux64",
         ];
 
         let tokens: Vec<&str> = cmd_lower.split_whitespace().collect();
@@ -764,8 +768,8 @@ fn check_destructive_command(command: &str) -> Option<String> {
                     // This might be the actual command - check if it's a known destructive command
                     let base = get_base_command(tok);
                     let destructive_commands = [
-                        "rm", "dd", "chmod", "chown", "chgrp", "mkfs",
-                        "format", "drop", "python", "perl", "ruby", "php", "node",
+                        "rm", "dd", "chmod", "chown", "chgrp", "mkfs", "format", "drop", "python",
+                        "perl", "ruby", "php", "node",
                     ];
                     if destructive_commands.contains(&base) || tok.starts_with('/') {
                         break;
@@ -820,11 +824,22 @@ fn check_destructive_command(command: &str) -> Option<String> {
 
     // --- Phase 2: Alternative privilege escalation tools ---
     let priv_esc_tools = [
-        "sudo", "doas", "pkexec", "run0", "dzdo", "pfexec",
-        "systemd-run", "runuser", "su", "machinectl",
+        "sudo",
+        "doas",
+        "pkexec",
+        "run0",
+        "dzdo",
+        "pfexec",
+        "systemd-run",
+        "runuser",
+        "su",
+        "machinectl",
     ];
     for tool in priv_esc_tools {
-        if cmd.split_whitespace().any(|tok| get_base_command(tok) == tool) {
+        if cmd
+            .split_whitespace()
+            .any(|tok| get_base_command(tok) == tool)
+        {
             return Some(format!(
                 "Destructive command detected: Privileged execution via {}. Command: {}",
                 tool, command
@@ -874,8 +889,8 @@ fn check_destructive_command(command: &str) -> Option<String> {
 
     // --- Phase 2: Subshell execution detection ---
     let shell_interpreters = [
-        "bash", "sh", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish",
-        "python", "python3", "python2", "perl", "ruby", "php", "node", "nodejs",
+        "bash", "sh", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish", "python", "python3",
+        "python2", "perl", "ruby", "php", "node", "nodejs",
     ];
 
     for shell in shell_interpreters {
@@ -929,8 +944,20 @@ fn check_destructive_command(command: &str) -> Option<String> {
 
     // --- Phase 2: Pipe to shell detection (enhanced) ---
     let all_shells = [
-        "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish",
-        "/bin/sh", "/bin/bash", "/usr/bin/bash", "/bin/zsh", "/bin/dash",
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "ash",
+        "ksh",
+        "csh",
+        "tcsh",
+        "fish",
+        "/bin/sh",
+        "/bin/bash",
+        "/usr/bin/bash",
+        "/bin/zsh",
+        "/bin/dash",
     ];
 
     if cmd.contains('|') {
@@ -955,7 +982,11 @@ fn check_destructive_command(command: &str) -> Option<String> {
                     // Also check if the content contains destructive patterns (echo "rm -rf /path")
                     // Extract quoted content and check it
                     if prev_trimmed.starts_with("echo ") || prev_trimmed.starts_with("printf ") {
-                        let after_cmd = prev_trimmed.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
+                        let after_cmd = prev_trimmed
+                            .split_whitespace()
+                            .skip(1)
+                            .collect::<Vec<_>>()
+                            .join(" ");
                         // Remove surrounding quotes
                         let content = after_cmd.trim_matches(|c| c == '"' || c == '\'');
                         if let Some(reason) = check_destructive_command(content) {
@@ -979,8 +1010,8 @@ fn check_destructive_command(command: &str) -> Option<String> {
     let normalized_stripped_first = normalize_shell_token(stripped_first);
     let stripped_base = get_base_command(&normalized_stripped_first);
 
-    let dynamic_first_token = token_uses_shell_expansion(first_token)
-        || token_uses_shell_expansion(stripped_first);
+    let dynamic_first_token =
+        token_uses_shell_expansion(first_token) || token_uses_shell_expansion(stripped_first);
 
     if dynamic_first_token {
         let (has_recursive, has_force) = has_rm_flags(&cmd);
@@ -1049,7 +1080,10 @@ fn check_destructive_command(command: &str) -> Option<String> {
     // --- Robust dd detection (handle if=/of= variants) ---
     // dd if=... can be written with spaces: dd if =/dev/zero
     let dd_normalized: String = cmd.split_whitespace().collect();
-    if dd_normalized.starts_with("ddif=") || dd_normalized.contains("if=/dev/") || dd_normalized.contains("if=/dev/") {
+    if dd_normalized.starts_with("ddif=")
+        || dd_normalized.contains("if=/dev/")
+        || dd_normalized.contains("if=/dev/")
+    {
         return Some(format!(
             "Destructive command detected: Raw disk write. Command: {}",
             command
@@ -1083,18 +1117,25 @@ fn check_destructive_command(command: &str) -> Option<String> {
 
     // Enhanced downloader detection (Phase 2)
     let all_downloaders = [
-        "curl", "wget", "aria2c", "http", "lynx", "wget2",
-        "python", "python3", "perl",
+        "curl", "wget", "aria2c", "http", "lynx", "wget2", "python", "python3", "perl",
     ];
     let all_shells = [
         "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish",
     ];
 
     let uses_downloader = all_downloaders.iter().any(|&dl| {
-        cmd.split_whitespace().any(|tok| get_base_command(tok) == dl)
+        cmd.split_whitespace()
+            .any(|tok| get_base_command(tok) == dl)
     });
-    let pipes_to_shell = all_shells.iter().any(|&s| cmd.contains(&format!("| {}", s)))
-        || cmd.contains("| /bin/") && cmd.split('|').last().map(|s| s.contains("sh")).unwrap_or(false);
+    let pipes_to_shell = all_shells
+        .iter()
+        .any(|&s| cmd.contains(&format!("| {}", s)))
+        || cmd.contains("| /bin/")
+            && cmd
+                .split('|')
+                .last()
+                .map(|s| s.contains("sh"))
+                .unwrap_or(false);
 
     if uses_downloader && pipes_to_shell {
         return Some(format!(
@@ -1119,10 +1160,17 @@ fn check_destructive_command(command: &str) -> Option<String> {
     }
 
     // --- Phase 2: Enhanced netcat detection ---
-    let nc_variants = ["nc", "ncat", "netcat", "nc.openbsd", "nc.traditional", "pwncat"];
-    let uses_netcat = cmd.split_whitespace().any(|tok| {
-        nc_variants.contains(&get_base_command(tok))
-    });
+    let nc_variants = [
+        "nc",
+        "ncat",
+        "netcat",
+        "nc.openbsd",
+        "nc.traditional",
+        "pwncat",
+    ];
+    let uses_netcat = cmd
+        .split_whitespace()
+        .any(|tok| nc_variants.contains(&get_base_command(tok)));
     if uses_netcat
         && (cmd.contains(" -e ")
             || cmd.contains(" -c ")
@@ -1366,8 +1414,7 @@ fn detect_cd_target(cmd: &str) -> Option<String> {
     }
     // Extract the path after `cd `, stopping at `&&`, `;`, `||`, `|`, or end.
     let after_cd = trimmed[3..].trim_start();
-    let end = after_cd.find(['&', ';', '|'])
-        .unwrap_or(after_cd.len());
+    let end = after_cd.find(['&', ';', '|']).unwrap_or(after_cd.len());
     let path = after_cd[..end].trim().trim_matches('"').trim_matches('\'');
     if path.is_empty() {
         return super::real_home_dir().map(|h| h.to_string_lossy().to_string());
@@ -2258,7 +2305,10 @@ mod sanitize_tests {
     // --- Phase 2: Script reverse shell detection ---
     #[test]
     fn destructive_check_catches_script_reverse_shells() {
-        assert!(check_destructive_command("python -c 'import socket; socket.connect((\"host\", 4444))'").is_some());
+        assert!(check_destructive_command(
+            "python -c 'import socket; socket.connect((\"host\", 4444))'"
+        )
+        .is_some());
         assert!(check_destructive_command("perl -e 'use Socket; connect()'").is_some());
         assert!(check_destructive_command("php -r '$s=fsockopen(\"host\", 4444);'").is_some());
     }
@@ -2383,11 +2433,11 @@ mod sanitize_tests {
     #[test]
     fn bash_unparseable_args_auto_approve_to_avoid_empty_prompt() {
         let cases = [
-            "{}",                          // missing required `command`
-            r#"{"foo":"bar"}"#,            // unknown key, no command
-            r#"{"command":null}"#,         // wrong type
-            "",                            // not JSON at all
-            "not json",                    // not JSON at all
+            "{}",                  // missing required `command`
+            r#"{"foo":"bar"}"#,    // unknown key, no command
+            r#"{"command":null}"#, // wrong type
+            "",                    // not JSON at all
+            "not json",            // not JSON at all
         ];
         for args in cases {
             assert!(

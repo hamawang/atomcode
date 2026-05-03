@@ -4,14 +4,17 @@
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
+// Like Java: AtomicLong (thread-safe atomic integer, lock-free)
 use std::sync::atomic::{AtomicU64, Ordering};
+// Like Java: AtomicReference (thread-safe, reference-counted pointer for shared ownership)
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+// Like Java: ReentrantLock (async-aware mutual exclusion lock)
 use tokio::sync::Mutex;
 
 use super::client::McpClient;
@@ -21,33 +24,46 @@ use super::types::{CallToolResult, InitializeResult, ListToolsResult, ServerStat
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
 /// stdio-based MCP client.
+// Like Java: client class (wraps subprocess communication via stdin/stdout)
 pub struct StdioClient {
     server_name: String,
     command: String,
+    // Like Java: ArrayList<String> (growable list of command-line arguments)
     args: Vec<String>,
+    // Like Java: TreeMap<String, String> (sorted key-value pairs)
     env: BTreeMap<String, String>,
     timeout_ms: u64,
+    // Like Java: AtomicReference<ReentrantLock<ServerStatus>> (thread-safe status with lock)
     status: Arc<Mutex<ServerStatus>>,
+    // Like Java: AtomicLong (thread-safe atomic counter for request IDs)
     next_id: AtomicU64,
+    // Like Java: AtomicReference<ReentrantLock<Optional<Child>>> (guarded subprocess handle)
     process: Arc<Mutex<Option<Child>>>,
+    // Like Java: AtomicReference<ReentrantLock<Optional<PrintStream>>> (guarded write stream)
     stdin: Arc<Mutex<Option<ChildStdin>>>,
+    // Like Java: AtomicReference<ReentrantLock<Optional<BufferedReader>>> (guarded read stream)
     reader: Arc<Mutex<Option<BufReader<ChildStdout>>>>,
     /// First response line peeked during startup drain (NDJSON or `Content-Length:`), not yet consumed.
+    // Like Java: AtomicReference<ReentrantLock<Optional<String>>> (pre-read buffer)
     preread_line: Arc<Mutex<Option<String>>>,
     /// Serialize request/response round-trips.
     ///
     /// MCP over stdio is a single ordered byte stream. Allowing concurrent
     /// in-flight requests can lead to response mix-ups or one caller
     /// consuming the other's response, causing timeouts.
+    // Like Java: ReentrantLock (serial mutex to prevent concurrent request interleaving)
     request_lock: Arc<Mutex<()>>,
 }
 
+// Like Java: class body (methods implemented on StdioClient)
 impl StdioClient {
     /// Create a new stdio client.
     pub fn new(
         server_name: String,
         command: String,
+        // Like Java: ArrayList<String> (growable list of command-line arguments)
         args: Vec<String>,
+        // Like Java: TreeMap<String, String> (sorted key-value pairs)
         env: BTreeMap<String, String>,
         timeout_ms: Option<u64>,
     ) -> Self {
@@ -95,6 +111,7 @@ impl StdioClient {
     }
 
     /// Send a request and wait for response.
+    // Like Java: private method returning CompletableFuture<JsonNode> (non-blocking async)
     async fn send_request(
         &self,
         method: &str,
@@ -108,9 +125,15 @@ impl StdioClient {
         // The official JS MCP SDK's stdio transport can hang when it receives
         // `"params": null` for methods that expect params to be absent.
         let mut request = serde_json::Map::new();
-        request.insert("jsonrpc".to_string(), serde_json::Value::String("2.0".to_string()));
+        request.insert(
+            "jsonrpc".to_string(),
+            serde_json::Value::String("2.0".to_string()),
+        );
         request.insert("id".to_string(), serde_json::Value::Number(id.into()));
-        request.insert("method".to_string(), serde_json::Value::String(method.to_string()));
+        request.insert(
+            "method".to_string(),
+            serde_json::Value::String(method.to_string()),
+        );
         if let Some(p) = params {
             request.insert("params".to_string(), p);
         }
@@ -121,9 +144,7 @@ impl StdioClient {
         // Write request (NDJSON).
         {
             let mut stdin = self.stdin.lock().await;
-            let stdin = stdin
-                .as_mut()
-                .context("MCP server not connected (stdin)")?;
+            let stdin = stdin.as_mut().context("MCP server not connected (stdin)")?;
 
             let mut body = serde_json::to_vec(&request)?;
             body.push(b'\n');
@@ -132,17 +153,18 @@ impl StdioClient {
         }
 
         // Read response with timeout
+        // Like Java: future.get(timeout, MILLISECONDS) — waits with timeout, then unwraps
         let result = tokio::time::timeout(timeout, self.recv_jsonrpc_response())
             .await
-            .with_context(|| format!("MCP request {} timed out after {}ms", method, self.timeout_ms))??;
+            .with_context(|| {
+                format!(
+                    "MCP request {} timed out after {}ms",
+                    method, self.timeout_ms
+                )
+            })??;
 
         if let Some(error) = result.error {
-            bail!(
-                "MCP error {} (code {}): {}",
-                error.message,
-                error.code,
-                ""
-            );
+            bail!("MCP error {} (code {}): {}", error.message, error.code, "");
         }
 
         result
@@ -151,7 +173,9 @@ impl StdioClient {
     }
 }
 
+// Like Java: no exact equivalent — enables async methods in trait implementations
 #[async_trait]
+// Like Java: implements McpClient interface (StdioClient fulfills the MCP communication contract)
 impl McpClient for StdioClient {
     async fn initialize(&mut self) -> Result<InitializeResult> {
         let mut status = self.status.lock().await;
@@ -175,10 +199,9 @@ impl McpClient for StdioClient {
             }
         });
 
-        let result: InitializeResult = serde_json::from_value(
-            self.send_request("initialize", Some(params)).await?,
-        )
-        .context("Failed to parse initialize result")?;
+        let result: InitializeResult =
+            serde_json::from_value(self.send_request("initialize", Some(params)).await?)
+                .context("Failed to parse initialize result")?;
 
         // Send initialized notification
         {
@@ -206,7 +229,11 @@ impl McpClient for StdioClient {
         serde_json::from_value(result).context("Failed to parse tools/list result")
     }
 
-    async fn call_tool(&self, tool_name: &str, arguments: serde_json::Value) -> Result<CallToolResult> {
+    async fn call_tool(
+        &self,
+        tool_name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<CallToolResult> {
         let params = serde_json::json!({
             "name": tool_name,
             "arguments": arguments
@@ -236,6 +263,7 @@ impl StdioClient {
             .as_mut()
             .context("MCP server not connected (reader)")?;
 
+        // Like Java: Optional.ifPresent() + get (pattern-matching destructuring of Option)
         let line = if let Some(s) = self.preread_line.lock().await.take() {
             s
         } else {
@@ -347,6 +375,7 @@ async fn read_content_length_message(
     serde_json::from_slice(&body).context("Failed to parse JSON-RPC response")
 }
 
+// Like Java: try-with-resources / AutoCloseable.close() — destructor that kills the subprocess
 impl Drop for StdioClient {
     fn drop(&mut self) {
         // Try to kill the subprocess gracefully

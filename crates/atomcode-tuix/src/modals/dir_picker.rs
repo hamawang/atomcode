@@ -6,8 +6,10 @@
 // `ctx.recent_dirs` (backed by `~/.atomcode/recent_dirs.txt`). Up/Down
 // navigates, Enter commits the cd via `apply_cd`, Esc cancels.
 
+// Like Java: PathBuf ≈ java.nio.file.Path — owned, mutable filesystem path (cross-platform)
 use std::path::PathBuf;
 
+// Like Java: Result<T, E> ≈ checked-exception-as-a-type — like `T throws E` in method signatures
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -17,6 +19,7 @@ use crate::event_loop::{build_status, Buffer, LoopCtx};
 use crate::render::{MenuPayload, Renderer, UiLine};
 use crate::state::UiState;
 
+// Like Java: struct ≈ final data class — Vec<PathBuf> ≈ ArrayList<Path>
 pub struct DirPicker {
     /// Snapshot of recent dirs at open time. Already in "most recent
     /// first" order; includes the current working directory at index 0
@@ -68,6 +71,7 @@ impl Modal for DirPicker {
         ctx: &mut LoopCtx,
         renderer: &mut dyn Renderer,
     ) -> Result<ModalAction> {
+        // Like Java: match ≈ exhaustive switch — compiler ensures every KeyCode variant is covered
         match code {
             KeyCode::Up => {
                 self.up();

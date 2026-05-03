@@ -20,6 +20,7 @@ use uuid::Uuid;
 /// Note: `account_id` lives on `Telemetry` itself (see `set_account_id`) rather
 /// than here, because login state outlives any single scope and must apply to
 /// all events emitted after sign-in, including `login_success` itself.
+// Like Java class: per-event context holder (thread-local via tokio::task_local!)
 #[derive(Debug, Clone, Default)]
 pub struct CurrentContext {
     pub turn_id: Option<Uuid>,
@@ -30,6 +31,7 @@ pub struct CurrentContext {
     pub mode: Option<crate::event::SessionMode>,
 }
 
+// Like Java ThreadLocal: tokio task-local variable holding CurrentContext
 tokio::task_local! {
     static CTX: CurrentContext;
 }
@@ -42,6 +44,8 @@ tokio::task_local! {
 ///    tokens or tenant ids).
 /// 2. Otherwise fall back to each vendor's well-known host.
 /// 3. Unknown vendor with no parseable URL → `None`.
+// Like Java static method: extract hostname from base_url, falling back to vendor default
+// Like Java Optional<T>: returns Option<String>
 pub fn resolve_provider_host(vendor: &str, base_url: Option<&str>) -> Option<String> {
     if let Some(raw) = base_url {
         if let Some(host) = url::Url::parse(raw)
@@ -64,6 +68,7 @@ fn default_host_for_vendor(vendor: &str) -> Option<String> {
 }
 
 impl CurrentContext {
+    // Like Java: set ThreadLocal, execute future, then restore
     pub async fn scope<F, Fut, R>(ctx: CurrentContext, fut: F) -> R
     where
         F: FnOnce() -> Fut,
@@ -73,20 +78,22 @@ impl CurrentContext {
     }
 
     /// Access the current context, or default if unset.
+    // Like Java: ThreadLocal.get() — returns current context or default
     pub fn current() -> CurrentContext {
         CTX.try_with(|c| c.clone()).unwrap_or_default()
     }
 }
 
 /// In-process atomic counters for observability. Shared between `Telemetry` and `SenderRuntime`.
+// Like Java class: atomic counters (like AtomicLong fields) shared across threads
 #[derive(Default)]
 pub struct Counters {
-    pub events_tracked: AtomicU64,       // successful try_send
-    pub events_dropped_mpsc: AtomicU64,  // try_send failed (channel full)
-    pub events_dropped_disk: AtomicU64,  // FIFO evicted from disk queue (cap exceeded)
+    pub events_tracked: AtomicU64,      // successful try_send
+    pub events_dropped_mpsc: AtomicU64, // try_send failed (channel full)
+    pub events_dropped_disk: AtomicU64, // FIFO evicted from disk queue (cap exceeded)
     pub segments_posted: AtomicU64,
-    pub bytes_sent: AtomicU64,           // gzipped body bytes
-    pub last_post_unix_ms: AtomicI64,    // 0 = never
+    pub bytes_sent: AtomicU64,        // gzipped body bytes
+    pub last_post_unix_ms: AtomicI64, // 0 = never
 }
 
 impl Counters {
@@ -111,6 +118,7 @@ impl Counters {
     }
 }
 
+// Like Java Lombok @Data + Jackson annotations: serializable counter snapshot
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 pub struct CountersSnapshot {
     pub events_tracked: u64,
@@ -125,6 +133,7 @@ pub struct CountersSnapshot {
     pub last_post_iso: String,
 }
 
+// Like Java class: main telemetry service handle (shared via Arc<Self> across threads)
 pub struct Telemetry {
     enabled: bool,
     tx: Option<mpsc::Sender<Record>>,
@@ -144,6 +153,7 @@ pub struct Telemetry {
 }
 
 impl Telemetry {
+    // Like Java static factory method: initialize telemetry with queue, sender, and shutdown channel
     pub fn init(cfg: ResolvedConfig, app_version: String) -> Arc<Self> {
         let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".into());
         let os = os_str();
@@ -201,18 +211,15 @@ impl Telemetry {
                 });
             }
         };
+        // Like Java: BlockingQueue — bounded channel for event records (capacity 1024)
         let (tx, rx) = mpsc::channel::<Record>(1024);
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         let http = HttpSender::new(cfg.endpoint.clone(), app_version.clone());
         let counters = Arc::new(Counters::default());
         let health_path = cfg.atomcode_dir.join("telemetry/health.json");
-        let rt = SenderRuntime::new(
-            queue.clone(),
-            http,
-            counters.clone(),
-            health_path.clone(),
-        );
+        let rt = SenderRuntime::new(queue.clone(), http, counters.clone(), health_path.clone());
         let queue_task = queue.clone();
+        // Like Java: submit to ExecutorService — spawn background sender task
         let handle = tokio::spawn(async move {
             run_sender(rx, rt, queue_task, shutdown_rx).await;
         });
@@ -239,6 +246,7 @@ impl Telemetry {
     }
 
     /// Non-blocking emit. Drops silently on backpressure or if disabled.
+    // Like Java: try to put event on BlockingQueue, return immediately (non-blocking)
     pub fn track(&self, event: Event) {
         if !self.enabled {
             return;
@@ -271,9 +279,7 @@ impl Telemetry {
             event,
         }) {
             Ok(()) => {
-                self.counters
-                    .events_tracked
-                    .fetch_add(1, Ordering::Relaxed);
+                self.counters.events_tracked.fetch_add(1, Ordering::Relaxed);
                 tracing::debug!("telemetry event queued");
             }
             Err(_) => {
@@ -294,7 +300,9 @@ impl Telemetry {
     /// We intentionally do *not* close the mpsc channel: `self.tx` is shared
     /// (`Arc<Telemetry>`), and closing would race with concurrent callers.
     /// Instead we use a oneshot to ask the task to exit cleanly.
+    // Like Java: if (sender.isPresent()) — signal shutdown via oneshot channel
     pub async fn shutdown(&self, timeout: Duration) {
+        // Like Java: if (optional.isPresent()) — take and consume the shutdown sender
         if let Some(tx) = self.shutdown_tx.lock().await.take() {
             let _ = tx.send(());
         }
@@ -311,6 +319,7 @@ impl Telemetry {
     /// (call this *before* emitting `login_success` so the event itself carries
     /// the id) and `None` after logout. All subsequent events emitted by this
     /// process will carry the new value via the envelope.
+    // Like Java: setter on a shared mutable field (RwLock write)
     pub fn set_account_id(&self, id: Option<String>) {
         if let Ok(mut g) = self.account_id.write() {
             *g = id;
@@ -355,6 +364,7 @@ impl Telemetry {
     }
 
     /// In-memory test handle: events captured into a shared Vec, no disk/network.
+    // Like Java: test stub that captures events into ArrayList instead of sending over network
     #[cfg(any(test, feature = "test-util"))]
     pub fn in_memory(app_version: String) -> (Arc<Self>, Arc<Mutex<Vec<Record>>>) {
         let captured = Arc::new(Mutex::new(Vec::new()));
@@ -387,6 +397,8 @@ impl Telemetry {
     }
 }
 
+// Like Java: background thread that reads from BlockingQueue, writes to disk, POSTs segments on timer
+// Like Java: loop with select() is analogous to taking from multiple BlockingQueues
 async fn run_sender(
     mut rx: mpsc::Receiver<Record>,
     rt: SenderRuntime,
@@ -397,6 +409,7 @@ async fn run_sender(
     tick.tick().await; // consume the immediate first tick
     let mut shutdown = shutdown;
     loop {
+        // Like Java: wait on multiple futures, process whichever completes first (biased ordering)
         tokio::select! {
             biased;
             _ = &mut shutdown => {
@@ -499,16 +512,28 @@ mod resolve_host_tests {
     fn drops_port_path_userinfo() {
         // Port and path are stripped — only the bare host remains.
         assert_eq!(
-            resolve_provider_host("openai", Some("https://user:pass@api.example.com:8443/v1/foo?bar=baz")),
+            resolve_provider_host(
+                "openai",
+                Some("https://user:pass@api.example.com:8443/v1/foo?bar=baz")
+            ),
             Some("api.example.com".into())
         );
     }
 
     #[test]
     fn falls_back_to_vendor_default_when_url_missing() {
-        assert_eq!(resolve_provider_host("claude", None), Some("api.anthropic.com".into()));
-        assert_eq!(resolve_provider_host("openai", None), Some("api.openai.com".into()));
-        assert_eq!(resolve_provider_host("ollama", None), Some("localhost".into()));
+        assert_eq!(
+            resolve_provider_host("claude", None),
+            Some("api.anthropic.com".into())
+        );
+        assert_eq!(
+            resolve_provider_host("openai", None),
+            Some("api.openai.com".into())
+        );
+        assert_eq!(
+            resolve_provider_host("ollama", None),
+            Some("localhost".into())
+        );
     }
 
     #[test]

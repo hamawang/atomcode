@@ -5,6 +5,7 @@
 // to special-case each caller. Keeps `event_loop` and friends free of
 // `#[cfg(unix)]` clutter.
 
+// Like Java: import java.nio.file.Path;
 use std::path::PathBuf;
 
 /// User home directory, or `None` if it can't be determined.
@@ -18,6 +19,7 @@ use std::path::PathBuf;
 /// Prefer this over `std::env::var("HOME")` — the latter returns `None`
 /// on stock Windows and sends us down a fallback path that then hits
 /// `/tmp` (also nonexistent on Windows).
+// Like Java: Optional<Path> return — None means home directory could not be determined
 pub fn home_dir() -> Option<PathBuf> {
     atomcode_core::tool::real_home_dir()
 }
@@ -26,7 +28,7 @@ pub fn home_dir() -> Option<PathBuf> {
 /// unchanged if it doesn't start under home, or if home isn't known.
 ///
 /// Used by the status row + welcome page to keep long paths readable.
-pub fn collapse_home(path: &str) -> String {
+pub fn collapse_home(path: &str) -> String { // Like Java: String transformation method
     if let Some(home) = home_dir() {
         let home_str = home.to_string_lossy();
         if !home_str.is_empty() {
@@ -47,6 +49,7 @@ pub fn collapse_home(path: &str) -> String {
 
 /// Path for the per-user input history file.
 /// Uses ATOMCODE_HOME if set, otherwise falls back to home directory.
+// Like Java: java.nio.file.Path return
 pub fn history_path() -> PathBuf {
     atomcode_core::config::Config::config_dir().join("history")
 }
@@ -57,7 +60,8 @@ mod tests {
 
     #[test]
     fn collapse_home_rewrites_prefix() {
-        if let Some(home) = home_dir() {
+    // Like Java: if (home != null) — pattern-matching null-check
+    if let Some(home) = home_dir() {
             let home_str = home.to_string_lossy().to_string();
             let nested = format!("{}/project/foo", home_str);
             let got = collapse_home(&nested);

@@ -13,10 +13,12 @@ use std::path::PathBuf;
 
 const MAX_ENTRIES: usize = 1000;
 
+// Like Java: class InputHistory (utility class — all static methods)
 pub struct InputHistory;
 
+// Like Java: static methods — append-only file with line escaping (similar to Properties file I/O)
 impl InputHistory {
-    pub fn path() -> PathBuf {
+    pub fn path() -> PathBuf { // Like Java: java.nio.file.Path
         crate::config::Config::config_dir().join("input_history.txt")
     }
 

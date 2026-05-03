@@ -228,11 +228,7 @@ fn render_line_with_selection(
 /// falls in `[sel_start, sel_end)`, dropping all CSI escapes. Used by
 /// `extract_selection_text` to assemble what gets written to the
 /// clipboard. Wide-char rule matches `render_line_with_selection`.
-fn extract_line_selection_text(
-    line: &str,
-    sel_start: usize,
-    sel_end: usize,
-) -> String {
+fn extract_line_selection_text(line: &str, sel_start: usize, sel_end: usize) -> String {
     if sel_end <= sel_start {
         return String::new();
     }
@@ -266,8 +262,7 @@ fn extract_line_selection_text(
 /// payload is one user-selected text blob per drag-release, kilobytes
 /// at most, and the alphabet is fixed.
 fn base64_encode(input: &[u8]) -> String {
-    const ALPHA: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
     let mut chunks = input.chunks_exact(3);
     for chunk in &mut chunks {
@@ -324,6 +319,7 @@ fn scrollback_rows_from_env() -> usize {
 }
 
 /// Alt-screen anchored renderer. See module-level doc.
+// Like Java: class (generic struct with W bound — W must implement Write + Send)
 pub struct AltScreenRenderer<W: Write + Send> {
     out: W,
     caps: TerminalCaps,
@@ -339,6 +335,7 @@ pub struct AltScreenRenderer<W: Write + Send> {
     /// `paint_body` paints a slice of this against the current viewport;
     /// no terminal-side scrollback is involved (alt-screen owns the
     /// whole viewport, host terminal's scrollback is unreachable).
+    // Like Java: ArrayList<String> (growable list; each element is a display-row string)
     body_lines: Vec<String>,
     /// Index into `body_lines` for the FIRST visible body row. Auto-
     /// tracks the tail when `sticky_bottom` is true (most common case);
@@ -373,6 +370,7 @@ pub struct AltScreenRenderer<W: Write + Send> {
     /// `paint_footer` can re-render the input row even when triggered
     /// by a non-InputPrompt event (e.g. a body push during streaming
     /// would otherwise leave a stale input row from before).
+    // Like Java: Optional<Pair<String, Integer>> (None = no prompt yet)
     pending_input: Option<(String, usize)>,
     /// Most-recent status line. Pulled from `UiLine::InputPrompt` /
     /// `UiLine::StreamingBox`. Default-initialised so paint_footer can
@@ -383,11 +381,13 @@ pub struct AltScreenRenderer<W: Write + Send> {
     /// (paint shows it ABOVE the input row); `None` resumes the plain
     /// input prompt. Toggled by `Spinner` / `StreamingBox` /
     /// `ClearTransient`.
+    // Like Java: Optional<Pair<String, String>> (None = spinner hidden)
     pending_spinner: Option<(&'static str, String)>,
     /// Slash-command palette items + selected index. Carried through
     /// from `UiLine::InputPrompt` / `UiLine::StreamingBox`'s `menu`
     /// field. None → no menu paint. Up to 4 items shown at once;
     /// pagination around `selected` when there are more.
+    // Like Java: Optional<MenuPayload> (None = no palette open)
     pending_menu: Option<MenuPayload>,
     /// True when footer state changed since the last paint. Same role
     /// as `body_dirty` but for the footer strip.
@@ -414,6 +414,7 @@ pub struct AltScreenRenderer<W: Write + Send> {
 
 /// Mouse-drag selection range. See `AltScreenRenderer::selection` for
 /// semantics.
+// Like Java: class (plain data class / record — anchor + head positions)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Selection {
     /// (body_line_idx, display_col) anchor — where the press landed.
@@ -437,6 +438,7 @@ impl Selection {
     }
 }
 
+// Like Java: static factory / class constructor for the Stdout-backed variant
 impl AltScreenRenderer<BufWriter<Stdout>> {
     pub fn new(caps: TerminalCaps) -> Self {
         let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -444,6 +446,7 @@ impl AltScreenRenderer<BufWriter<Stdout>> {
     }
 }
 
+// Like Java: class methods (generic impl block — all instance methods for AltScreenRenderer<W>)
 impl<W: Write + Send> AltScreenRenderer<W> {
     pub fn with_writer(out: W, caps: TerminalCaps, w: u16, h: u16) -> Self {
         let mut r = Self {
@@ -611,9 +614,9 @@ impl<W: Write + Send> AltScreenRenderer<W> {
                 // SGR pair eat into the visible-content budget — a
                 // 80-col line with one colour span would lose 5+
                 // trailing visible chars.
-                let painted = match sel_bounds.and_then(|(lo, hi)| {
-                    selection_col_range_for_line(body_idx, lo, hi, line)
-                }) {
+                let painted = match sel_bounds
+                    .and_then(|(lo, hi)| selection_col_range_for_line(body_idx, lo, hi, line))
+                {
                     Some((s, e)) => render_line_with_selection(line, max_cols, s, e),
                     None => truncate_to_width_sgr_aware(line, max_cols),
                 };
@@ -695,9 +698,7 @@ impl<W: Write + Send> AltScreenRenderer<W> {
         let mut parts = Vec::with_capacity(hi.0 - lo.0 + 1);
         for line_idx in lo.0..=hi.0.min(total - 1) {
             let line = &self.body_lines[line_idx];
-            let Some((s, e)) =
-                selection_col_range_for_line(line_idx, lo, hi, line)
-            else {
+            let Some((s, e)) = selection_col_range_for_line(line_idx, lo, hi, line) else {
                 parts.push(String::new());
                 continue;
             };
@@ -771,7 +772,11 @@ impl<W: Write + Send> AltScreenRenderer<W> {
         // terminal can't render unicode glyphs (rare in alt-screen
         // since the auto-fallback target — JediTerm / conhost — both
         // support unicode, but cheap to handle).
-        let rule_char = if self.caps.unicode_symbols { "─" } else { "-" };
+        let rule_char = if self.caps.unicode_symbols {
+            "─"
+        } else {
+            "-"
+        };
         let rule = rule_char.repeat(self.width as usize);
         let cup = format!("\x1b[{};1H\x1b[K", top_rule_row);
         let _ = self.out.write_all(cup.as_bytes());
@@ -786,7 +791,11 @@ impl<W: Write + Send> AltScreenRenderer<W> {
         let cup = format!("\x1b[{};1H\x1b[K", input_row);
         let _ = self.out.write_all(cup.as_bytes());
         let chev = self.caps.prompt_chevron();
-        let buf_str = self.pending_input.as_ref().map(|(b, _)| b.as_str()).unwrap_or("");
+        let buf_str = self
+            .pending_input
+            .as_ref()
+            .map(|(b, _)| b.as_str())
+            .unwrap_or("");
         let safe_buf = scrub_controls(buf_str).replace('\n', " ");
         let max_cols = (self.width as usize).saturating_sub(chev.chars().count());
         let trimmed = truncate_to_width(&safe_buf, max_cols);
@@ -817,7 +826,9 @@ impl<W: Write + Send> AltScreenRenderer<W> {
             } else if menu.selected < 4 {
                 0
             } else {
-                (menu.selected + 1).saturating_sub(4).min(len.saturating_sub(4))
+                (menu.selected + 1)
+                    .saturating_sub(4)
+                    .min(len.saturating_sub(4))
             };
             let end = (offset + 4).min(len);
             for (i, (name, desc)) in menu.items[offset..end].iter().enumerate() {
@@ -849,21 +860,20 @@ impl<W: Write + Send> AltScreenRenderer<W> {
         // Status row at the bottom: dim `model · cwd`.
         let cup = format!("\x1b[{};1H\x1b[K", status_row);
         let _ = self.out.write_all(cup.as_bytes());
-        let status_text = if !self.pending_status.model.is_empty()
-            || !self.pending_status.cwd.is_empty()
-        {
-            let model = scrub_controls(&self.pending_status.model);
-            let cwd = scrub_controls(&self.pending_status.cwd);
-            if model.is_empty() {
-                format!("  {}", cwd)
-            } else if cwd.is_empty() {
-                format!("  {}", model)
+        let status_text =
+            if !self.pending_status.model.is_empty() || !self.pending_status.cwd.is_empty() {
+                let model = scrub_controls(&self.pending_status.model);
+                let cwd = scrub_controls(&self.pending_status.cwd);
+                if model.is_empty() {
+                    format!("  {}", cwd)
+                } else if cwd.is_empty() {
+                    format!("  {}", model)
+                } else {
+                    format!("  {} \u{00b7} {}", model, cwd)
+                }
             } else {
-                format!("  {} \u{00b7} {}", model, cwd)
-            }
-        } else {
-            String::new()
-        };
+                String::new()
+            };
         if !status_text.is_empty() {
             let line = if self.caps.colors {
                 format!("{}{}{}", SGR_DIM, status_text, SGR_RESET)
@@ -924,9 +934,7 @@ impl<W: Write + Send> AltScreenRenderer<W> {
     /// next non-buffered line. Always-some output (the common case)
     /// becomes one body_lines entry.
     fn render_md_and_push(&mut self, line: &str) {
-        if let Some(rendered) =
-            crate::markdown::render_line(line, &mut self.md_state, self.caps)
-        {
+        if let Some(rendered) = crate::markdown::render_line(line, &mut self.md_state, self.caps) {
             // `rendered` may itself contain `\n` when it includes a
             // table flush prefix from a prior buffered block. Split
             // so each physical line becomes its own body_lines entry
@@ -950,9 +958,7 @@ impl<W: Write + Send> AltScreenRenderer<W> {
         // Also flush any pending markdown state (e.g. a buffered
         // table block) so end-of-turn doesn't strand it. Mirrors
         // RetainedRenderer's TurnComplete handling.
-        if let Some(tail) =
-            crate::markdown::finalize(&mut self.md_state, self.caps)
-        {
+        if let Some(tail) = crate::markdown::finalize(&mut self.md_state, self.caps) {
             for sub in tail.split('\n') {
                 self.push_body_row(sub.to_string());
             }
@@ -991,7 +997,10 @@ impl<W: Write + Send> AltScreenRenderer<W> {
         let dashes_left = "─".repeat(left);
         let dashes_right = "─".repeat(right);
         if self.caps.colors {
-            format!("{}{}{}{}{}", SGR_DIM, dashes_left, label_text, dashes_right, SGR_RESET)
+            format!(
+                "{}{}{}{}{}",
+                SGR_DIM, dashes_left, label_text, dashes_right, SGR_RESET
+            )
         } else {
             format!("{}{}{}", dashes_left, label_text, dashes_right)
         }
@@ -1007,8 +1016,16 @@ impl<W: Write + Send> AltScreenRenderer<W> {
     ///   /provider  to add a custom model
     ///   (blank)
     fn push_welcome(&mut self, model: &str, working_dir: &str) {
-        let diamond = if self.caps.unicode_symbols { "\u{25c6}" } else { "*" };
-        let bullet = if self.caps.unicode_symbols { "\u{2219}" } else { "*" };
+        let diamond = if self.caps.unicode_symbols {
+            "\u{25c6}"
+        } else {
+            "*"
+        };
+        let bullet = if self.caps.unicode_symbols {
+            "\u{2219}"
+        } else {
+            "*"
+        };
         // Title row with right-aligned version + license. Fill the
         // gap with spaces so v4.x.y · MIT lands at the right edge.
         let version = format!("v{}", env!("CARGO_PKG_VERSION"));
@@ -1206,8 +1223,10 @@ fn selection_col_range_for_line(
     Some((s, e))
 }
 
+// Like Java: class AltScreenRenderer implements Renderer (trait impl = Java's "implements Interface")
 impl<W: Write + Send> Renderer for AltScreenRenderer<W> {
     fn render(&mut self, line: UiLine) {
+        // Like Java: switch expression on sealed enum (exhaustive match = switch covering all variants)
         match line {
             // ── body: welcome / turn events ──
             UiLine::Welcome { model, working_dir } => {
@@ -1248,8 +1267,7 @@ impl<W: Write + Send> Renderer for AltScreenRenderer<W> {
             }
 
             // ── body: tools & diffs ──
-            UiLine::ToolCall { name, detail }
-            | UiLine::ToolCallInFlight { name, detail, .. } => {
+            UiLine::ToolCall { name, detail } | UiLine::ToolCallInFlight { name, detail, .. } => {
                 self.push_tool_call(&name, &detail);
             }
             UiLine::ToolCallCommit { .. } => {
@@ -1410,7 +1428,11 @@ impl<W: Write + Send> Renderer for AltScreenRenderer<W> {
         // pinned-bottom state lands one page above the tail (not
         // anchored at 0 because the buffer might be much longer than
         // one page).
-        let current_top = if self.sticky_bottom { max_top } else { self.viewport_top };
+        let current_top = if self.sticky_bottom {
+            max_top
+        } else {
+            self.viewport_top
+        };
         let new_top: usize = if delta < 0 {
             current_top.saturating_sub(delta.unsigned_abs() as usize)
         } else {
@@ -1488,12 +1510,16 @@ impl<W: Write + Send> Renderer for AltScreenRenderer<W> {
     }
 
     fn begin_selection(&mut self, col: u16, row: u16) {
-        // Only anchor a selection when the press lands inside the
+        // Anchor a selection only when the press lands inside the
         // body region. Footer / blank-area presses clear any prior
         // selection (so a stray click also acts as "deselect").
+        // Like Java: var pos = screenToBody(col, row); if (pos.isPresent()) { ... }
         match self.screen_to_body(col, row) {
             Some(pos) => {
-                self.selection = Some(Selection { anchor: pos, head: pos });
+                self.selection = Some(Selection {
+                    anchor: pos,
+                    head: pos,
+                });
                 self.selection_active = true;
             }
             None => {
@@ -1571,12 +1597,36 @@ mod tests {
         let r = AltScreenRenderer::with_writer(&mut buf, caps_default(), 80, 24);
         drop(r);
         let s = String::from_utf8_lossy(&buf);
-        assert!(s.contains("\x1b[?1049h"), "alt-screen ENTER missing. got: {:?}", s);
-        assert!(s.contains("\x1b[?1002h"), "mouse-mode ENTER (1002h) missing. got: {:?}", s);
-        assert!(s.contains("\x1b[?1006h"), "mouse-mode ENTER (1006h) missing. got: {:?}", s);
-        assert!(s.contains("\x1b[?1049l"), "alt-screen LEAVE missing. got: {:?}", s);
-        assert!(s.contains("\x1b[?1002l"), "mouse-mode LEAVE (1002l) missing. got: {:?}", s);
-        assert!(s.contains("\x1b[?1006l"), "mouse-mode LEAVE (1006l) missing. got: {:?}", s);
+        assert!(
+            s.contains("\x1b[?1049h"),
+            "alt-screen ENTER missing. got: {:?}",
+            s
+        );
+        assert!(
+            s.contains("\x1b[?1002h"),
+            "mouse-mode ENTER (1002h) missing. got: {:?}",
+            s
+        );
+        assert!(
+            s.contains("\x1b[?1006h"),
+            "mouse-mode ENTER (1006h) missing. got: {:?}",
+            s
+        );
+        assert!(
+            s.contains("\x1b[?1049l"),
+            "alt-screen LEAVE missing. got: {:?}",
+            s
+        );
+        assert!(
+            s.contains("\x1b[?1002l"),
+            "mouse-mode LEAVE (1002l) missing. got: {:?}",
+            s
+        );
+        assert!(
+            s.contains("\x1b[?1006l"),
+            "mouse-mode LEAVE (1006l) missing. got: {:?}",
+            s
+        );
     }
 
     /// Welcome pushes 4 rows (title, working_dir, model, blank) into
@@ -1639,10 +1689,26 @@ mod tests {
         drop(r);
         let s = String::from_utf8_lossy(&buf);
         assert!(s.contains("hi"), "user echo missing. got: {:?}", s);
-        assert!(s.contains("hello there"), "assistant text missing. got: {:?}", s);
-        assert!(s.contains("read_file"), "tool call name missing. got: {:?}", s);
-        assert!(s.contains("ok"), "tool result summary missing. got: {:?}", s);
-        assert!(s.contains("[Error: boom]"), "error line missing. got: {:?}", s);
+        assert!(
+            s.contains("hello there"),
+            "assistant text missing. got: {:?}",
+            s
+        );
+        assert!(
+            s.contains("read_file"),
+            "tool call name missing. got: {:?}",
+            s
+        );
+        assert!(
+            s.contains("ok"),
+            "tool result summary missing. got: {:?}",
+            s
+        );
+        assert!(
+            s.contains("[Error: boom]"),
+            "error line missing. got: {:?}",
+            s
+        );
     }
 
     /// Each body push produces a paint cycle that EL-clears every row
@@ -1793,7 +1859,11 @@ mod tests {
             "bold SGR opener missing — markdown didn't fire. got: {:?}",
             row
         );
-        assert!(row.contains("bold"), "literal text retained. got: {:?}", row);
+        assert!(
+            row.contains("bold"),
+            "literal text retained. got: {:?}",
+            row
+        );
         drop(r);
     }
 
@@ -1896,7 +1966,11 @@ mod tests {
         r.flush();
         drop(r);
         let s = String::from_utf8_lossy(&buf);
-        assert!(s.contains("\x1b[8;1H"), "input row CUP at row 8 missing. got: {:?}", s);
+        assert!(
+            s.contains("\x1b[8;1H"),
+            "input row CUP at row 8 missing. got: {:?}",
+            s
+        );
         assert!(s.contains("hello"), "input buf missing. got: {:?}", s);
         // Cursor at row 8 col 8 (chevron 2 cols + 5 buf chars + 1 for
         // 1-indexed) followed by show-cursor.
@@ -1925,7 +1999,11 @@ mod tests {
         r.flush();
         drop(r);
         let s = String::from_utf8_lossy(&buf);
-        assert!(s.contains("\x1b[10;1H"), "status row CUP at row 10 missing. got: {:?}", s);
+        assert!(
+            s.contains("\x1b[10;1H"),
+            "status row CUP at row 10 missing. got: {:?}",
+            s
+        );
         assert!(
             s.contains("claude-opus-4-7 \u{00b7} /tmp/proj"),
             "status content missing. got: {:?}",
@@ -1950,8 +2028,16 @@ mod tests {
         let s = String::from_utf8_lossy(&buf);
         // top_rule at row 7, bot_rule at row 9. Each row has 20 ─.
         let twenty_dashes = "─".repeat(20);
-        assert!(s.contains("\x1b[7;1H"), "top rule row CUP missing. got: {:?}", s);
-        assert!(s.contains("\x1b[9;1H"), "bot rule row CUP missing. got: {:?}", s);
+        assert!(
+            s.contains("\x1b[7;1H"),
+            "top rule row CUP missing. got: {:?}",
+            s
+        );
+        assert!(
+            s.contains("\x1b[9;1H"),
+            "bot rule row CUP missing. got: {:?}",
+            s
+        );
         assert!(
             s.contains(&twenty_dashes),
             "20 ─ chars missing. got: {:?}",
@@ -1982,7 +2068,11 @@ mod tests {
         // concatenation must reproduce the input byte-for-byte.
         let url = "https://atomgit.com/oauth/authorize?client_id=85a8b0099b4144a19a7542d5cc90fdcc&redirect_uri=https%3A%2F%2Facs.atomgit.com%2Fcallback&response_type=code&state=atomcode_1777469916784730326_e2d348c6072a47beb1b0b414f25c8ef6&scope=user_info+projects";
         let chunks = wrap_to_width_sgr_aware(url, 80);
-        assert!(chunks.len() >= 3, "URL must wrap into ≥3 chunks, got {}", chunks.len());
+        assert!(
+            chunks.len() >= 3,
+            "URL must wrap into ≥3 chunks, got {}",
+            chunks.len()
+        );
         for c in &chunks {
             assert!(
                 line_display_width_sgr_aware(c) <= 80,
@@ -1997,8 +2087,14 @@ mod tests {
         let with_sgr = format!("\x1b[31m{}\x1b[0m", "x".repeat(10));
         let chunks = wrap_to_width_sgr_aware(&with_sgr, 5);
         assert_eq!(chunks.len(), 2, "10 visible chars at width 5 → 2 chunks");
-        assert!(chunks[0].contains("\x1b[31m"), "opening SGR stays in first chunk");
-        assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), with_sgr.len());
+        assert!(
+            chunks[0].contains("\x1b[31m"),
+            "opening SGR stays in first chunk"
+        );
+        assert_eq!(
+            chunks.iter().map(|c| c.len()).sum::<usize>(),
+            with_sgr.len()
+        );
 
         // Wide CJK glyph (2 cells) at the boundary wraps cleanly
         // instead of being split across chunks.
@@ -2020,7 +2116,10 @@ mod tests {
         let mut buf = Vec::new();
         let mut r = AltScreenRenderer::with_writer(&mut buf, caps_default(), 80, 24);
         let url = "https://atomgit.com/oauth/authorize?client_id=85a8b0099b4144a19a7542d5cc90fdcc&redirect_uri=https%3A%2F%2Facs.atomgit.com%2Fcallback&response_type=code&state=atomcode_1777469916784730326_e2d348c6072a47beb1b0b414f25c8ef6&scope=user_info+projects";
-        let body = format!("  Open this URL in any browser to sign in to AtomGit:\n  {}\n", url);
+        let body = format!(
+            "  Open this URL in any browser to sign in to AtomGit:\n  {}\n",
+            url
+        );
         r.render(UiLine::CommandOutput(body));
         r.flush();
         // Header line + ≥3 wrapped URL rows + trailing blank.
@@ -2119,7 +2218,11 @@ mod tests {
         drop(r);
         let s = String::from_utf8_lossy(&buf);
         assert!(s.contains("AtomCode"));
-        assert!(s.contains("MIT"), "license MIT missing from banner. got: {:?}", s);
+        assert!(
+            s.contains("MIT"),
+            "license MIT missing from banner. got: {:?}",
+            s
+        );
         assert!(s.contains("type something"), "hint A missing. got: {:?}", s);
         assert!(s.contains("/provider"), "hint B missing. got: {:?}", s);
     }
@@ -2138,8 +2241,16 @@ mod tests {
         drop(r);
         let s = String::from_utf8_lossy(&buf);
         // Spinner row CUP at row 8 + label.
-        assert!(s.contains("\x1b[8;1H"), "spinner row CUP missing. got: {:?}", s);
-        assert!(s.contains("Thinking"), "spinner label missing. got: {:?}", s);
+        assert!(
+            s.contains("\x1b[8;1H"),
+            "spinner row CUP missing. got: {:?}",
+            s
+        );
+        assert!(
+            s.contains("Thinking"),
+            "spinner label missing. got: {:?}",
+            s
+        );
     }
 
     /// The spinner FRAME (the rotating glyph) must be coloured brand
@@ -2164,7 +2275,11 @@ mod tests {
             s
         );
         // Label still dim — the two SGRs co-exist on the same row.
-        assert!(s.contains("\x1b[2m"), "label should still be dim. got: {:?}", s);
+        assert!(
+            s.contains("\x1b[2m"),
+            "label should still be dim. got: {:?}",
+            s
+        );
     }
 
     /// `ClearTransient` flips `pending_spinner` back to None so the
@@ -2182,7 +2297,10 @@ mod tests {
         });
         assert!(r.pending_spinner.is_some(), "spinner should be active");
         r.render(UiLine::ClearTransient);
-        assert!(r.pending_spinner.is_none(), "ClearTransient must drop spinner");
+        assert!(
+            r.pending_spinner.is_none(),
+            "ClearTransient must drop spinner"
+        );
         drop(r);
     }
 
@@ -2487,7 +2605,8 @@ mod tests {
         // Hide-cursor (`\x1b[?25l`) must precede the body row CUP
         // sequences — proves we hide before painting, not after.
         let hide_pos = s.find("\x1b[?25l").expect("hide-cursor sequence missing");
-        let first_body_cup = s.find("\x1b[1;1H\x1b[K")
+        let first_body_cup = s
+            .find("\x1b[1;1H\x1b[K")
             .expect("body row 1 CUP+EL missing");
         assert!(
             hide_pos < first_body_cup,
@@ -2559,9 +2678,21 @@ mod tests {
     fn render_line_with_selection_emits_reverse_video() {
         let line = "hello world";
         let out = render_line_with_selection(line, 80, 0, 5);
-        assert!(out.starts_with("\x1b[0m\x1b[7m"), "should open with reset+reverse. got: {:?}", out);
-        assert!(out.contains("hello"), "selected text missing. got: {:?}", out);
-        assert!(out.contains("\x1b[0m world"), "post-selection plain text missing. got: {:?}", out);
+        assert!(
+            out.starts_with("\x1b[0m\x1b[7m"),
+            "should open with reset+reverse. got: {:?}",
+            out
+        );
+        assert!(
+            out.contains("hello"),
+            "selected text missing. got: {:?}",
+            out
+        );
+        assert!(
+            out.contains("\x1b[0m world"),
+            "post-selection plain text missing. got: {:?}",
+            out
+        );
     }
 
     /// A CSI escape *inside* the selection range must be dropped
@@ -2585,7 +2716,11 @@ mod tests {
         // at selection end. The interior `\x1b[0m` from the source
         // line MUST be dropped; if it leaked through we'd see 3.
         let resets = out.matches("\x1b[0m").count();
-        assert_eq!(resets, 2, "expected open-reset + close-reset only. got: {:?}", out);
+        assert_eq!(
+            resets, 2,
+            "expected open-reset + close-reset only. got: {:?}",
+            out
+        );
     }
 
     /// Empty selection range collapses to a plain SGR-aware truncate.
@@ -2718,7 +2853,10 @@ mod tests {
         // body_height = 5, footer starts at row 5. Press at row 7
         // (in the input box / status area).
         r.begin_selection(0, 7);
-        assert!(r.selection.is_none(), "footer press must not start a selection");
+        assert!(
+            r.selection.is_none(),
+            "footer press must not start a selection"
+        );
         assert!(!r.selection_active);
         drop(r);
     }
@@ -2821,7 +2959,11 @@ mod tests {
         let text = r.extract_selection_text();
         // Line 0: from col 2 to EOL of "first row" (9 cols) = "rst row"
         // Line 1: from col 0 to col 4 (head+1) of "second row" = "seco"
-        assert_eq!(text, "rst row\nseco", "multi-line extract mismatch: {:?}", text);
+        assert_eq!(
+            text, "rst row\nseco",
+            "multi-line extract mismatch: {:?}",
+            text
+        );
         drop(r);
     }
 }

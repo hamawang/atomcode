@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 pub type SymbolId = u64;
 
 /// The kind of symbol (function, struct, trait, etc.).
+// Like Java: enum — Rust enum with variants carrying no data (like Java enum constants)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SymbolKind {
     Function,
@@ -31,6 +32,7 @@ pub enum SymbolKind {
 }
 
 /// Visibility of a symbol.
+// Like Java: enum — Rust visibility enum, similar to Java's access modifiers (public/private/protected)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Visibility {
     Public,
@@ -41,20 +43,24 @@ pub enum Visibility {
 }
 
 /// A node representing a code symbol.
+// Like Java: struct — Rust data class with #[derive] for auto-generated trait implementations (Serialize/Deserialize ~= Jackson/Gson annotations)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SymbolNode {
     pub id: SymbolId,
     pub name: String,
     pub kind: SymbolKind,
     pub visibility: Visibility,
+    // Like Java: PathBuf — Rust's owned path type, equivalent to java.nio.file.Path
     pub file: PathBuf,
     pub start_line: usize,
     pub end_line: usize,
     /// Optional short signature or doc string.
+    // Like Java: Option<String> — Rust's null-safe wrapper, equivalent to Java's Optional<String>
     pub signature: Option<String>,
 }
 
 /// The kind of relationship between two symbols.
+// Like Java: #[derive(Serialize, Deserialize)] — Rust's annotation macro, equivalent to Jackson's @JsonProperty / Gson's @SerializedName but for whole-type ser/de
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EdgeKind {
     Calls,
@@ -68,6 +74,7 @@ pub enum EdgeKind {
 ///
 /// In `edges_out`, `to` is the callee/target.
 /// In `edges_in`, `to` stores the caller/source (i.e. the "from" SymbolId).
+// Like Java: struct — immutable-ish data class (via Clone) representing a graph edge relationship
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Edge {
     pub to: SymbolId,
@@ -76,6 +83,9 @@ pub struct Edge {
 }
 
 /// Cross-file code knowledge graph indexing symbol relationships.
+// Like Java: struct with HashMap fields — Rust's HashMap<K,V> ~= Java's HashMap<K,V> (both key-value maps)
+// Like Java: Vec<Edge> — Rust's growable array, equivalent to Java's ArrayList<Edge>
+// Like Java: PathBuf — owned file path, equivalent to java.nio.file.Path
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodeGraph {
     pub nodes: HashMap<SymbolId, SymbolNode>,
@@ -85,6 +95,7 @@ pub struct CodeGraph {
     pub file_mtimes: HashMap<PathBuf, u64>,
 }
 
+// Like Java: impl — Rust method implementation block, equivalent to Java class methods (but separate from struct definition)
 impl CodeGraph {
     /// Create an empty graph.
     pub fn new() -> Self {
@@ -129,11 +140,13 @@ impl CodeGraph {
     }
 
     /// Look up a node by ID.
+    // Like Java: Option<&T> — Rust's null-safe return, equivalent to Java's Optional<T>.get() on a Map
     pub fn node(&self, id: SymbolId) -> Option<&SymbolNode> {
         self.nodes.get(&id)
     }
 
     /// Get all symbol IDs in a file.
+    // Like Java: Option<&Vec<SymbolId>> — Rust's Map.get() returns Option, unlike Java's null-returning Map.get()
     pub fn symbols_in_file(&self, file: &PathBuf) -> Option<&Vec<SymbolId>> {
         self.file_symbols.get(file)
     }
@@ -150,6 +163,7 @@ impl CodeGraph {
 
     /// Remove all symbols belonging to a file and clean up associated edges.
     pub fn remove_file(&mut self, file: &PathBuf) {
+        // Like Java: match — Rust's pattern matching, equivalent to Java's switch with destructuring (since Java 14+)
         let symbol_ids = match self.file_symbols.remove(file) {
             Some(ids) => ids,
             None => return,
@@ -159,6 +173,7 @@ impl CodeGraph {
             self.nodes.remove(&id);
 
             // Remove outgoing edges and clean corresponding incoming entries
+            // Like Java: if let — Rust's pattern-matching conditional, equivalent to Java's instanceof + cast in one operation
             if let Some(out_edges) = self.edges_out.remove(&id) {
                 for edge in &out_edges {
                     if let Some(in_list) = self.edges_in.get_mut(&edge.to) {
@@ -187,6 +202,7 @@ impl CodeGraph {
     }
 
     /// Find symbols by name (exact match).
+    // Like Java: Vec<&SymbolNode> — returns a Vec (like ArrayList) gathered via filter, equivalent to Java's stream().filter().collect()
     pub fn find_by_name(&self, name: &str) -> Vec<&SymbolNode> {
         self.nodes.values().filter(|n| n.name == name).collect()
     }
@@ -207,6 +223,8 @@ impl CodeGraph {
     }
 
     /// BFS reverse traversal — find all transitive callers up to `max_depth`.
+    // Like Java: HashSet + VecDeque — HashSet ~= Java's HashSet, VecDeque ~= Java's ArrayDeque (double-ended queue for BFS)
+    // Like Java: while let — pattern-matching while loop, combines condition + destructuring (no direct Java equivalent)
     pub fn trace_callers(&self, id: SymbolId, max_depth: usize) -> Vec<(SymbolId, usize)> {
         let mut visited = HashSet::new();
         let mut queue = VecDeque::new();
@@ -254,6 +272,8 @@ impl CodeGraph {
 
     /// BFS shortest path from `from` to `to`, max 10 hops.
     /// Returns the ordered path `[from, ..., to]` or `None`.
+    // Like Java: Option<Vec<SymbolId>> — Rust's null-safe return, equivalent to Java's Optional<List<SymbolId>>
+    // Like Java: HashMap<SymbolId, SymbolId> — parent map for BFS path reconstruction, equivalent to Java's HashMap<K,V>
     pub fn shortest_path(&self, from: SymbolId, to: SymbolId) -> Option<Vec<SymbolId>> {
         if from == to {
             return Some(vec![from]);
@@ -292,6 +312,8 @@ impl CodeGraph {
     }
 
     /// Find all files that depend on (call into) symbols in the given file.
+    // Like Java: Path ~= java.nio.file.Path (but Rust's is a borrowed reference, not an interface)
+    // Like Java: Vec<PathBuf> return ~= ArrayList<Path> in Java
     pub fn file_dependents(&self, file: &Path, max_depth: usize) -> Vec<PathBuf> {
         let file_buf = file.to_path_buf();
         let symbol_ids = match self.file_symbols.get(&file_buf) {
@@ -312,6 +334,7 @@ impl CodeGraph {
     }
 
     /// Generate a dependency summary for a file: what it uses, what uses it.
+    // Like Java: Option<String> — Rust's String ~= Java's String (both immutable heap-allocated), Option ~= Optional
     pub fn file_dependency_summary(&self, filename: &str) -> Option<String> {
         let (path, sym_ids) = self.file_symbols.iter().find(|(p, _)| {
             p.file_name()
@@ -366,6 +389,7 @@ impl CodeGraph {
     pub fn call_chain_summary(&self, fn_name: &str) -> Option<String> {
         let symbols = self.find_by_name(fn_name);
         // Filter to functions/methods only, pick the one with most callees
+        // Like Java: matches! — Rust macro for pattern matching, equivalent to Java's switch pattern matching (since Java 21)
         let sym = symbols
             .iter()
             .filter(|s| matches!(s.kind, SymbolKind::Function | SymbolKind::Method))
@@ -400,6 +424,7 @@ impl CodeGraph {
     }
 }
 
+// Like Java: impl Default — Rust's trait implementation for default values, equivalent to Java's no-arg constructor with default field values
 impl Default for CodeGraph {
     fn default() -> Self {
         Self::new()

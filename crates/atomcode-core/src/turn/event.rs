@@ -3,6 +3,8 @@ use std::time::Duration;
 
 /// Low-level events emitted by TurnRunner during execution.
 /// Does not contain approval events — approval is handled internally via PermissionDecider.
+// Like Java: Lombok @Data
+// Like Java: enum / sealed class TurnEvent
 #[derive(Debug, Clone)]
 pub enum TurnEvent {
     /// LLM streaming text output
@@ -25,10 +27,7 @@ pub enum TurnEvent {
     },
     /// Real-time output chunk from a running tool (e.g., bash command).
     /// Sent during tool execution before ToolCallResult.
-    ToolOutputChunk {
-        call_id: String,
-        chunk: String,
-    },
+    ToolOutputChunk { call_id: String, chunk: String },
     /// Tool call completed.
     /// `call_id` must equal the `id` emitted with the corresponding `ToolCallStarted`.
     ToolCallResult {
@@ -62,6 +61,8 @@ pub enum TurnEvent {
 }
 
 /// Result of a single turn execution
+// Like Java: Lombok @Data
+// Like Java: enum / sealed class TurnResult
 #[derive(Debug)]
 pub enum TurnResult {
     /// LLM produced text only, no tool calls.
@@ -83,6 +84,7 @@ pub enum TurnResult {
     Cancelled,
 }
 
+// Like Java: class methods / implements TurnResult
 impl TurnResult {
     /// Returns true if this result represents an error condition (used by telemetry).
     pub fn is_failed(&self) -> bool {

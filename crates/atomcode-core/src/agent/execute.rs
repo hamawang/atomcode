@@ -12,6 +12,8 @@ use super::AgentEvent;
 use crate::turn::event::{TurnEvent, TurnResult};
 
 /// A parsed edit instruction from REASON mode output.
+// Like Java: class (POJO / data transfer object)
+// Like Java: Lombok @Data / auto-gen (via #[derive])
 #[derive(Debug, Clone)]
 pub struct EditInstruction {
     /// Target file path (absolute or relative).
@@ -31,7 +33,9 @@ pub struct EditInstruction {
 /// Also handles numbered list format:
 ///   1. TopBar.vue: change the avatar to use local image
 ///   2. App.vue: import and register FootBar component
+// Like Java: static method (parser)
 pub fn parse_edit_instructions(text: &str) -> Vec<EditInstruction> {
+    // Like Java: ArrayList<T> (Vec)
     let mut instructions = Vec::new();
 
     // Strategy 1: "### File: X" sections
@@ -180,6 +184,7 @@ fn is_source_file(s: &str) -> bool {
 /// Execute a list of edit instructions in EXECUTE mode.
 /// Each instruction runs in isolation: fresh file read + minimal context.
 /// Returns a summary of results.
+// Like Java: returns CompletableFuture<Pair<ArrayList<String>, Boolean>> (async, tuple return)
 pub async fn execute_instructions(
     instructions: Vec<EditInstruction>,
     runner: &mut crate::turn::runner::TurnRunner,

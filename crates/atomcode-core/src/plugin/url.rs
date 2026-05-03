@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Result};
 
 /// Accept https / http / ssh / git@host: / file scheme. Reject everything else.
+// Like Java: method returning Result<()> (validates and throws on bad input)
 pub fn validate_git_url(url: &str) -> Result<()> {
     let ok = url.starts_with("https://")
         || url.starts_with("http://")
@@ -18,6 +19,7 @@ pub fn validate_git_url(url: &str) -> Result<()> {
 /// Examples:
 ///   https://gitcode.com/u/foo.git → foo
 ///   git@github.com:o/bar         → bar
+// Like Java: method returning Result<String> (checked exception, parses URL)
 pub fn infer_marketplace_name_from_url(url: &str) -> Result<String> {
     let trimmed = url.trim_end_matches('/').trim_end_matches(".git");
     let last = trimmed

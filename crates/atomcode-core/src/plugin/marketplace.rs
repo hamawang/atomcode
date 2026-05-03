@@ -8,22 +8,33 @@ use super::state::{load_marketplaces_file, save_marketplaces_file, MarketplaceEn
 use super::url::{infer_marketplace_name_from_url, validate_git_url};
 
 /// Sanitize a name into a path-safe segment (CC convention).
+// Like Java: package-private (visible within parent module only)
 pub(super) fn sanitize_name(name: &str) -> String {
     name.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect()
 }
 
+// Like Java: @Data / @AllArgsConstructor (auto-generates Debug + Clone)
 #[derive(Debug, Clone)]
+// Like Java: record class with public final fields
 pub struct MarketplaceInfo {
     pub name: String,
     pub source: String,
     pub git_commit: String,
+    // Like Java: ArrayList<String>
     pub plugins: Vec<String>,
 }
 
 /// Clone a marketplace, parse its manifest, and persist registration.
 /// Caller is responsible for showing UX (spinner). This call blocks on git.
+// Like Java: method returning Result<T, E> (checked exception via Either<Ok,Err>)
 pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
     validate_git_url(url)?;
     let url_tail = infer_marketplace_name_from_url(url)?;
@@ -37,7 +48,10 @@ pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
     // when manifest.name differs from the URL tail.
     let tmp_suffix: u128 = {
         use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
     };
     let tmp_dir = mp_root.join(format!(".tmp-{}-{}", std::process::id(), tmp_suffix));
     if tmp_dir.exists() {
@@ -50,11 +64,13 @@ pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
         }
     };
 
+    // Like Java: try-with-resources / cleanup in finally block
     if let Err(e) = git_clone(url, &tmp_dir) {
         cleanup(&tmp_dir);
         return Err(e).with_context(|| format!("clone {}", url));
     }
 
+    // Like Java: switch expression with exhaustive arms (+ error propagation with ?)
     let commit = match git_rev_parse(&tmp_dir) {
         Ok(c) => c,
         Err(e) => {
@@ -63,6 +79,7 @@ pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
         }
     };
 
+    // Like Java: switch with pattern matching on Option (Some vs None)
     let manifest = match load_marketplace_manifest(&tmp_dir) {
         Ok(m) => m,
         Err(e) => {
@@ -77,7 +94,10 @@ pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
     let mp_name = sanitize_name(&raw_mp_name);
     if mp_name.is_empty() {
         cleanup(&tmp_dir);
-        bail!("marketplace name `{}` sanitized to empty string", raw_mp_name);
+        bail!(
+            "marketplace name `{}` sanitized to empty string",
+            raw_mp_name
+        );
     }
 
     let target = mp_root.join(&mp_name);
@@ -98,10 +118,19 @@ pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
 
     if let Err(e) = std::fs::rename(&tmp_dir, &target) {
         cleanup(&tmp_dir);
-        return Err(anyhow!("rename {} -> {}: {}", tmp_dir.display(), target.display(), e));
+        return Err(anyhow!(
+            "rename {} -> {}: {}",
+            tmp_dir.display(),
+            target.display(),
+            e
+        ));
     }
 
-    let plugins_list = plugins.iter().map(|p| sanitize_name(&p.name)).collect::<Vec<_>>();
+    // Like Java: .stream().map(...).collect(Collectors.toList())
+    let plugins_list = plugins
+        .iter()
+        .map(|p| sanitize_name(&p.name))
+        .collect::<Vec<_>>();
 
     state.marketplaces.insert(
         mp_name.clone(),
@@ -124,11 +153,13 @@ pub fn add_marketplace(url: &str) -> Result<MarketplaceInfo> {
 
 /// Decide the marketplace name + plugin list. When manifest is absent, fall
 /// back to single-plugin mode where mp_name = plugin_name = directory name.
+// Like Java: returns Tuple2<String, List<PluginEntry>> via pattern match
 pub(super) fn resolve_marketplace_identity(
     manifest: &Option<MarketplaceManifest>,
     dir_name: &str,
 ) -> (String, Vec<super::manifest::PluginEntry>) {
     use super::manifest::PluginEntry;
+    // Like Java: switch on Optional (Some vs None) with destructuring
     match manifest {
         Some(m) => (m.name.clone(), m.plugins.clone()),
         None => (
@@ -161,7 +192,10 @@ fn git_rev_parse(repo: &Path) -> Result<String> {
         .output()
         .context("spawn git rev-parse")?;
     if !out.status.success() {
-        bail!("git rev-parse failed: {}", String::from_utf8_lossy(&out.stderr));
+        bail!(
+            "git rev-parse failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -170,6 +204,7 @@ fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
+// Like Java: method returning Result<()> (void with checked exception)
 pub fn remove_marketplace(name: &str) -> Result<()> {
     let mp_file = paths::marketplaces_file().ok_or_else(|| anyhow!("no plugin home"))?;
     let mut state = load_marketplaces_file(&mp_file)?;
@@ -177,14 +212,9 @@ pub fn remove_marketplace(name: &str) -> Result<()> {
         bail!("marketplace `{}` not found", name);
     }
     // Refuse if any installed plugin still references this marketplace.
-    let installed = super::state::load_installed_plugins_file(
-        &paths::installed_plugins_file().unwrap(),
-    )?;
-    if installed
-        .plugins
-        .values()
-        .any(|p| p.marketplace == name)
-    {
+    let installed =
+        super::state::load_installed_plugins_file(&paths::installed_plugins_file().unwrap())?;
+    if installed.plugins.values().any(|p| p.marketplace == name) {
         bail!(
             "marketplace `{}` has installed plugins; uninstall them first",
             name
@@ -199,6 +229,7 @@ pub fn remove_marketplace(name: &str) -> Result<()> {
     Ok(())
 }
 
+// Like Java: method returning Result<T, E> (checked exception with data)
 pub fn update_marketplace(name: &str) -> Result<MarketplaceInfo> {
     let mp_file = paths::marketplaces_file().ok_or_else(|| anyhow!("no plugin home"))?;
     let mut state = load_marketplaces_file(&mp_file)?;
@@ -238,6 +269,7 @@ pub fn update_marketplace(name: &str) -> Result<MarketplaceInfo> {
     })
 }
 
+// Like Java: method returning Result<List<T>> (checked exception with collection)
 pub fn list_marketplaces() -> Result<Vec<MarketplaceInfo>> {
     let mp_file = paths::marketplaces_file().ok_or_else(|| anyhow!("no plugin home"))?;
     let state = load_marketplaces_file(&mp_file)?;
@@ -263,16 +295,36 @@ mod tests {
         let work = tempfile::tempdir().unwrap().into_path();
         let repo = work.join(name);
         std::fs::create_dir_all(&repo).unwrap();
-        Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["config", "user.email", "t@t"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["config", "user.name", "t"]).current_dir(&repo).status().unwrap();
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["config", "user.email", "t@t"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["config", "user.name", "t"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
         if let Some(m) = manifest {
             std::fs::create_dir_all(repo.join(".atomcode-plugin")).unwrap();
             std::fs::write(repo.join(".atomcode-plugin/marketplace.json"), m).unwrap();
         }
         std::fs::write(repo.join("README"), "x").unwrap();
-        Command::new("git").args(["add", "-A"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["commit", "-q", "-m", "init"]).current_dir(&repo).status().unwrap();
+        Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
         repo
     }
 
@@ -282,7 +334,9 @@ mod tests {
         let _home = isolated_home();
         let repo = make_bare_repo_with_manifest(
             "ascend-model-agent-plugin",
-            Some(r#"{"name":"ascend-model-agent-plugin","plugins":[{"name":"ascend-model-agent-plugin","source":"./"}]}"#),
+            Some(
+                r#"{"name":"ascend-model-agent-plugin","plugins":[{"name":"ascend-model-agent-plugin","source":"./"}]}"#,
+            ),
         );
         let url = format!("file://{}", repo.display());
         let info = add_marketplace(&url).unwrap();
@@ -347,7 +401,9 @@ mod tests {
         // "canonical-name".
         let repo = make_bare_repo_with_manifest(
             "url-tail-name",
-            Some(r#"{"name":"canonical-name","plugins":[{"name":"canonical-name","source":"./"}]}"#),
+            Some(
+                r#"{"name":"canonical-name","plugins":[{"name":"canonical-name","source":"./"}]}"#,
+            ),
         );
         let url = format!("file://{}", repo.display());
         let info = add_marketplace(&url).unwrap();

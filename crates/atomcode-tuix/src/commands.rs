@@ -1,7 +1,9 @@
 // crates/atomcode-tuix/src/commands.rs
+// Like Java: Lombok @Data @Builder — auto-generates Debug, Clone, Copy implementations
 #[derive(Debug, Clone, Copy)]
+// Like Java: immutable data class / record with static String fields
 pub struct Command {
-    pub name: &'static str,
+    pub name: &'static str, // Like Java: compile-time String constant (lives in binary's static data)
     pub desc: &'static str,
     /// Commands that are *useless* without an argument (e.g. `/background <task>`).
     /// When the slash-menu Enter handler sees one, it auto-completes the name
@@ -12,10 +14,12 @@ pub struct Command {
     pub needs_args: bool,
 }
 
+// Like Java: registry/manager class holding a static command list
 pub struct CommandRegistry {
     commands: &'static [Command],
 }
 
+// Like Java: class method implementation for CommandRegistry
 impl CommandRegistry {
     pub fn builtin() -> Self {
         Self {
@@ -27,7 +31,7 @@ impl CommandRegistry {
         self.commands
     }
 
-    pub fn find(&self, name: &str) -> Option<Command> {
+    pub fn find(&self, name: &str) -> Option<Command> { // Like Java: Optional<Command> return
         // Built-in command names are all ASCII, so an ASCII
         // case-insensitive match is equivalent to a Unicode-correct
         // one here. `/SESSION` resolves to the same `session` entry
@@ -38,7 +42,7 @@ impl CommandRegistry {
             .copied()
     }
 
-    pub fn matching_prefix(&self, prefix: &str) -> Vec<Command> {
+    pub fn matching_prefix(&self, prefix: &str) -> Vec<Command> { // Like Java: ArrayList<Command> return
         let prefix_lower = prefix.to_ascii_lowercase();
         self.commands
             .iter()
@@ -47,7 +51,7 @@ impl CommandRegistry {
             .collect()
     }
 
-    pub fn help_text(&self) -> String {
+    pub fn help_text(&self) -> String { // Like Java: returns a mutable String (heap-allocated, growable)
         let max_name = self
             .commands
             .iter()
@@ -67,53 +71,191 @@ impl CommandRegistry {
     }
 }
 
+// Like Java: static final Command[] BUILTIN_COMMANDS (compile-time constant array)
 const BUILTIN_COMMANDS: &[Command] = &[
-    Command { name: "codingplan", desc: "Claim CodingPlan + set up models from the plan's model list", needs_args: false },
-    Command { name: "resume",  desc: "Resume a previous session", needs_args: false },
-    Command { name: "login",   desc: "Sign in with AtomGit OAuth", needs_args: false },
-    Command { name: "logout",  desc: "Sign out of AtomGit", needs_args: false },
-    Command { name: "whoami",  desc: "Show current logged-in user", needs_args: false },
-    Command { name: "model",   desc: "Switch provider / model", needs_args: false },
-    Command { name: "provider", desc: "Manage providers (add / edit / delete)", needs_args: false },
-    Command { name: "status",  desc: "Show session status", needs_args: false },
-    Command { name: "config",  desc: "Show config path", needs_args: false },
-    Command { name: "reload",  desc: "Reload ~/.atomcode/config.toml from disk", needs_args: false },
-    Command { name: "cd",      desc: "Change working directory", needs_args: false },
-    Command { name: "init",    desc: "Generate .atomcode.md project instructions from the working directory", needs_args: false },
-    Command { name: "background", desc: "Run a one-shot task in an isolated background context (read-only-ish tool subset)", needs_args: true },
-    Command { name: "diff",    desc: "Show git diff", needs_args: false },
-    Command { name: "clear",   desc: "Clear screen", needs_args: false },
-    Command { name: "session", desc: "Start a new session (clears conversation)", needs_args: false },
-    Command { name: "cost",    desc: "Show token cost", needs_args: false },
-    Command { name: "context", desc: "Show context budget breakdown", needs_args: false },
-    Command { name: "compact", desc: "Compact conversation history", needs_args: false },
-    Command { name: "remember", desc: "Save a fact to memory (/remember --global for global)", needs_args: true },
-    Command { name: "forget", desc: "Remove matching memories", needs_args: true },
-    Command { name: "memory", desc: "Show all saved memories", needs_args: false },
-    Command { name: "mcp",     desc: "Show MCP server status (subcommand: reload)", needs_args: false },
-    Command { name: "undo",    desc: "Undo last change (not yet supported)", needs_args: false },
-    Command { name: "worktree", desc: "Git worktree isolation (create/list/done/cleanup)", needs_args: true },
-    Command { name: "upgrade", desc: "Upgrade atomcode to latest (subcommand: rollback)", needs_args: false },
-    Command { name: "issue",   desc: "Report a bug / request a feature for AtomCode itself (interactive wizard)", needs_args: false },
-    Command { name: "plan",    desc: "Switch to Plan mode (read-only exploration)", needs_args: false },
-    Command { name: "build",   desc: "Switch to Build mode (full execution)", needs_args: false },
-    Command { name: "think",   desc: "Extended thinking control (on/off/budget N)", needs_args: false },
-    Command { name: "help",    desc: "Show this help", needs_args: false },
-    Command { name: "quit",    desc: "Exit AtomCode", needs_args: false },
+    Command {
+        name: "codingplan",
+        desc: "Claim CodingPlan + set up models from the plan's model list",
+        needs_args: false,
+    },
+    Command {
+        name: "resume",
+        desc: "Resume a previous session",
+        needs_args: false,
+    },
+    Command {
+        name: "login",
+        desc: "Sign in with AtomGit OAuth",
+        needs_args: false,
+    },
+    Command {
+        name: "logout",
+        desc: "Sign out of AtomGit",
+        needs_args: false,
+    },
+    Command {
+        name: "whoami",
+        desc: "Show current logged-in user",
+        needs_args: false,
+    },
+    Command {
+        name: "model",
+        desc: "Switch provider / model",
+        needs_args: false,
+    },
+    Command {
+        name: "provider",
+        desc: "Manage providers (add / edit / delete)",
+        needs_args: false,
+    },
+    Command {
+        name: "status",
+        desc: "Show session status",
+        needs_args: false,
+    },
+    Command {
+        name: "config",
+        desc: "Show config path",
+        needs_args: false,
+    },
+    Command {
+        name: "reload",
+        desc: "Reload ~/.atomcode/config.toml from disk",
+        needs_args: false,
+    },
+    Command {
+        name: "cd",
+        desc: "Change working directory",
+        needs_args: false,
+    },
+    Command {
+        name: "init",
+        desc: "Generate .atomcode.md project instructions from the working directory",
+        needs_args: false,
+    },
+    Command {
+        name: "background",
+        desc: "Run a one-shot task in an isolated background context (read-only-ish tool subset)",
+        needs_args: true,
+    },
+    Command {
+        name: "diff",
+        desc: "Show git diff",
+        needs_args: false,
+    },
+    Command {
+        name: "clear",
+        desc: "Clear screen",
+        needs_args: false,
+    },
+    Command {
+        name: "session",
+        desc: "Start a new session (clears conversation)",
+        needs_args: false,
+    },
+    Command {
+        name: "cost",
+        desc: "Show token cost",
+        needs_args: false,
+    },
+    Command {
+        name: "context",
+        desc: "Show context budget breakdown",
+        needs_args: false,
+    },
+    Command {
+        name: "compact",
+        desc: "Compact conversation history",
+        needs_args: false,
+    },
+    Command {
+        name: "remember",
+        desc: "Save a fact to memory (/remember --global for global)",
+        needs_args: true,
+    },
+    Command {
+        name: "forget",
+        desc: "Remove matching memories",
+        needs_args: true,
+    },
+    Command {
+        name: "memory",
+        desc: "Show all saved memories",
+        needs_args: false,
+    },
+    Command {
+        name: "mcp",
+        desc: "Show MCP server status (subcommand: reload)",
+        needs_args: false,
+    },
+    Command {
+        name: "undo",
+        desc: "Undo last change (not yet supported)",
+        needs_args: false,
+    },
+    Command {
+        name: "worktree",
+        desc: "Git worktree isolation (create/list/done/cleanup)",
+        needs_args: true,
+    },
+    Command {
+        name: "upgrade",
+        desc: "Upgrade atomcode to latest (subcommand: rollback)",
+        needs_args: false,
+    },
+    Command {
+        name: "issue",
+        desc: "Report a bug / request a feature for AtomCode itself (interactive wizard)",
+        needs_args: false,
+    },
+    Command {
+        name: "plan",
+        desc: "Switch to Plan mode (read-only exploration)",
+        needs_args: false,
+    },
+    Command {
+        name: "build",
+        desc: "Switch to Build mode (full execution)",
+        needs_args: false,
+    },
+    Command {
+        name: "think",
+        desc: "Extended thinking control (on/off/budget N)",
+        needs_args: false,
+    },
+    Command {
+        name: "help",
+        desc: "Show this help",
+        needs_args: false,
+    },
+    Command {
+        name: "quit",
+        desc: "Exit AtomCode",
+        needs_args: false,
+    },
     // Gateway entry that opens a second-level palette listing all
     // user-invocable skills. needs_args=true so Enter rewrites the
     // buffer to `/skills ` and lets the sub-mode menu render the
     // skill list. Selecting a skill commits as `/skills <name>` →
     // dispatched by the `skills` arm in execute_slash_command.
-    Command { name: "skills",  desc: "Browse loaded skills", needs_args: true },
-    Command { name: "plugin",  desc: "Plugin marketplace (subcommands: marketplace, install, uninstall, list)", needs_args: true },
+    Command {
+        name: "skills",
+        desc: "Browse loaded skills",
+        needs_args: true,
+    },
+    Command {
+        name: "plugin",
+        desc: "Plugin marketplace (subcommands: marketplace, install, uninstall, list)",
+        needs_args: true,
+    },
 ];
 
 /// A completion candidate for slash-command Tab completion, merging built-in
 /// and user-defined custom commands.
+// Like Java: Lombok @Data — auto-generates Debug, Clone
 #[derive(Debug, Clone)]
 pub struct CompletionCandidate {
-    pub name: String,
+    pub name: String, // Like Java: String (owned, heap-allocated)
     pub description: String,
     pub is_custom: bool,
 }
@@ -125,7 +267,7 @@ pub struct CompletionCandidate {
 pub fn complete_commands(
     prefix: &str,
     custom_names: &[(String, String)],
-) -> Vec<CompletionCandidate> {
+) -> Vec<CompletionCandidate> { // Like Java: ArrayList<CompletionCandidate> return type
     let prefix = prefix.strip_prefix('/').unwrap_or(prefix);
     let mut candidates = Vec::new();
     for cmd in BUILTIN_COMMANDS {
@@ -159,7 +301,7 @@ pub fn complete_commands(
 /// whitespace or end-of-input. `/Users/me`, `/tmp`, `/https://...`,
 /// `/path/with/mixed/字符` all fail the shape test and fall through to
 /// agent dispatch.
-pub fn parse_slash_line(s: &str) -> Option<(&str, &str)> {
+pub fn parse_slash_line(s: &str) -> Option<(&str, &str)> { // Like Java: Optional<Pair<String,String>> — None means "not a command"
     let rest = s.strip_prefix('/')?;
     // Allow `:` in command names so namespaced skills like
     // `/skills:brainstorming` (loose skill, atomcode prefix) and
@@ -174,7 +316,7 @@ pub fn parse_slash_line(s: &str) -> Option<(&str, &str)> {
     }
     let name = &rest[..name_end];
     let after = &rest[name_end..];
-    match after.chars().next() {
+    match after.chars().next() { // Like Java: switch expression with pattern matching
         None => Some((name, "")),
         Some(c) if c.is_whitespace() => Some((name, after.trim_start())),
         // Non-space follow-on (`/`, `.`, etc.) means the `/` was

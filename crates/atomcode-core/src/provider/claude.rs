@@ -15,16 +15,19 @@ use crate::tool::{ToolCall, ToolDef};
 
 use super::LlmProvider;
 
+// Like Java: public class ClaudeProvider — private fields, constructed via factory method
 pub struct ClaudeProvider {
     client: Client,
     api_key: String,
     model: String,
     base_url: String,
     max_tokens: usize,
+    // Like Java: boolean primitive — Rust uses bool, no autoboxing
     thinking_enabled: bool,
     thinking_budget: u32,
 }
 
+// Like Java: class methods block — static factory constructor returning Result<Self> ≈ throws Exception
 impl ClaudeProvider {
     pub fn new(config: &ProviderConfig) -> Result<Self> {
         let api_key = config
@@ -40,6 +43,7 @@ impl ClaudeProvider {
             base_url: config
                 .base_url
                 .clone()
+// Like Java: Optional.orElseGet(() -> "fallback") — unwrap_or_else lazily evaluates the fallback value
                 .unwrap_or_else(|| "https://api.anthropic.com".to_string()),
             max_tokens: config
                 .max_tokens
@@ -54,6 +58,7 @@ impl ClaudeProvider {
         let mut msgs = Vec::new();
 
         for m in messages {
+            // Like Java: switch(m.getRole()) { case SYSTEM: ... } — exhaustive match over variants
             match m.role {
                 Role::System => {
                     let text = match &m.content {
@@ -131,6 +136,7 @@ impl ClaudeProvider {
 
 // ── SSE deserialization structs ──────────────────────────────────────────────
 
+// Like Java: @JsonDeserialize — generates JSON→struct mapping at compile time (no reflection)
 #[derive(Deserialize)]
 struct ClaudeSSE {
     #[serde(rename = "type")]
@@ -174,6 +180,7 @@ struct ClaudeDelta {
 
 // ── Request body construction ────────────────────────────────────────────────
 
+// Like Java: private static class method for creating JSON request payload
 impl ClaudeProvider {
     /// Build the JSON request body for the Claude API.
     /// Extracted for testability — the same logic is used by chat_stream.
@@ -244,6 +251,7 @@ impl ClaudeProvider {
 
 // ── LlmProvider impl ─────────────────────────────────────────────────────────
 
+// Like Java: class ClaudeProvider implements LlmProvider with @Async methods
 #[async_trait]
 impl LlmProvider for ClaudeProvider {
     fn chat_stream(
@@ -373,6 +381,7 @@ impl LlmProvider for ClaudeProvider {
                         Err(_) => continue,
                     };
 
+// Like Java: switch(evt.eventType) — exhaustive match over SSE event types
                     match evt.event_type.as_str() {
                         "content_block_start" => {
                             if let Some(block) = &evt.content_block {
@@ -399,7 +408,8 @@ impl LlmProvider for ClaudeProvider {
                                     }
                                     "thinking_delta" => {
                                         if let Some(text) = &delta.text {
-                                            let _ = tx.send(Ok(StreamEvent::Reasoning(text.clone())));
+                                            let _ =
+                                                tx.send(Ok(StreamEvent::Reasoning(text.clone())));
                                         }
                                     }
                                     "input_json_delta" => {
@@ -604,7 +614,15 @@ mod tests {
             parameters: json!({"type": "object"}),
         }];
 
-        let body = ClaudeProvider::build_request_body("model", 8192, None, vec![], Some(&tools), false, 10000);
+        let body = ClaudeProvider::build_request_body(
+            "model",
+            8192,
+            None,
+            vec![],
+            Some(&tools),
+            false,
+            10000,
+        );
 
         let arr = body["tools"].as_array().unwrap();
         assert_eq!(arr.len(), 1);
@@ -614,7 +632,15 @@ mod tests {
     #[test]
     fn test_empty_tools_no_tools_field() {
         let tools: Vec<ToolDef> = vec![];
-        let body = ClaudeProvider::build_request_body("model", 8192, None, vec![], Some(&tools), false, 10000);
+        let body = ClaudeProvider::build_request_body(
+            "model",
+            8192,
+            None,
+            vec![],
+            Some(&tools),
+            false,
+            10000,
+        );
         assert!(
             body.get("tools").is_none(),
             "Empty tools should not add tools field"
@@ -623,7 +649,8 @@ mod tests {
 
     #[test]
     fn test_no_system_no_system_field() {
-        let body = ClaudeProvider::build_request_body("model", 8192, None, vec![], None, false, 10000);
+        let body =
+            ClaudeProvider::build_request_body("model", 8192, None, vec![], None, false, 10000);
         assert!(
             body.get("system").is_none(),
             "No system prompt should not add system field"
@@ -633,9 +660,13 @@ mod tests {
     #[test]
     fn build_request_body_with_thinking() {
         let body = ClaudeProvider::build_request_body(
-            "claude-sonnet-4", 16384,
-            Some("system".into()), vec![json!({"role":"user","content":"hi"})],
-            None, true, 10000,
+            "claude-sonnet-4",
+            16384,
+            Some("system".into()),
+            vec![json!({"role":"user","content":"hi"})],
+            None,
+            true,
+            10000,
         );
         assert_eq!(body["thinking"]["type"], "enabled");
         assert_eq!(body["thinking"]["budget_tokens"], 10000);
@@ -645,8 +676,13 @@ mod tests {
     #[test]
     fn build_request_body_adjusts_max_tokens_for_thinking() {
         let body = ClaudeProvider::build_request_body(
-            "claude-sonnet-4", 8000,
-            None, vec![], None, true, 10000,
+            "claude-sonnet-4",
+            8000,
+            None,
+            vec![],
+            None,
+            true,
+            10000,
         );
         assert_eq!(body["max_tokens"], 14096); // bumped: 10000+4096 > 8000
     }
@@ -654,8 +690,13 @@ mod tests {
     #[test]
     fn build_request_body_without_thinking() {
         let body = ClaudeProvider::build_request_body(
-            "claude-sonnet-4", 16384,
-            None, vec![], None, false, 10000,
+            "claude-sonnet-4",
+            16384,
+            None,
+            vec![],
+            None,
+            false,
+            10000,
         );
         assert!(body.get("thinking").is_none());
     }

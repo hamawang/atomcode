@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.18.1-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-4.21.2-blue" alt="version">
   <img src="https://img.shields.io/badge/rust-1.75%2B-orange" alt="rust">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20HarmonyOS PC%20%7C%20Windows-lightgrey" alt="platform">
@@ -284,7 +284,7 @@ Then just type what you want:
 
 ## Architecture
 
-AtomCode is a Rust workspace with four crates:
+AtomCode is a Rust workspace with five crates:
 
 ```
 atomcode/
@@ -296,6 +296,11 @@ atomcode/
       conversation/    # Message types, windowed context
       provider/        # LlmProvider trait + OpenAI/Claude/Ollama
       tool/            # Tool trait + built-in tool implementations
+      mcp/             # MCP client: stdio/HTTP transports
+      lsp/             # Language Server Protocol integration
+      graph/           # Code graph: call-chains, blast radius
+      plugin/          # Plugin system: marketplace, installer
+      hook/            # Pre/post tool hooks
       session/         # Persistent sessions
       skill.rs         # User-defined skills
 
@@ -309,6 +314,11 @@ atomcode/
       auth/            # AtomGit OAuth client
 
     atomcode-daemon/   # HTTP/SSE API server over atomcode-core
+
+    atomcode-telemetry/ # Anonymous usage telemetry (privacy-safe, opt-out)
+
+  extensions/
+    vscode/            # VS Code extension (TypeScript + React webview)
 ```
 
 ### Design Principles

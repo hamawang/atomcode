@@ -6,8 +6,9 @@
 |-------|------|
 | **atomcode-core** | Agent 引擎 — 工具、上下文、语义分析、LLM 通信 |
 | **atomcode-tuix** | 终端 UI — retained-mode 渲染、input、modal 选择器、命令分发 |
-| **atomcode-cli** | CLI 入口 — 参数解析、OAuth 登录 |
+| **atomcode-cli** | CLI 入口 — 参数解析、OAuth 登录、telemetry 上报 |
 | **atomcode-daemon** | 后台服务 — HTTP API 服务（独立部署） |
+| **atomcode-telemetry** | 遥测/可观测 — 匿名事件采集、队列、上报、隐私脱敏 |
 
 ---
 
@@ -45,6 +46,14 @@
 | `tool/use_skill.rs` | ~80 | **技能调用** — 加载 .atomcode/skills/ 下的 markdown 技能 |
 | `tool/cd.rs` | ~50 | **切换目录** |
 | `tool/list_dir.rs` | ~50 | **列出目录** |
+| `tool/auto_fix.rs` | — | **自动修复** — 自动 lint/typecheck 修复循环，编译后自动诊断并修复 |
+| `tool/diagnostics.rs` | — | **诊断工具** — LSP 诊断集成，错误/警告/提示级联 |
+| `tool/todo.rs` | — | **Todo 管理** — 创建/更新/查询任务列表，跨 turn 持久化 |
+| `tool/blast_radius.rs` | — | **影响范围** — 查询符号变更的影响面，通过 graph 索引分析 |
+| `tool/file_deps.rs` | — | **文件依赖** — 查询文件的导入/被导入关系链 |
+| `tool/trace_callers.rs` | — | **追踪调用者** — 查询哪些函数调用了指定符号 |
+| `tool/trace_callees.rs` | — | **追踪被调用** — 查询指定函数调用了哪些符号 |
+| `tool/trace_chain.rs` | — | **调用链分析** — 多跳调用链追踪（递归深度限制） |
 | `tool/devserver/` | ~600 | **Dev Server 检测** — java/javascript/python/rust 四个语言模块，检测服务命令 + nohup 包装 + 端口探测 + 编译错误增强 |
 
 ### 上下文层 — 对话与预算
@@ -74,6 +83,20 @@
 | `semantic/language.rs` | ~70 | **语言注册** — Lang 枚举 + grammar + symbols_query(.scm 文件) |
 | `semantic/cache.rs` | ~80 | **AST 缓存** — 按 mtime 缓存 tree-sitter 解析树 |
 
+### 扩展层 — 外部集成
+
+| 模块 | 行数 | 职责 |
+|------|:----:|------|
+| `mcp/` | — | **MCP 客户端** — Model Context Protocol 集成，stdio/HTTP transport、工具注册、权限适配（详见 `docs/mcp.md`） |
+| `lsp/` | — | **LSP 集成** — Language Server Protocol 客户端，诊断/补全/hover，支持 6+ 种语言 |
+| `graph/` | — | **代码图谱** — 符号索引、调用链查询、持久化，支持 blast_radius/trace_chain 等高级工具 |
+| `plugin/` | — | **插件系统** — 插件发现、安装、manifest 解析、marketplace、GitHub 发布下载 |
+| `hook/` | — | **钩子系统** — pre/post tool 钩子配置与执行，支持 bash 脚本和自定义命令 |
+| `atomgit/` | — | **AtomGit 平台集成** — Issue 创建/查看、OAuth 客户端 |
+| `auth/` | — | **身份认证** — AtomGit OAuth 登录流程、Token 管理 |
+| `coding_plan/` | — | **编码计划** — `/codingplan` 命令实现，任务分解、设置、同步标记 |
+| `commands/` | — | **命令系统** — 斜杠命令注册与分发 |
+
 ### 基础设施
 
 | 模块 | 行数 | 职责 |
@@ -88,6 +111,13 @@
 | `session.rs` | 280 | **会话管理** — 保存/加载/恢复对话历史 |
 | `skill.rs` | 599 | **技能系统** — Markdown 技能文件加载、参数展开 |
 | `stream/mod.rs` | ~80 | **SSE 流解析** — LLM 响应流处理 |
+| `telemetry_bootstrap.rs` | — | **遥测引导** — 桥接 atomcode-telemetry crate，初始化 device_id、事件队列 |
+| `init.rs` | — | **初始化** — CLI/TUI 启动握手、配置加载、provider 预热 |
+| `input_history.rs` | — | **输入历史** — 持久化输入历史记录、跨 session 恢复 |
+| `notify.rs` | — | **通知** — 终端通知输出（beep/闪烁/消息） |
+| `pricing.rs` | — | **定价** — Token 用量计费估算，`/cost` 命令 |
+| `self_update.rs` | — | **自更新** — AtomCode 版本检查与自升级 |
+| `version_check.rs` | — | **版本检查** — 启动时检查最新版本（GitHub Release） |
 
 ---
 
@@ -107,6 +137,29 @@
 | `think.rs` | reasoning_content 流式渲染 |
 | `state.rs` | UiState — 全局 UI 状态机 |
 | `trace.rs` | datalog 记录 — 每轮对话写 Markdown |
+
+---
+
+## extensions/vscode — VS Code 扩展
+
+AtomCode 附带一个 VS Code 扩展（`extensions/vscode/`），提供 IDE 内嵌聊天体验：
+
+| 模块 | 职责 |
+|------|------|
+| `src/extension.ts` | 扩展入口 — 注册命令（侧边栏/新标签页/新对话）和 Provider |
+| `src/chat/provider.ts` | WebviewViewProvider + WebviewPanel — 聊天 UI 生命周期管理 |
+| `src/chat/session.ts` | 会话管理 — 创建/切换/持久化聊天会话 |
+| `src/daemon/client.ts` | HTTP/SSE 客户端 — 与 atomcode-daemon 后端通信 |
+| `src/daemon/process.ts` | Daemon 进程管理 — 启动/停止/监控本地 daemon 进程 |
+| `src/daemon/types.ts` | 类型定义 — 请求/响应/SSE 事件接口 |
+| `src/editor/actions.ts` | 编辑器操作 — Apply/Diff/Insert 等编辑器集成 |
+| `src/editor/context.ts` | 上下文提取 — 从 VS Code 编辑器提取选中代码、文件路径 |
+| `src/editor/diff.ts` | Diff 视图 — 双列 unified diff 渲染 |
+| `src/config.ts` | 配置管理 — VS Code 设置 → daemon 参数映射 |
+| `src/status.ts` | 状态栏 — 连接状态、token 用量指示 |
+| `webview-ui/src/` | React 前端 — Timeline 聊天、工具调用渲染、DiffView 组件 |
+
+前端技术栈：React + TypeScript + `marked`（Markdown）+ `highlight.js`（语法高亮）+ `dompurify`（XSS 防护），通过 esbuild 构建到 `webview/`。
 
 ---
 

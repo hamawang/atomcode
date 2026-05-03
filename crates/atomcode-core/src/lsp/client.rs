@@ -31,6 +31,7 @@ fn uri_to_path(uri: &str) -> PathBuf {
     }
 }
 
+// Like Java: @Data — auto-generates Debug (toString), Clone via derive macro
 /// Tracks the state of an open document for didOpen/didChange versioning.
 #[derive(Debug, Clone)]
 pub struct OpenDocumentState {
@@ -39,40 +40,50 @@ pub struct OpenDocumentState {
     pub version: i32,
 }
 
+// Like Java: enum with variant-specific fields (Java 17+ sealed interface + records for each variant)
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DocumentSyncAction {
     DidOpen,
     DidChange { version: i32 },
 }
 
+// Like Java: service class managing LSP subprocess lifecycle — connection, requests, diagnostics
 /// A running language server client.
 pub struct LspClient {
     /// Next JSON-RPC request id.
     next_id: AtomicU64,
+    // Like Java: ConcurrentHashMap<Long, CompletableFuture<JsonNode>> guarded by ReadWriteLock + AtomicReference
     /// Pending request id → response sender.
     pending: Arc<RwLock<HashMap<u64, oneshot::Sender<Result<Value, Value>>>>>,
     /// Cached diagnostics per file path.
     diagnostics_cache: Arc<RwLock<HashMap<PathBuf, Vec<Diagnostic>>>>,
+    // Like Java: BufferedWriter in synchronized block, shared via AtomicReference for async tasks
     /// Writer half of the server's stdin (behind Mutex for Send safety).
     writer: Arc<Mutex<BufWriter<tokio::process::ChildStdin>>>,
+    // Like Java: Process handle in synchronized block for safe cross-thread access
     /// Handle to the spawned server process.
     child: Mutex<Child>,
+    // Like Java: Optional<Future<?>> in synchronized block — may be Some(active task) or None
     /// Handle to the background reader task.
     reader_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The project root URI used during initialize.
     #[allow(dead_code)]
     root_uri: String,
+    // Like Java: ConcurrentHashMap<Path, DocumentState> via ReadWriteLock + AtomicReference
     /// Tracks open documents for proper didOpen/didChange versioning.
     opened_documents: Arc<RwLock<HashMap<PathBuf, OpenDocumentState>>>,
 }
 
+// Like Java: class method implementations (methods defined on the struct type)
 impl LspClient {
+    // Like Java: static CompletableFuture<LspClient> start(...) — async factory method, returns impl Future
     /// Spawn a language server and perform the initialize handshake.
     pub async fn start(
         config: &super::registry::LspServerConfig,
         project_root: &Path,
         language_id: &str,
     ) -> Result<Self> {
+        // Like Java: new ProcessBuilder("rust-analyzer").redirectErrorStream(...).start()
         let mut child = Command::new(&config.command)
             .args(&config.args)
             .stdin(std::process::Stdio::piped())
@@ -91,6 +102,8 @@ impl LspClient {
             .take()
             .context("Failed to open LSP server stdout")?;
 
+        // Like Java: wrapping BufferedWriter in synchronized + AtomicReference for async task sharing
+        // Like Java: new ConcurrentHashMap<>() wrapped in ReadWriteLock + AtomicReference
         let writer = Arc::new(Mutex::new(BufWriter::new(stdin)));
         let pending: Arc<RwLock<HashMap<u64, oneshot::Sender<Result<Value, Value>>>>> =
             Arc::new(RwLock::new(HashMap::new()));
@@ -116,9 +129,11 @@ impl LspClient {
         // response is actually consumed.
         let reader_pending = pending.clone();
         let reader_diags = diagnostics_cache.clone();
+        // Like Java: ExecutorService.submit(() -> { ... }) — runs background async task, JoinHandle ≈ Future<?>
         let reader_handle = tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             loop {
+                // Like Java: switch expression with exhaustive pattern matching — compiler enforces all variants handled
                 match jsonrpc::read_message(&mut reader).await {
                     Ok(msg) => {
                         Self::dispatch_message(msg, &reader_pending, &reader_diags).await;
@@ -130,9 +145,11 @@ impl LspClient {
                 }
             }
         });
+        // Like Java: synchronized(readerHandle) { readerHandle = Some(task); } — await acquires Mutex async
         *client.reader_handle.lock().await = Some(reader_handle);
 
         // Perform initialize handshake.
+        // Like Java: ObjectMapper.readTree("{...}") — serde_json::Value ≈ Jackson JsonNode
         let init_params = json!({
             "processId": std::process::id(),
             "rootUri": root_uri,
@@ -153,6 +170,7 @@ impl LspClient {
             }
         });
 
+        // Like Java: future.get() with timeout — .await suspends the async task until the call completes
         let _init_result = client
             .send_request("initialize", Some(init_params))
             .await
@@ -231,6 +249,7 @@ impl LspClient {
     /// Sync a document with the server, using didOpen for first open and didChange for updates.
     /// This is the preferred method for notifying the server about file changes.
     pub async fn sync_document(&self, path: &Path, content: &str, language_id: &str) -> Result<()> {
+        // Like Java: switch on enum result — exhaustive match, compiler ensures all cases covered
         match Self::next_sync_action(&self.opened_documents, path, language_id).await {
             DocumentSyncAction::DidOpen => {
                 self.did_open(path, content, language_id).await?;
@@ -271,6 +290,7 @@ impl LspClient {
         let _ = child.kill().await;
 
         // Abort the reader task.
+        // Like Java: Optional.ifPresent(handle -> handle.abort()) — pattern-destructure Option<JoinHandle>
         if let Some(handle) = self.reader_handle.lock().await.take() {
             handle.abort();
         }
@@ -289,6 +309,7 @@ impl LspClient {
     ) -> DocumentSyncAction {
         let mut opened = opened_documents.write().await;
 
+        // Like Java: map.computeIfPresent(key, (k, v) -> { v.version++; return v; }) — update in place
         if let Some(state) = opened.get_mut(path) {
             state.version += 1;
             return DocumentSyncAction::DidChange {
@@ -307,6 +328,7 @@ impl LspClient {
         DocumentSyncAction::DidOpen
     }
 
+    // Like Java: CompletableFuture<JsonNode> send(String method, Optional<JsonNode> params) — async fn = returns Future
     /// Send a JSON-RPC request and wait for the response (30s timeout).
     async fn send_request(&self, method: &str, params: Option<Value>) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -318,12 +340,14 @@ impl LspClient {
             params,
         };
 
+        // Like Java: CompletableFuture pair — oneshot is a single-use mpsc channel for request/response
         let (tx, rx) = oneshot::channel();
         {
             let mut pending = self.pending.write().await;
             pending.insert(id, tx);
         }
 
+        // Like Java: ObjectMapper.writeValueAsBytes(request) — Jackson serialization to byte array
         let body = serde_json::to_vec(&request)?;
         let msg = jsonrpc::encode(&body);
 
@@ -342,6 +366,7 @@ impl LspClient {
         Ok(response)
     }
 
+    // Like Java: CompletableFuture<Void> notify(String, Optional<JsonNode>) — fire-and-forget, no response expected
     /// Send a JSON-RPC notification (no response expected).
     async fn send_notification(&self, method: &str, params: Option<Value>) -> Result<()> {
         let notification = jsonrpc::Notification {
@@ -360,6 +385,7 @@ impl LspClient {
         Ok(())
     }
 
+    // Like Java: static void dispatch(JsonNode, ConcurrentHashMap, ConcurrentHashMap) — routes via id/method fields
     /// Dispatch a received message to the appropriate handler.
     async fn dispatch_message(
         msg: Value,
@@ -367,9 +393,11 @@ impl LspClient {
         diagnostics_cache: &RwLock<HashMap<PathBuf, Vec<Diagnostic>>>,
     ) {
         // Check if it's a response (has "id" and "result" or "error").
+        // Like Java: jsonNode.get("id").map(JsonNode::asLong).ifPresent(id -> ...) — Optional chaining
         if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
             let mut pending = pending.write().await;
             if let Some(tx) = pending.remove(&id) {
+                // Like Java: ternary via Optional — response has "result" (Ok) or "error" (Err)
                 let result = if let Some(result) = msg.get("result") {
                     Ok(result.clone())
                 } else if let Some(e) = msg.get("error") {
@@ -383,6 +411,7 @@ impl LspClient {
         }
 
         // Check if it's a notification.
+        // Like Java: Optional<String> chain — check if message is a notification by extracting "method" field
         if let Some(method) = msg.get("method").and_then(|v| v.as_str()) {
             if method == "textDocument/publishDiagnostics" {
                 if let Some(params) = msg.get("params") {
@@ -393,11 +422,13 @@ impl LspClient {
         }
     }
 
+    // Like Java: static void handleDiagnostics(JsonNode, ConcurrentHashMap) — async handler parses and caches
     /// Parse and cache `textDocument/publishDiagnostics` notifications.
     async fn handle_diagnostics(
         params: &Value,
         diagnostics_cache: &RwLock<HashMap<PathBuf, Vec<Diagnostic>>>,
     ) {
+        // Like Java: switch on Optional<String> — extract URI string or return early if absent
         let uri = match params.get("uri").and_then(|v| v.as_str()) {
             Some(u) => u,
             None => return,
@@ -408,6 +439,7 @@ impl LspClient {
 
         let display_path = file_path.display().to_string();
 
+        // Like Java: ArrayList<Diagnostic> — Vec is a growable array, type inferred from collect() on iterator chain
         let diagnostics: Vec<Diagnostic> = params
             .get("diagnostics")
             .and_then(|v| v.as_array())
@@ -467,6 +499,7 @@ impl LspClient {
             })
             .unwrap_or_default();
 
+        // Like Java: writeLock.lock() — acquires exclusive write lock asynchronously, released at scope end
         let mut cache = diagnostics_cache.write().await;
         if diagnostics.is_empty() {
             cache.remove(&file_path);
@@ -645,8 +678,7 @@ mod tests {
 
     #[tokio::test]
     async fn sync_action_uses_did_open_then_did_change_versions() {
-        let opened: RwLock<HashMap<PathBuf, OpenDocumentState>> =
-            RwLock::new(HashMap::new());
+        let opened: RwLock<HashMap<PathBuf, OpenDocumentState>> = RwLock::new(HashMap::new());
         let path = PathBuf::from("/tmp/test.rs");
 
         let first = LspClient::next_sync_action(&opened, &path, "rust").await;

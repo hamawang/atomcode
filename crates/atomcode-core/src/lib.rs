@@ -14,12 +14,12 @@ pub mod input_history;
 pub mod lsp;
 pub mod mcp;
 pub mod notify;
+pub mod plugin;
 pub mod pricing;
 pub mod provider;
 pub mod self_update;
 pub mod semantic;
 pub mod session;
-pub mod plugin;
 pub mod skill;
 pub mod stream;
 pub mod telemetry_bootstrap;
@@ -27,6 +27,7 @@ pub mod tool;
 pub mod turn;
 pub mod version_check;
 
+// Like Java: public static final String
 /// User-Agent identifier for every outbound HTTP request the app makes.
 ///
 /// Lowercase `atomcode/<version>` is deliberate. The LLM gateway at

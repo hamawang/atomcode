@@ -2,16 +2,22 @@
 //!
 //! Roll when current segment reaches **500 events OR 512 KB**.
 
+// Like Java public static final int: max events before segment roll
 pub const MAX_EVENTS_PER_SEGMENT: u32 = 500;
+// Like Java public static final long: max bytes before segment roll (512 KB)
 pub const MAX_BYTES_PER_SEGMENT: u64 = 512 * 1024;
 
+// Like Java public static final int: max segment files on disk
 pub const MAX_SEGMENT_FILES: usize = 50;
+// Like Java public static final long: max total bytes on disk (5 MB)
 pub const MAX_TOTAL_BYTES: u64 = 5 * 1024 * 1024;
 
+// Like Java static method: pure logic — decide if current segment should roll
 pub fn should_roll(events_in_segment: u32, bytes_in_segment: u64) -> bool {
     events_in_segment >= MAX_EVENTS_PER_SEGMENT || bytes_in_segment >= MAX_BYTES_PER_SEGMENT
 }
 
+// Like Java static method: pure logic — check if disk capacity exceeded
 pub fn over_cap(segment_count: usize, total_bytes: u64) -> bool {
     segment_count > MAX_SEGMENT_FILES || total_bytes > MAX_TOTAL_BYTES
 }

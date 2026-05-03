@@ -1,5 +1,6 @@
 use super::*;
 
+// Like Java: class methods / implements (AgentLoop prompt builder)
 impl AgentLoop {
     // NOTE: the per-turn dynamic reminder mechanism (a string injected
     // before each LLM turn containing CURRENT TASK + prev edited files)
@@ -7,6 +8,7 @@ impl AgentLoop {
     // reflection checkpoint instead — see
     // `agent::discipline::reflection_prompt`.
 
+    // Like Java: String buildSystemPrompt() — assembles full system prompt from multiple sources
     pub(crate) fn build_system_prompt(&mut self) -> String {
         // Dynamic rules: select prompt sections based on task type.
         // If user has a custom system_prompt in config, use that instead (override).
@@ -64,9 +66,15 @@ impl AgentLoop {
         // Persistent memory
         {
             use crate::config::memory::MemoryStore;
-            let wd = self.turn_runner.context.working_dir.try_read()
-                .map(|g| g.clone()).unwrap_or_default();
-            let project_name = wd.file_name()
+            let wd = self
+                .turn_runner
+                .context
+                .working_dir
+                .try_read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let project_name = wd
+                .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "project".to_string());
             let global = MemoryStore::global();

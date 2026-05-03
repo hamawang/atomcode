@@ -13,6 +13,7 @@
 ///
 /// `tool_name` selects a specialized extractor when available (e.g. `edit_file`
 /// which may contain unescaped source code in `old_string`/`new_string`).
+// Like Java: static method (public utility)
 pub fn repair_tool_args(tool_name: &str, args: &str) -> String {
     // Fast path: already valid JSON.
     if serde_json::from_str::<serde_json::Value>(args).is_ok() {
@@ -53,6 +54,7 @@ pub fn repair_tool_args(tool_name: &str, args: &str) -> String {
 /// - Unquoted keys
 /// - Missing commas between key-value pairs
 /// - Markdown code fences
+// Like Java: static method (public utility)
 pub fn repair_json(s: &str) -> String {
     let mut result = s.to_string();
 
@@ -224,6 +226,7 @@ pub fn repair_json(s: &str) -> String {
 
 /// Last-resort: extract ALL key-value pairs from malformed JSON by string matching.
 /// Tool-agnostic — no hardcoded field lists. Finds any `"key": "value"` or `key: value` pattern.
+// Like Java: static method (public utility)
 pub fn extract_json_fields(s: &str) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     let chars: Vec<char> = s.chars().collect();
@@ -347,6 +350,7 @@ pub fn extract_json_fields(s: &str) -> serde_json::Value {
 /// Specialized parser for edit_file arguments when JSON parsing fails.
 /// Models often generate old_string/new_string with unescaped quotes/newlines.
 /// This parser uses the known field order to extract content by position.
+// Like Java: static method (public utility) — returns Optional<JsonValue>
 pub fn extract_edit_file_args(raw: &str) -> Option<serde_json::Value> {
     let fp_marker = raw.find("\"file_path\"")?;
     let old_marker = raw.find("\"old_string\"")?;
@@ -396,6 +400,7 @@ pub fn extract_edit_file_args(raw: &str) -> Option<serde_json::Value> {
     }))
 }
 
+// Like Java: private static helper method
 fn unescape_field_value(raw: &str) -> String {
     let t = raw.trim().trim_end_matches(',').trim();
     let inner = if t.starts_with('"') { &t[1..] } else { t };
@@ -407,6 +412,7 @@ fn unescape_field_value(raw: &str) -> String {
         .replace("\\\\", "\\")
 }
 
+// Like Java: private static helper method
 fn unescape_field_value_end(raw: &str) -> String {
     let t = raw.trim();
     let inner = if t.starts_with('"') { &t[1..] } else { t };

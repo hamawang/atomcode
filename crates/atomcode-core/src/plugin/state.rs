@@ -3,41 +3,57 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+// Like Java: @Data + Jackson annotations (serde for JSON persistence)
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Like Java: POJO representing the marketplaces.json state file
 pub struct MarketplacesFile {
     pub version: u32,
     #[serde(default)]
+    // Like Java: TreeMap<String, MarketplaceEntry> (sorted by key)
     pub marketplaces: BTreeMap<String, MarketplaceEntry>,
 }
 
+// Like Java: default constructor / factory for versioned state file
 impl Default for MarketplacesFile {
     fn default() -> Self {
-        Self { version: 1, marketplaces: BTreeMap::new() }
+        Self {
+            version: 1,
+            marketplaces: BTreeMap::new(),
+        }
     }
 }
 
+// Like Java: @Data POJO representing a single marketplace entry in state
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketplaceEntry {
     pub source: String,
     pub added_at: String,
     pub git_commit: String,
     #[serde(default)]
+    // Like Java: List<String> (JSON array, default = empty list)
     pub plugins: Vec<String>,
 }
 
+// Like Java: @Data POJO representing the installed_plugins.json state file
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledPluginsFile {
     pub version: u32,
     #[serde(default)]
+    // Like Java: TreeMap<String, InstalledPluginEntry> (sorted by plugin key)
     pub plugins: BTreeMap<String, InstalledPluginEntry>,
 }
 
+// Like Java: default constructor (empty map, version=1)
 impl Default for InstalledPluginsFile {
     fn default() -> Self {
-        Self { version: 1, plugins: BTreeMap::new() }
+        Self {
+            version: 1,
+            plugins: BTreeMap::new(),
+        }
     }
 }
 
+// Like Java: @Data POJO representing a single installed plugin entry
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledPluginEntry {
     pub marketplace: String,
@@ -47,41 +63,49 @@ pub struct InstalledPluginEntry {
     pub installed_at: String,
 }
 
+// Like Java: method returning Result (checked exception, defaults on missing file)
 pub fn load_marketplaces_file(path: &Path) -> Result<MarketplacesFile> {
     if !path.exists() {
         return Ok(MarketplacesFile::default());
     }
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("read {}", path.display()))?;
-    let parsed: MarketplacesFile = serde_json::from_str(&raw)
-        .with_context(|| format!("parse {}", path.display()))?;
+    let raw = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    // Like Java: Jackson ObjectMapper.readValue() — deserialize JSON to POJO
+    let parsed: MarketplacesFile =
+        serde_json::from_str(&raw).with_context(|| format!("parse {}", path.display()))?;
     Ok(parsed)
 }
 
+// Like Java: method returning Result (checked exception for IO/write operations)
 pub fn save_marketplaces_file(path: &Path, file: &MarketplacesFile) -> Result<()> {
+    // Like Java: if (parent != null) { parent.mkdirs(); } — Optional null check
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).ok();
     }
+    // Like Java: Jackson ObjectMapper.writeValueAsString() — serialize POJO to JSON
     let raw = serde_json::to_string_pretty(file)?;
     std::fs::write(path, raw)?;
     Ok(())
 }
 
+// Like Java: method returning Result (checked exception, defaults on missing file)
 pub fn load_installed_plugins_file(path: &Path) -> Result<InstalledPluginsFile> {
     if !path.exists() {
         return Ok(InstalledPluginsFile::default());
     }
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("read {}", path.display()))?;
-    let parsed: InstalledPluginsFile = serde_json::from_str(&raw)
-        .with_context(|| format!("parse {}", path.display()))?;
+    let raw = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    // Like Java: Jackson ObjectMapper.readValue() — deserialize JSON
+    let parsed: InstalledPluginsFile =
+        serde_json::from_str(&raw).with_context(|| format!("parse {}", path.display()))?;
     Ok(parsed)
 }
 
+// Like Java: method returning Result (checked exception for write ops)
 pub fn save_installed_plugins_file(path: &Path, file: &InstalledPluginsFile) -> Result<()> {
+    // Like Java: if (parent != null) { parent.mkdirs(); }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).ok();
     }
+    // Like Java: Jackson ObjectMapper.writerWithDefaultPrettyPrinter().writeValueAsString()
     let raw = serde_json::to_string_pretty(file)?;
     std::fs::write(path, raw)?;
     Ok(())

@@ -118,7 +118,8 @@ async fn validate_write_check(
 
     // Notify LSP that file changed (if LSP is enabled).
     let path = std::path::Path::new(file_path);
-    ctx.notify_lsp_file_changed(path, &validated.fixed_content).await;
+    ctx.notify_lsp_file_changed(path, &validated.fixed_content)
+        .await;
 
     // 4. Post-write syntax check (needs file on disk)
     let syntax_warn = auto_fix::post_edit_syntax_check(file_path).await;
@@ -151,8 +152,10 @@ async fn validate_write_check(
     }
 }
 
+// Like Java: a stateless singleton service class
 pub struct EditFileTool;
 
+// Like Java: @Data DTO class with optional fields
 #[derive(Deserialize)]
 struct EditFileArgs {
     file_path: String,
@@ -175,10 +178,12 @@ struct EditFileArgs {
     end_line: Option<usize>,
     /// Multi-edit mode: apply multiple edits to different regions in one call.
     /// Mutually exclusive with single-edit fields (old_string/new_string/start_line/end_line).
+    // Like Java: Optional<List<SingleEdit>> — null means single-edit mode
     #[serde(default)]
     edits: Option<Vec<SingleEdit>>,
 }
 
+// Like Java: @Data DTO for a single edit within a multi-edit batch
 #[derive(Deserialize)]
 struct SingleEdit {
     #[serde(default, deserialize_with = "deserialize_lenient_usize")]
@@ -190,7 +195,9 @@ struct SingleEdit {
     new_string: String,
 }
 
+// Like Java: @Override with @Async — implements Tool interface
 #[async_trait]
+// Like Java: class EditFileTool implements Tool
 impl Tool for EditFileTool {
     // ── INVARIANT (2026-04-16): edit_file schema MUST expose both modes ──
     // Line mode (start_line/end_line) and text mode (old_string) must BOTH
@@ -253,9 +260,10 @@ impl Tool for EditFileTool {
         };
 
         if super::is_sensitive_input_path(&parsed.file_path) {
-            return ApprovalRequirement::RequireApproval(
-                format!("Editing sensitive system path: {}", parsed.file_path),
-            );
+            return ApprovalRequirement::RequireApproval(format!(
+                "Editing sensitive system path: {}",
+                parsed.file_path
+            ));
         }
 
         ApprovalRequirement::AutoApprove
@@ -985,9 +993,15 @@ impl EditFileTool {
                 edit_count, file_path, summary_parts.join(", "), short_name),
             success: true,
         };
-        let (result, _final_content) =
-            validate_write_check(&new_content, file_path, &all_new_strings, content, result, ctx)
-                .await?;
+        let (result, _final_content) = validate_write_check(
+            &new_content,
+            file_path,
+            &all_new_strings,
+            content,
+            result,
+            ctx,
+        )
+        .await?;
         Ok(result)
     }
 }
@@ -1559,7 +1573,10 @@ mod security_tests {
         })
         .to_string();
 
-        assert!(matches!(tool.approval(&args), ApprovalRequirement::AutoApprove));
+        assert!(matches!(
+            tool.approval(&args),
+            ApprovalRequirement::AutoApprove
+        ));
     }
 
     #[test]

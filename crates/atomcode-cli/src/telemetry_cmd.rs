@@ -1,14 +1,16 @@
 //! `atomcode telemetry ...` subcommands.
 
-use anyhow::Result;
+// Like Java utility import: Arc = thread-safe shared reference, Duration = time measurement
+use std::sync::Arc;
+use std::time::Duration;
+use anyhow::Result; // Like Java: checked exception (anyhow::Result = flexible error type)
 use atomcode_telemetry::{
     config::{resolve, ProcessEnv, TelemetryConfig},
     queue::Queue,
     CliOverride, Event, Telemetry, TelemetryState,
 };
-use std::sync::Arc;
-use std::time::Duration;
 
+// Like Java public method: prints telemetry status to stdout
 pub fn status(atomcode_dir: &std::path::Path, cfg: &TelemetryConfig) -> Result<()> {
     let resolved = resolve(
         cfg,
@@ -16,6 +18,7 @@ pub fn status(atomcode_dir: &std::path::Path, cfg: &TelemetryConfig) -> Result<(
         atomcode_dir.to_path_buf(),
         &ProcessEnv,
     );
+    // Like Java switch expression (exhaustive on TelemetryState enum)
     match &resolved.state {
         TelemetryState::Enabled => println!("Telemetry: enabled"),
         TelemetryState::Disabled(r) => println!("Telemetry: disabled (reason: {})", r),
@@ -47,9 +50,7 @@ pub fn status(atomcode_dir: &std::path::Path, cfg: &TelemetryConfig) -> Result<(
     // Enrich with persistent health counters if available.
     let health_path = atomcode_dir.join("telemetry/health.json");
     if let Ok(json) = std::fs::read_to_string(&health_path) {
-        if let Ok(h) =
-            serde_json::from_str::<atomcode_telemetry::CountersSnapshot>(&json)
-        {
+        if let Ok(h) = serde_json::from_str::<atomcode_telemetry::CountersSnapshot>(&json) {
             let last_post = if h.last_post_unix_ms == 0 {
                 "never".to_string()
             } else {
@@ -85,12 +86,14 @@ pub fn status(atomcode_dir: &std::path::Path, cfg: &TelemetryConfig) -> Result<(
     Ok(())
 }
 
+// Like Java public method: writes enabled=true to config.toml [telemetry] section
 pub fn enable(cfg_path: &std::path::Path) -> Result<()> {
-    write_flag(cfg_path, true)?;
+    write_flag(cfg_path, true)?; // Like Java: throw on error (the ? operator)
     println!("Telemetry enabled.");
     Ok(())
 }
 
+// Like Java: returns CompletableFuture (async fn); Arc<Telemetry> = shared thread-safe ref
 pub async fn disable(cfg_path: &std::path::Path, tel: &Arc<Telemetry>) -> Result<()> {
     // Goodbye event: fire only if currently enabled (not flapping disable→disable).
     if tel.is_enabled() {
@@ -98,9 +101,9 @@ pub async fn disable(cfg_path: &std::path::Path, tel: &Arc<Telemetry>) -> Result
         // Give the background sender a moment to write the event to disk.
         // Shutdown just blocks on the in-memory drain + force-rolls the segment;
         // the actual POST may happen on this run or the next (queued).
-        tel.shutdown(Duration::from_millis(500)).await;
+        tel.shutdown(Duration::from_millis(500)).await; // Like Java: await CompletableFuture
     }
-    write_flag(cfg_path, false)?;
+    write_flag(cfg_path, false)?; // Like Java: throw on error
     println!(
         "Telemetry disabled. Queued events retained for 7 days \
          (use `telemetry clear` to remove)."
@@ -108,15 +111,16 @@ pub async fn disable(cfg_path: &std::path::Path, tel: &Arc<Telemetry>) -> Result
     Ok(())
 }
 
+// Like Java public method: reads queued telemetry events from disk and dumps them
 pub fn dump(atomcode_dir: &std::path::Path, last: usize, pretty: bool) -> Result<()> {
     let qdir = atomcode_dir.join("telemetry/queue");
     if !qdir.exists() {
         println!("(no queued events)");
         return Ok(());
     }
-    let q = Queue::open(qdir)?;
+    let q = Queue::open(qdir)?; // Like Java: throw on error
     let segs = q.ready_segments_sorted()?;
-    let mut all_lines: Vec<String> = Vec::new();
+    let mut all_lines: Vec<String> = Vec::new(); // Like Java ArrayList<String>
     for p in segs {
         let c = std::fs::read_to_string(&p)?;
         for l in c.lines() {
@@ -153,6 +157,7 @@ pub fn clear(atomcode_dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+// Like Java private helper: toggles enabled flag in config.toml's [telemetry] section
 fn write_flag(cfg_path: &std::path::Path, enabled: bool) -> Result<()> {
     let mut doc = if cfg_path.exists() {
         let s = std::fs::read_to_string(cfg_path)?;

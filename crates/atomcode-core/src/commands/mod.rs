@@ -28,7 +28,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// A single custom command parsed from a `.md` template file.
+// Like Java Lombok @Data: auto-generates Debug, Clone
 #[derive(Debug, Clone)]
+// Like Java class: CustomCommand (data class for slash-command definition)
 pub struct CustomCommand {
     pub name: String,
     pub description: String,
@@ -39,7 +41,9 @@ pub struct CustomCommand {
 }
 
 /// Whether a custom command expects arguments from the user.
+// Like Java Lombok @Data: auto-generates Debug, Clone, PartialEq
 #[derive(Debug, Clone, PartialEq)]
+// Like Java enum: ArgsRequirement (Required / Optional / None)
 pub enum ArgsRequirement {
     Required,
     Optional,
@@ -49,10 +53,12 @@ pub enum ArgsRequirement {
 /// In-memory registry of all custom commands discovered from global +
 /// project-level directories. Project commands override global ones when
 /// names collide (loaded second).
+// Like Java class: CustomCommandRegistry (service class with HashMap<String, CustomCommand>)
 pub struct CustomCommandRegistry {
-    commands: HashMap<String, CustomCommand>,
+    commands: HashMap<String, CustomCommand>, // Like Java HashMap<String, CustomCommand>
 }
 
+// Like Java class method: CustomCommandRegistry operations
 impl CustomCommandRegistry {
     /// Scan both global (`~/.atomcode/commands/`) and project-level
     /// (`<project_root>/.atomcode/commands/`) directories, merging results.
@@ -62,7 +68,11 @@ impl CustomCommandRegistry {
         let mut commands = HashMap::new();
         // Global first — project overrides on second pass.
         Self::load_from_dir(&config_dir.join("commands"), None, &mut commands);
-        Self::load_from_dir(&project_root.join(".atomcode/commands"), None, &mut commands);
+        Self::load_from_dir(
+            &project_root.join(".atomcode/commands"),
+            None,
+            &mut commands,
+        );
         // Plugin layer
         for assets in crate::plugin::loader::iter_installed_plugin_assets() {
             Self::load_from_dir(&assets.commands_dir(), Some(&assets.plugin), &mut commands);
@@ -105,14 +115,14 @@ impl CustomCommandRegistry {
         }
     }
 
-    fn parse_command_file(path: &Path) -> Option<CustomCommand> {
-        let content = std::fs::read_to_string(path).ok()?;
+    fn parse_command_file(path: &Path) -> Option<CustomCommand> { // Like Java Optional<CustomCommand>
+        let content = std::fs::read_to_string(path).ok()?; // Like Java: throw on error (? propagates None)
         let (frontmatter, template) = Self::split_frontmatter(&content)?;
         let name = Self::extract_field(&frontmatter, "name")?;
         let description = Self::extract_field(&frontmatter, "description")
             .unwrap_or_else(|| format!("Custom command: {}", name));
         let args_str = Self::extract_field(&frontmatter, "args").unwrap_or_else(|| "none".into());
-        let args_requirement = match args_str.as_str() {
+        let args_requirement = match args_str.as_str() { // Like Java switch expression (exhaustive)
             "required" => ArgsRequirement::Required,
             "optional" => ArgsRequirement::Optional,
             _ => ArgsRequirement::None,
@@ -370,11 +380,7 @@ mod tests {
     fn parse_file_without_name_returns_none() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("noname.md");
-        std::fs::write(
-            &path,
-            "---\ndescription: Missing name field\n---\nTemplate",
-        )
-        .unwrap();
+        std::fs::write(&path, "---\ndescription: Missing name field\n---\nTemplate").unwrap();
         assert!(CustomCommandRegistry::parse_command_file(&path).is_none());
     }
 

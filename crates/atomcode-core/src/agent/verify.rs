@@ -8,9 +8,11 @@
 
 use super::*;
 
+// Like Java: class methods / implements (AgentLoop verification — auto lint/check)
 impl AgentLoop {
     /// Check if the model should verify its changes before finishing.
     /// Returns true if: edits were made AND no bash/build command was run AFTER the last edit.
+    // Like Java: boolean predicate — checks if build/test was run after edits
     #[allow(dead_code)]
     pub(crate) fn should_verify(&self) -> bool {
         if self.files_edited_this_turn.is_empty() {
@@ -71,6 +73,7 @@ impl AgentLoop {
     // ────────────────────────────────────────────────────────────────────────
     /// Inject a verification prompt into the conversation as a user message,
     /// forcing the model to check its work before declaring success.
+    // Like Java: injects system reminder (side-effect on conversation)
     #[allow(dead_code)]
     pub(crate) fn inject_verify_prompt(&mut self) {
         let files = self.files_edited_this_turn.join(", ");

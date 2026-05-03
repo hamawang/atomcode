@@ -263,9 +263,7 @@ fn make_runner(
         recently_edited_files: Vec::new(),
         recent_calls: Vec::new(),
         file_read_counts: std::collections::HashMap::new(),
-        hook_executor: std::sync::Arc::new(
-            crate::hook::executor::HookExecutor::empty()
-        ),
+        hook_executor: std::sync::Arc::new(crate::hook::executor::HookExecutor::empty()),
     }
 }
 
@@ -918,7 +916,9 @@ async fn test_tool_result_content_in_llm_context() {
 async fn test_multiple_tool_calls_results_in_context() {
     let mut tools = ToolRegistry::new();
     tools.register(Box::new(EchoTool { name: "grep" })).await;
-    tools.register(Box::new(EchoTool { name: "read_file" })).await;
+    tools
+        .register(Box::new(EchoTool { name: "read_file" }))
+        .await;
 
     // Provider returns two tool calls in sequence
     let provider = MockProvider {
@@ -1104,11 +1104,17 @@ async fn test_empty_turn_reminder_is_noop() {
 async fn test_tool_registry_stable_order() {
     let mut registry = ToolRegistry::new();
     // Register in reverse alphabetical order
-    registry.register(Box::new(EchoTool { name: "write_file" })).await;
+    registry
+        .register(Box::new(EchoTool { name: "write_file" }))
+        .await;
     registry.register(Box::new(EchoTool { name: "bash" })).await;
-    registry.register(Box::new(EchoTool { name: "read_file" })).await;
+    registry
+        .register(Box::new(EchoTool { name: "read_file" }))
+        .await;
     registry.register(Box::new(EchoTool { name: "grep" })).await;
-    registry.register(Box::new(EchoTool { name: "edit_file" })).await;
+    registry
+        .register(Box::new(EchoTool { name: "edit_file" }))
+        .await;
 
     let defs = registry.get_definitions().await;
     let names: Vec<&str> = defs.iter().map(|d| d.name).collect();
@@ -1345,9 +1351,7 @@ mod telemetry_tests {
             recently_edited_files: Vec::new(),
             recent_calls: Vec::new(),
             file_read_counts: std::collections::HashMap::new(),
-            hook_executor: std::sync::Arc::new(
-                crate::hook::executor::HookExecutor::empty()
-            ),
+            hook_executor: std::sync::Arc::new(crate::hook::executor::HookExecutor::empty()),
         };
         (runner, captured)
     }

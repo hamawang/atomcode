@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::agent::TurnStopReason;
 use crate::config::NotificationConfig;
 
+// Like Java: class TurnNotification (immutable event DTO — record)
 #[derive(Debug, Clone)]
 pub struct TurnNotification<'a> {
     pub duration: Duration,
@@ -18,6 +19,7 @@ pub struct TurnNotification<'a> {
     pub working_dir: Option<&'a Path>,
 }
 
+// Like Java: class ApprovalNotification (immutable event DTO — record)
 #[derive(Debug, Clone)]
 pub struct ApprovalNotification<'a> {
     pub tool_name: &'a str,
@@ -25,6 +27,7 @@ pub struct ApprovalNotification<'a> {
     pub working_dir: Option<&'a Path>,
 }
 
+// Like Java: sealed class NotificationEvent (sum type / variant dispatch)
 #[derive(Debug, Clone)]
 pub enum NotificationEvent<'a> {
     ApprovalNeeded(ApprovalNotification<'a>),

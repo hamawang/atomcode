@@ -3,9 +3,12 @@ pub mod executor;
 pub mod json_config;
 
 use serde::{Deserialize, Serialize};
+// Like Java: serde_json::Value — Rust's dynamic JSON type, equivalent to Jackson's JsonNode / Gson's JsonElement for arbitrary JSON data
 use serde_json::Value;
 
 /// Events in the agent lifecycle that can trigger hooks.
+// Like Java: enum — Rust enum with #[derive(Serialize, Deserialize)] for JSON ser/de, equivalent to Jackson annotations on a Java enum
+// Like Java: #[serde(rename_all = "snake_case")] — Rust attribute macro, similar to @JsonNaming in Jackson
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {
@@ -22,6 +25,9 @@ pub enum HookEvent {
 }
 
 /// A single hook definition from the user's configuration.
+// Like Java: struct — configuration POJO with #[derive(Serialize, Deserialize)], equivalent to Jackson-annotated Java DTO
+// Like Java: Option<String> — nullable field, Rust's safe alternative to Java's @Nullable String
+// Like Java: Option<std::path::PathBuf> — nullable path field, equivalent to Java's @Nullable Path
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HookConfig {
     pub event: HookEvent,
@@ -50,6 +56,7 @@ fn default_timeout_ms() -> u64 {
 /// CC-compatible payload sent to a `UserPromptSubmit` hook over stdin
 /// (serialized as JSON). Field names match Claude Code's spec verbatim so
 /// existing CC plugin scripts work unchanged.
+// Like Java: struct — DTO with String fields, equivalent to a Java record class used for JSON serialization
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserPromptSubmitPayload {
     pub session_id: String,
@@ -59,6 +66,7 @@ pub struct UserPromptSubmitPayload {
 }
 
 /// Result of running all `UserPromptSubmit` hooks for a single user message.
+// Like Java: enum — Rust enum with variant data, equivalent to Java sealed class hierarchy (since Java 17) where each variant is a subclass carrying different fields
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserPromptHookResult {
     /// All hooks passed without modifying or blocking the prompt.
@@ -73,6 +81,7 @@ pub enum UserPromptHookResult {
 /// Internal: parsed shape of a single hook's stdout payload (CC spec).
 /// We only deserialize the fields we act on; CC adds more keys in newer
 /// versions and we ignore them by default.
+// Like Java: struct — DTO with #[serde(default)] ensuring missing JSON fields default (like Jackson's @JsonInclude.Include.NON_NULL counterpart)
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
 pub(crate) struct UserPromptSubmitOutput {
@@ -86,6 +95,7 @@ pub(crate) struct UserPromptSubmitOutput {
     pub hook_specific_output: Option<UserPromptHookSpecific>,
 }
 
+// Like Java: struct — nested DTO with #[serde(default)], equivalent to Jackson's @JsonInclude settings in a Java DTO
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
 pub(crate) struct UserPromptHookSpecific {
@@ -95,6 +105,7 @@ pub(crate) struct UserPromptHookSpecific {
 }
 
 /// Result returned by a pre-tool-use hook to control tool execution.
+// Like Java: enum with #[serde(tag = "action")] — Rust's tagged enum serialization, equivalent to Jackson's @JsonTypeInfo with @JsonSubTypes for polymorphic JSON deserialization
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum PreHookResult {
@@ -103,10 +114,13 @@ pub enum PreHookResult {
     /// Block the tool call with a reason shown to the user/agent.
     Block { reason: String },
     /// Allow the tool call but replace its arguments.
+    // Like Java: Value — serde_json::Value, equivalent to Jackson's JsonNode for dynamic JSON manipulation
     Modify { args: Value },
 }
 
 /// Context passed to a hook command via stdin as JSON.
+// Like Java: struct — context DTO with serde_json::Value fields (equivalent to Jackson's JsonNode for dynamic JSON)
+// Like Java: Option<String> fields — nullable fields, Rust's safe alternative to @Nullable
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HookContext {
     /// The event name that triggered this hook (e.g. `"pre_tool_use"`).

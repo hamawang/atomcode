@@ -46,6 +46,7 @@ use std::time::Duration;
 use super::{Renderer, UiLine};
 
 /// Commands sent to the render worker thread.
+// Like Java: sealed interface / enum (each variant is a command message with optional payload)
 enum RenderCmd {
     Line(UiLine),
     Flush,
@@ -76,6 +77,7 @@ enum RenderCmd {
     },
 }
 
+// Like Java: enum (simple discriminant enum — lifecycle operation types)
 #[derive(Debug, Clone, Copy)]
 enum AckOp {
     Reset,
@@ -89,10 +91,14 @@ enum AckOp {
 /// Implements the `Renderer` trait so the event loop can use it as a
 /// drop-in replacement for `AnsiRenderer` / `PlainRenderer` — the wire
 /// protocol is the same `UiLine` enum.
+// Like Java: class (Proxy / Facade pattern — delegates to a background thread via message channel)
+// Like Java: mpsc::Sender = BlockingQueue.offer() (non-blocking send end of channel)
 pub struct TaskRenderer {
+    // Like Java: BlockingQueue<RenderCmd> (mpsc::channel = Java's LinkedBlockingQueue / ArrayBlockingQueue)
     cmd_tx: mpsc::Sender<RenderCmd>,
     /// Join handle for the worker thread; `Some` until `Drop` takes it
     /// to `join()`.
+    // Like Java: Optional<Thread> (None after join = thread has terminated, Option = Optional)
     worker: Option<thread::JoinHandle<()>>,
 }
 
@@ -101,7 +107,9 @@ impl TaskRenderer {
     /// renderer. After this returns the caller interacts with the inner
     /// renderer only via the returned facade.
     pub fn new(inner: Box<dyn Renderer>) -> Self {
+        // Like Java: BlockingQueue<RenderCmd> queue = new LinkedBlockingQueue<>()
         let (cmd_tx, cmd_rx) = mpsc::channel::<RenderCmd>();
+        // Like Java: new Thread(() -> runWorker(inner, cmdRx), "tuix-render").start()
         let worker = thread::Builder::new()
             .name("tuix-render".to_string())
             .spawn(move || run_worker(inner, cmd_rx))
@@ -125,6 +133,7 @@ impl TaskRenderer {
     /// thread fast enough. CC-style TUI harnesses use ~10s for the
     /// same reason.
     fn ack(&self, op: AckOp) {
+        // Like Java: SynchronousQueue / CountDownLatch for request-response
         let (ack_tx, ack_rx) = mpsc::channel();
         if self
             .cmd_tx
@@ -138,6 +147,7 @@ impl TaskRenderer {
     }
 }
 
+// Like Java: class TaskRenderer implements Renderer (proxy — all methods forward to worker thread via channel)
 impl Renderer for TaskRenderer {
     fn render(&mut self, line: UiLine) {
         let _ = self.cmd_tx.send(RenderCmd::Line(line));
@@ -218,12 +228,10 @@ impl Drop for TaskRenderer {
 
 fn run_worker(mut inner: Box<dyn Renderer>, cmd_rx: mpsc::Receiver<RenderCmd>) {
     use std::time::Instant;
+    // Like Java: while ((cmd = cmdRx.take()) != null) { ... } — blocking receive from channel
     while let Ok(cmd) = cmd_rx.recv() {
-        // Measure the wall-clock time each terminal I/O takes so the log
-        // shows where Mac Terminal.app / iTerm2 / etc. actually spend time.
-        // Big `flush` durations = kernel pipe backpressure from a slow
-        // terminal emulator; big `render` durations = our own bytes taking
-        // forever to serialize or intermediate `write_all` blocking.
+        // ...
+        // Like Java: switch (cmd) on sealed enum / command message
         match cmd {
             RenderCmd::Line(line) => {
                 let tag = ui_line_tag(&line);
@@ -317,12 +325,12 @@ fn ui_line_tag(l: &UiLine) -> &'static str {
     match l {
         UiLine::Welcome { .. } => "Welcome",
         UiLine::User(_) => "User",
-            UiLine::AssistantText(_) => "AssistantText",
-            UiLine::ReasoningText(_) => "ReasoningText",
-            UiLine::AssistantLineBreak => "AssistantLineBreak",
+        UiLine::AssistantText(_) => "AssistantText",
+        UiLine::ReasoningText(_) => "ReasoningText",
+        UiLine::AssistantLineBreak => "AssistantLineBreak",
         UiLine::ToolCall { .. } => "ToolCall",
-            UiLine::ToolCallInFlight { .. } => "ToolCallInFlight",
-            UiLine::ToolCallCommit { .. } => "ToolCallCommit",
+        UiLine::ToolCallInFlight { .. } => "ToolCallInFlight",
+        UiLine::ToolCallCommit { .. } => "ToolCallCommit",
         UiLine::ToolResult { .. } => "ToolResult",
         UiLine::DiffLine { .. } => "DiffLine",
         UiLine::DiffBlock(_) => "DiffBlock",
@@ -361,6 +369,8 @@ mod tests {
     }
 
     struct TestRenderer {
+        // Like Java: shared mutable state — Arc = shared reference (like a global ref), 
+        // Like Java: Mutex = synchronized block / ReentrantLock (thread-safe mutable access)
         counts: Arc<Mutex<Counts>>,
     }
 

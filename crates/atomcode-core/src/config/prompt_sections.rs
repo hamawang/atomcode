@@ -4,10 +4,12 @@
 //! No language-specific or tool-specific hardcoding.
 
 /// Build the unified system prompt rules.
+// Like Java public static method — returns &'static str = String literal constant (no allocation)
 pub fn build_rules() -> &'static str {
     UNIFIED_PROMPT
 }
 
+// Like Java private static final String — compile-time constant, embedded in binary
 const UNIFIED_PROMPT: &str = "\
 You are AtomCode, a coding agent that helps users with software engineering tasks within the current project.\n\
 Solve tasks efficiently with minimal tool calls. Act decisively — go straight to tool calls or answers.

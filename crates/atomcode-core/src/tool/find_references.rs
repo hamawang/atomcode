@@ -1,3 +1,4 @@
+// Like Java: checked exception (or Result<T,E>)
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -6,15 +7,20 @@ use tokio::process::Command;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: class (unit struct — stateless singleton)
 pub struct FindReferencesTool;
 
+// Like Java: @Annotation / Lombok
 #[derive(Deserialize)]
+// Like Java: class (DTO / record)
 struct FindReferencesArgs {
     symbol: String,
     path: Option<String>,
 }
 
+// Like Java: async proxy / @FunctionalInterface
 #[async_trait]
+// Like Java: implements Tool interface
 impl Tool for FindReferencesTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -56,8 +62,10 @@ impl Tool for FindReferencesTool {
         }
     }
 
+    // Like Java: CompletableFuture<ToolResult> execute()
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: FindReferencesArgs = serde_json::from_str(args)?;
+        // Like Java: readLock.lock(); future.get() — RwLock read + .await
         let wd = ctx.working_dir.read().await.clone();
         let search_dir =
             match super::inspect_path_access(parsed.path.as_deref().unwrap_or("."), &wd) {
@@ -84,6 +92,7 @@ impl Tool for FindReferencesTool {
                 &search_dir,
             ])
             .output()
+            // Like Java: process.waitFor(); future.get()
             .await;
 
         let rg_output = match output {
@@ -109,11 +118,14 @@ impl Tool for FindReferencesTool {
         }
 
         // Classify each match using tree-sitter
+        // Like Java: synchronized (mutex) { ... }; future.get()
         let mut searcher = ctx.semantic.lock().await;
+        // Like Java: new ArrayList<>()
         let mut definitions = Vec::new();
         let mut references = Vec::new();
 
         for line in rg_output.lines().take(30) {
+            // Like Java: String.split(":", 3) → String[]
             // Parse rg output: file:line:content
             let parts: Vec<&str> = line.splitn(3, ':').collect();
             if parts.len() < 3 {
@@ -125,6 +137,7 @@ impl Tool for FindReferencesTool {
 
             let file_path = std::path::Path::new(file);
 
+            // Like Java: if (optionalList.isPresent()) with pattern destructuring
             // Try to determine if this is a definition or usage
             let is_def = if let Some(symbols) = searcher.list_symbols(file_path) {
                 symbols

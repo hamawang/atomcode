@@ -1,10 +1,12 @@
 use atomcode_core::config::provider::ProviderConfig;
 use atomcode_core::config::Config;
 use axum::{response::IntoResponse, Json};
-use std::collections::HashMap;
+use std::collections::HashMap; // Like Java HashMap
 
 use crate::{json_error, ConfigResponse, ProviderInfo};
 
+// Like Java Spring @Service utility: config I/O helpers for the daemon HTTP API
+// Like Java: returns checked-exception-style Result<Config, String>
 /// Load config from disk.
 pub(crate) fn load_config() -> Result<Config, String> {
     let path = Config::default_path();
@@ -25,10 +27,11 @@ pub(crate) fn load_config() -> Result<Config, String> {
     }
 }
 
+// Like Java: factory method returning a default Config (like new Config() with defaults)
 fn empty_config() -> Config {
     Config {
         default_provider: String::new(),
-        default_workdir: None,
+        default_workdir: None, // Like Java Optional<String> = Optional.empty()
         providers: HashMap::new(),
         datalog: Default::default(),
         notifications: Default::default(),
@@ -40,6 +43,7 @@ fn empty_config() -> Config {
     }
 }
 
+// Like Java DTO mapper: converts domain Config → API-safe ConfigResponse (no api_key leak)
 /// Build a sanitized ConfigResponse from a loaded Config.
 pub(crate) fn config_response(config: &Config) -> ConfigResponse {
     let providers = config
@@ -55,6 +59,7 @@ pub(crate) fn config_response(config: &Config) -> ConfigResponse {
     }
 }
 
+// Like Java DTO mapper: converts ProviderConfig → ProviderInfo (strips api_key)
 /// Build a sanitized ProviderInfo from a name + ProviderConfig.
 pub(crate) fn provider_info(
     name: &str,
@@ -80,6 +85,7 @@ pub(crate) fn provider_info(
     }
 }
 
+// Like Java: returns checked exception — Result<String, String> (Ok=value, Err=message)
 /// Validate a provider name. Returns the trimmed name on success.
 pub(crate) fn validate_provider_name(name: &str) -> Result<String, String> {
     let trimmed = name.trim();
@@ -103,6 +109,7 @@ pub(crate) fn validate_provider_name(name: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+// Like Java: persist to disk — Result<(), String> = void with checked exception
 /// Save config to disk.
 pub(crate) fn save_config(config: &Config) -> Result<(), String> {
     let path = Config::default_path();
@@ -111,17 +118,19 @@ pub(crate) fn save_config(config: &Config) -> Result<(), String> {
         .map_err(|e| format!("Failed to save config: {:#}", e))
 }
 
+// Like Java: returns CompletableFuture; async fn = non-blocking I/O on tokio runtime
 /// Clean up expired login sessions (TTL: 10 minutes).
 pub(crate) async fn cleanup_expired_sessions(login_sessions: &crate::LoginSessionsStore) {
-    let mut sessions = login_sessions.write().await;
+    let mut sessions = login_sessions.write().await; // Like Java: await CompletableFuture
     let now = std::time::Instant::now();
     sessions.retain(|_, entry| now.duration_since(entry.created_at).as_secs() < 600);
 }
 
 // ============================================================================
-// Handlers
+// Handlers — Like Java Spring @RestController endpoints
 // ============================================================================
 
+// Like Java: Spring @GetMapping("/config") — returns JSON response
 /// GET /config - Returns sanitized config state.
 pub(crate) async fn get_config() -> impl IntoResponse {
     let config = match load_config() {
@@ -133,6 +142,7 @@ pub(crate) async fn get_config() -> impl IntoResponse {
     Json(config_response(&config)).into_response()
 }
 
+// Like Java: Spring @PostMapping("/config/reload")
 /// POST /config/reload - Reloads config from disk and returns it.
 pub(crate) async fn reload_config() -> impl IntoResponse {
     let config = match load_config() {

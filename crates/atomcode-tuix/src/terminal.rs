@@ -2,17 +2,14 @@
 use std::io::IsTerminal;
 
 /// All environment signals we care about for rendering decisions.
-///
-/// `Default` returns the safest non-TTY-ish snapshot (no special env
-/// vars, no UTF-8 hint, not Windows). Tests use it via `..Default::default()`
-/// so adding a new field doesn't require touching every fixture; production
-/// code goes through `EnvView::probe`.
+// Like Java: Lombok @NoArgsConstructor — Default provides safe fallback values
+// Configuration POJO that snapshots the terminal environment at startup
 #[derive(Default)]
 pub struct EnvView {
     pub is_stdout_tty: bool,
     pub no_color: bool,
-    pub term: Option<String>,
-    pub colorterm: Option<String>,
+    pub term: Option<String>, // Like Java: Optional<String>
+    pub colorterm: Option<String>, // Like Java: Optional<String>
     /// Set when the user has explicitly asked for ASCII-only rendering
     /// (e.g. `ATOMCODE_ASCII=1`). Escape hatch for terminals whose font
     /// can't render our Unicode prompt glyphs (`❯`, `◆`, etc.) and
@@ -23,21 +20,22 @@ pub struct EnvView {
     /// auto-fallback for users who installed a font that does have the
     /// glyphs (Cascadia Code, JetBrains Mono, etc.) on plain conhost.
     pub force_unicode: bool,
-    pub lang: Option<String>,
-    pub lc_all: Option<String>,
+    pub lang: Option<String>, // Like Java: Optional<String>
+    pub lc_all: Option<String>, // Like Java: Optional<String>
     /// `true` when running on Windows. Affects the default-Unicode
     /// decision because the legacy conhost host pairs with fonts
     /// (Consolas, NSimSun, …) that don't include `◐`, `❯`, etc.
     pub is_windows: bool,
     /// `WT_SESSION` — set by Windows Terminal. Strong signal that the
     /// terminal has a modern font with broad Unicode coverage.
-    pub wt_session: Option<String>,
+    pub wt_session: Option<String>, // Like Java: Optional<String>
     /// `TERM_PROGRAM` — set by VS Code, iTerm2, WezTerm, Hyper, etc.
     /// Any value here means the user is on a modern emulator that
     /// almost certainly ships a Unicode-capable default font.
-    pub term_program: Option<String>,
+    pub term_program: Option<String>, // Like Java: Optional<String>
 }
 
+// Like Java: class method for EnvView
 impl EnvView {
     pub fn probe() -> Self {
         Self {
@@ -56,6 +54,8 @@ impl EnvView {
     }
 }
 
+// Like Java: Lombok @Data (Debug, Clone, Copy auto-generated)
+// Immutable configuration snapshot — constructed once at startup
 #[derive(Debug, Clone, Copy)]
 pub struct TerminalCaps {
     /// stdout is a TTY (vs. pipe/redirect/CI).
@@ -84,6 +84,7 @@ pub struct TerminalCaps {
     pub unicode_symbols: bool,
 }
 
+// Like Java: class methods for TerminalCaps
 impl TerminalCaps {
     pub fn from_env(env: EnvView) -> Self {
         let is_dumb = env.term.as_deref() == Some("dumb");
@@ -94,6 +95,7 @@ impl TerminalCaps {
         // minimal (containers, CI) and the font probably can't
         // render our decorative glyphs.
         let locale = env.lc_all.as_deref().or(env.lang.as_deref()).unwrap_or("");
+        // Like Java: switch expression — pattern matching against string constants
         let ascii_locale = matches!(locale, "C" | "POSIX" | "ANSI_X3.4-1968");
 
         // Windows-legacy-console heuristic: on Windows the default
@@ -295,7 +297,10 @@ mod tests {
             term_program: Some("vscode".to_string()),
             ..env()
         });
-        assert!(caps.unicode_symbols, "VS Code's integrated terminal is fine");
+        assert!(
+            caps.unicode_symbols,
+            "VS Code's integrated terminal is fine"
+        );
     }
 
     #[test]

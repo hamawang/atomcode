@@ -1,6 +1,7 @@
 // crates/atomcode-tuix/src/input/key_action.rs
 use crossterm::event::{KeyCode, KeyModifiers};
 
+// Like Java: #[derive] auto-generates trait impls — like Lombok; enum ≈ sealed class — each variant is a distinct action
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Submit,
@@ -28,6 +29,7 @@ pub fn classify(code: KeyCode, modifiers: KeyModifiers) -> Action {
     let shift = modifiers.contains(KeyModifiers::SHIFT);
     let alt = modifiers.contains(KeyModifiers::ALT);
 
+    // Like Java: match on tuple ≈ enhanced switch on compound key — exhaustive, ordered pattern matching
     match (code, ctrl) {
         (KeyCode::Enter, ctrl) if ctrl || shift || alt => Action::InsertNewline,
         (KeyCode::Enter, _) => Action::Submit,

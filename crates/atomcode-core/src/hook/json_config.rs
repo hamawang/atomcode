@@ -8,6 +8,7 @@
 //! `"disabled": true` are skipped.
 
 use std::collections::BTreeMap;
+// Like Java: Path — borrowed filesystem path, equivalent to java.nio.file.Path (but Rust's Path is a reference, not an interface)
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -16,6 +17,7 @@ use serde::Deserialize;
 use super::{HookConfig, HookEvent};
 
 /// Top-level JSON structure for a hooks config file.
+// Like Java: struct with BTreeMap — BTreeMap<K,V> ~= TreeMap<K,V> in Java, a sorted key-value map
 #[derive(Debug, Deserialize)]
 struct HooksFile {
     #[serde(default)]
@@ -23,6 +25,7 @@ struct HooksFile {
 }
 
 /// A single hook entry in the JSON config.
+// Like Java: struct — DTO with #[serde(default)] for optional fields (like Jackson's @JsonInclude), equivalent to a Java record with default field values
 #[derive(Debug, Deserialize)]
 struct HookEntry {
     pub event: String,
@@ -44,6 +47,7 @@ fn default_timeout() -> u64 {
 ///
 /// Project hooks override global hooks with the same name. Disabled hooks
 /// are filtered out.
+// Like Java: Vec<HookConfig> — returns a Vec (ArrayList) of resolved hook configurations
 pub fn load_hooks_config(project_dir: &Path) -> Vec<HookConfig> {
     let global_path = dirs::home_dir()
         .map(|h| h.join(".atomcode/hooks.json"))
@@ -104,6 +108,7 @@ pub fn load_hooks_config(project_dir: &Path) -> Vec<HookConfig> {
 /// the command at conversion time: paths containing spaces, quotes, `$`
 /// or `;` would break shell parsing or open injection. Env vars are
 /// also what Claude Code uses, so existing CC plugin scripts work as-is.
+// Like Java: Vec<(String, HookConfig)> — returns a list of tuples (pairs), equivalent to Java's List<Map.Entry<String, HookConfig>> or List<Pair<String,HookConfig>>
 pub(crate) fn cc_hooks_to_atomcode(
     cc: &crate::plugin::manifest::CCHooksMap,
     plugin_root: &Path,
@@ -147,6 +152,7 @@ pub(crate) fn cc_hooks_to_atomcode(
 /// Map CC's PascalCase event names to our `HookEvent` enum. Returns `None`
 /// for events we don't yet support (e.g. `Stop`, `PreCompact`,
 /// `SubagentStop`); callers skip those entries.
+// Like Java: match — exhaustive pattern matching with wildcard arm, equivalent to Java's switch with default case
 fn cc_event_name_to_event(name: &str) -> Option<HookEvent> {
     Some(match name {
         "PreToolUse" => HookEvent::PreToolUse,
@@ -316,10 +322,7 @@ mod tests {
         let raw: HooksFile = serde_json::from_str(json).unwrap();
         assert_eq!(raw.hooks.len(), 3);
         assert_eq!(raw.hooks["block-rm"].timeout_ms, 5000);
-        assert_eq!(
-            raw.hooks["block-rm"].matcher.as_deref(),
-            Some("bash")
-        );
+        assert_eq!(raw.hooks["block-rm"].matcher.as_deref(), Some("bash"));
         assert_eq!(raw.hooks["auto-format"].event, "post_tool_use");
     }
 

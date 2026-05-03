@@ -10,12 +10,13 @@ const API_BASE: &str = "https://atomgit.com/api/v5";
 /// Thin blocking HTTP client for the AtomGit REST API, authenticated with
 /// the OAuth token stored by `crate::auth`. Blocking is fine here — the
 /// fixissue flow runs before the agent loop starts.
+// Like Java class (POJO): synchronous HttpClient wrapper with auth token
 pub struct Client {
-    http: reqwest::blocking::Client,
+    http: reqwest::blocking::Client, // Like Java OkHttp/HttpClient (HTTP client)
     token: String,
 }
 
-impl Client {
+impl Client { // Like Java class methods: Client's instance methods
     /// Build a client using the currently-stored OAuth token. Refreshes
     /// the token if expired. Errors with a user-friendly message if the
     /// user hasn't logged in.
@@ -74,7 +75,7 @@ impl Client {
                 body
             ));
         }
-        resp.json::<Issue>().context("failed to parse issue JSON")
+        resp.json::<Issue>().context("failed to parse issue JSON") // Like Java Jackson: resp.readValue(InputStream, Issue.class)
     }
 
     /// POST /api/v5/repos/{owner}/{repo}/issues — create a new issue in
@@ -147,7 +148,7 @@ impl Client {
     /// defined labels. Used by `add_issue_label` to look up the numeric
     /// ID that the issue-labels POST endpoint requires (AtomGit rejects
     /// label-by-name; names alone return 400 "Request body parsing error").
-    pub fn list_labels(&self, owner: &str, repo: &str) -> Result<Vec<RepoLabel>> {
+    pub fn list_labels(&self, owner: &str, repo: &str) -> Result<Vec<RepoLabel>> { // Like Java: List<RepoLabel> listLabels(...) throws Exception
         let url = format!("{}/repos/{}/{}/labels", API_BASE, owner, repo);
         let resp = self
             .http
@@ -203,7 +204,7 @@ impl Client {
         // body — sending a numeric ID here returns 400 "Request body parsing
         // error". Let `.json()` handle the Content-Type; adding it manually
         // on top of .json() has caused the server to reject bodies in the past.
-        let payload = serde_json::json!({ "labels": [label.id.to_string()] });
+        let payload = serde_json::json!({ "labels": [label.id.to_string()] }); // Like Java Jackson ObjectMapper.writeValueAsString(...)
         // This specific endpoint requires the token in a `?access_token=`
         // query parameter rather than the `Authorization: Bearer` header.
         // Passing it as a Bearer token makes AtomGit respond with
@@ -241,7 +242,7 @@ impl Client {
     /// GET /api/v5/repos/{owner}/{repo}/issues/{number}/comments.
     /// Swallowed on error: comments are best-effort context, not required
     /// for the fix-issue flow to proceed.
-    pub fn get_issue_comments(&self, r: &IssueRef) -> Vec<Comment> {
+    pub fn get_issue_comments(&self, r: &IssueRef) -> Vec<Comment> { // Like Java: ArrayList<Comment>
         let url = format!(
             "{}/repos/{}/{}/issues/{}/comments",
             API_BASE, r.owner, r.repo, r.number
@@ -253,7 +254,7 @@ impl Client {
             .header("Accept", "application/json")
             .send()
         else {
-            return Vec::new();
+            return Vec::new(); // Like Java: new ArrayList<>()
         };
         if !resp.status().is_success() {
             return Vec::new();

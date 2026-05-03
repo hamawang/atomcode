@@ -57,6 +57,7 @@ const PROVIDER_PREFIX: &str = "AtomGit";
 /// "already done / idempotent skip" is a first-class outcome, not an
 /// error — the report needs to tell the user "you already claimed this
 /// last week" in the same place it'd tell them "just claimed".
+// Like Java: enum with generic parameter T — Rust's enum with type parameter, equivalent to Java's sealed generic class hierarchy (since Java 17)
 #[derive(Debug, Clone)]
 pub enum StepResult<T> {
     /// Step ran and completed with the carried payload.
@@ -68,6 +69,7 @@ pub enum StepResult<T> {
     Err(String),
 }
 
+// Like Java: impl<T> — generic implementation block, equivalent to Java's generic class methods (T = type parameter like Java's <T>)
 impl<T> StepResult<T> {
     pub fn is_err(&self) -> bool {
         matches!(self, StepResult::Err(_))
@@ -77,6 +79,7 @@ impl<T> StepResult<T> {
     }
 }
 
+// Like Java: impl — Rust method block on a data struct. The render() method returns String (like Java's toString() override but for display purposes)
 impl SetupReport {
     /// Render as a multi-line plain-text block for stdout / TUI body.
     /// Shared by the CLI subcommand and the `/codingplan` slash command
@@ -86,6 +89,7 @@ impl SetupReport {
         out.push_str("  AtomCode CodingPlan setup:\n\n");
 
         // Step 1: login
+        // Like Java: match — exhaustive pattern matching on StepResult enum variants, like Java's enhanced switch on sealed class hierarchy
         match &self.login {
             StepResult::Ok(info) => {
                 let who = info.display_name.as_deref().unwrap_or(&info.username);
@@ -220,6 +224,7 @@ impl SetupReport {
 /// Display-friendly summary of each step's outcome. Returned by `run`
 /// so the caller can render however it wants (plain stdout, TUI body
 /// scrollback, future JSON output for scripting).
+// Like Java: struct — aggregate result object with StepResult fields, equivalent to a Java DTO consolidating multiple operation results
 #[derive(Debug, Clone)]
 pub struct SetupReport {
     pub login: StepResult<LoginInfo>,
@@ -259,6 +264,7 @@ pub struct ModelsInfo {
 /// against a `Config::default()` without touching the filesystem.
 ///
 /// Emits exactly one `TakeCodingplan { Success | Fail }` event at each exit path.
+// Like Java: Result<SetupReport> — Rust's error-handling return, equivalent to Java method that returns value or throws checked exception
 pub fn run(
     config: &mut Config,
     tel: Option<&Arc<atomcode_telemetry::Telemetry>>,
@@ -424,6 +430,7 @@ fn step_models_and_register(config: &mut Config) -> StepResult<ModelsInfo> {
     }
 
     // Wipe any stale AtomGit* entries so we don't accumulate old names.
+    // Like Java: Vec<String> collected from HashMap keys — equivalent to Java's map.keySet().stream().filter().collect(toList())
     let stale: Vec<String> = config
         .providers
         .keys()
@@ -495,14 +502,26 @@ fn format_duration_secs(secs: i64) -> String {
     }
     let (m, sr) = (s / 60, s % 60);
     if m < 60 {
-        return if sr == 0 { format!("{}m", m) } else { format!("{}m {}s", m, sr) };
+        return if sr == 0 {
+            format!("{}m", m)
+        } else {
+            format!("{}m {}s", m, sr)
+        };
     }
     let (h, mr) = (m / 60, m % 60);
     if h < 24 {
-        return if mr == 0 { format!("{}h", h) } else { format!("{}h {}m", h, mr) };
+        return if mr == 0 {
+            format!("{}h", h)
+        } else {
+            format!("{}h {}m", h, mr)
+        };
     }
     let (d, hr) = (h / 24, h % 24);
-    if hr == 0 { format!("{}d", d) } else { format!("{}d {}h", d, hr) }
+    if hr == 0 {
+        format!("{}d", d)
+    } else {
+        format!("{}d {}h", d, hr)
+    }
 }
 
 /// Decide the config-key name for each model. Single model → bare
@@ -790,9 +809,18 @@ mod tests {
         let out = report.render();
         assert!(out.contains("✘ Login failed"));
         // Cascade rows must NOT appear.
-        assert!(!out.contains("CodingPlan claim"), "no cascade claim row on login fail");
-        assert!(!out.contains("Models step"), "no cascade models row on login fail");
-        assert!(!out.contains("Status fetch"), "no cascade status row on login fail");
+        assert!(
+            !out.contains("CodingPlan claim"),
+            "no cascade claim row on login fail"
+        );
+        assert!(
+            !out.contains("Models step"),
+            "no cascade models row on login fail"
+        );
+        assert!(
+            !out.contains("Status fetch"),
+            "no cascade status row on login fail"
+        );
         // Login Err ⇒ should_persist_config = false (login.is_ok_or_skipped() is false).
         assert!(
             !report.should_persist_config(),
@@ -854,9 +882,18 @@ mod tests {
         assert!(out.contains("✘ CodingPlan claim failed"));
         assert!(out.contains("今日codingplan申请额度已满"));
         // The cascade rows must NOT appear.
-        assert!(!out.contains("Models step skipped"), "no cascade row for models");
-        assert!(!out.contains("Status fetch skipped"), "no cascade row for status");
-        assert!(!out.contains("Added "), "must not say 'Added N providers' on claim fail");
+        assert!(
+            !out.contains("Models step skipped"),
+            "no cascade row for models"
+        );
+        assert!(
+            !out.contains("Status fetch skipped"),
+            "no cascade row for status"
+        );
+        assert!(
+            !out.contains("Added "),
+            "must not say 'Added N providers' on claim fail"
+        );
         // The huge JSON body that used to leak through here must NOT appear.
         assert!(!out.contains("invalid type: null"));
         assert!(!out.contains("plan_name"));
@@ -900,9 +937,16 @@ mod tests {
         };
         let out = report.render();
         // Find the status line and check its length is bounded.
-        let line = out.lines().find(|l| l.contains("Status fetch failed")).unwrap();
+        let line = out
+            .lines()
+            .find(|l| l.contains("Status fetch failed"))
+            .unwrap();
         // 150 chars + ellipsis + prefix + leading spaces ⇒ comfortably under 250.
-        assert!(line.chars().count() < 250, "line still ~{} chars long", line.chars().count());
+        assert!(
+            line.chars().count() < 250,
+            "line still ~{} chars long",
+            line.chars().count()
+        );
         assert!(line.contains('…'), "truncation marker present");
     }
 

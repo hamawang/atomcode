@@ -14,7 +14,7 @@
 //! 同时匹配多个规则（例如 `provider_type == "ollama"` 且
 //! `model.starts_with("claude-")`，虽然现实中极少见），靠前的赢。
 
-use std::sync::Arc;
+use std::sync::Arc; // Like Java shared reference (thread-safe, ref-counted)
 
 use super::{CtxBuilder, DefaultCtx};
 use crate::config::provider::ProviderConfig;
@@ -28,7 +28,7 @@ use crate::config::provider::ProviderConfig;
 /// 同一个 ctx 实例,确保 datalog build_messages 和 runner 实际发送
 /// 走同一条 ctx 路径(不会因为一边走 trait 派发、另一边走自由函数
 /// 而漂移)。ReloadConfig 重建时两处一起更新。
-pub fn for_provider(provider: &ProviderConfig) -> Arc<dyn CtxBuilder> {
+pub fn for_provider(provider: &ProviderConfig) -> Arc<dyn CtxBuilder> { // Like Java shared reference (thread-safe, ref-counted) to interface type
     // ── 规则表（按注册顺序匹配）─────────────────────────
 
     // Ollama: 本地小窗口模型

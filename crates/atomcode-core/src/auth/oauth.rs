@@ -1,13 +1,13 @@
-use std::collections::HashMap;
+use std::collections::HashMap; // Like Java HashMap
 use std::io::{self, BufRead, Write};
-use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::net::TcpListener; // Like Java ServerSocket
+use std::sync::atomic::{AtomicBool, Ordering}; // Like Java AtomicBoolean
+use std::sync::{mpsc, Arc}; // Like Java BlockingQueue + ExecutorService
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use anyhow::{Context, Result}; // Like Java: Result<T,E> = checked exception
+use serde::{Deserialize, Serialize}; // Like Java Jackson annotations (@JsonProperty, etc.)
 
 use atomcode_telemetry::{Event, Telemetry};
 
@@ -28,7 +28,7 @@ pub const USER_URL: &str = "https://atomgit.com/api/v5/user";
 /// OAuth-side request must carry the token or AtomGit's gate rejects it.
 /// Centralized so a future UA format change (e.g. append install-id)
 /// happens in one spot rather than at each `Client::new()` site.
-fn blocking_client() -> reqwest::blocking::Client {
+fn blocking_client() -> reqwest::blocking::Client { // Like Java OkHttp/HttpClient (HTTP client) — blocking mode
     // Hard timeouts here too — the `get_valid_token` path calls
     // `refresh_access_token` synchronously whenever a stored token
     // looks expired, and that runs on the main TUI thread (via
@@ -44,10 +44,11 @@ fn blocking_client() -> reqwest::blocking::Client {
 }
 
 /// Stored authentication data
+// Like Java Jackson annotations: auto-serialize/deserialize this POJO to/from JSON/TOML
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AuthInfo {
-    pub access_token: String,
-    pub refresh_token: Option<String>,
+pub struct AuthInfo { // Like Java class (POJO): AuthInfo with fields + getters
+    pub access_token: String, // Like Java String field (public, equivalent to getter)
+    pub refresh_token: Option<String>, // Like Java Optional<String>
     pub token_type: String,
     pub expires_in: Option<i64>,
     /// Unix timestamp (seconds) when this token was obtained
@@ -56,13 +57,14 @@ pub struct AuthInfo {
     pub user: UserInfo,
 }
 
+// Like Java Jackson annotations: auto-serialize/deserialize this POJO
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UserInfo {
+pub struct UserInfo { // Like Java class (POJO): UserInfo
     pub id: String,
     pub username: String,
     pub name: Option<String>,
     pub email: Option<String>,
-    pub avatar_url: Option<String>,
+    pub avatar_url: Option<String>, // Like Java Optional<String>
 }
 
 // ============================================================================
@@ -122,6 +124,7 @@ struct PlatformTokenResponse {
 // degrades to `thread::sleep`.
 
 /// Outcome of waiting for stdin activity during the OAuth poll loop.
+// Like Java enum: fixed set of named constants
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EscOutcome {
     /// Bare ESC keypress — user cancelled.
@@ -144,7 +147,7 @@ enum EscOutcome {
 /// the whole sequence at once and we never mistake its prefix for bare
 /// ESC. See spec `2026-04-28-show-oauth-url-design.md` §5.
 fn classify_input(bytes: &[u8]) -> EscOutcome {
-    match bytes {
+    match bytes { // Like Java switch expression (exhaustive): pattern matching
         [] => EscOutcome::Timeout,
         [0x1B] => EscOutcome::Cancelled,
         _ => EscOutcome::OtherInput,
@@ -258,13 +261,13 @@ pub enum PollOutcome {
 ///    AT THE CALLER'S CADENCE — this lets the TUI interleave UI events
 ///    (ESC for cancel) and the CLI use a simple `thread::sleep`.
 /// 3. Call `finish()` to exchange `state` → token.
-pub struct LoginSession {
+pub struct LoginSession { // Like Java class (POJO): session state holder
     state: String,
     login_url: String,
-    client: reqwest::blocking::Client,
+    client: reqwest::blocking::Client, // Like Java OkHttp/HttpClient
 }
 
-impl LoginSession {
+impl LoginSession { // Like Java class methods: LoginSession's instance methods
     /// Authorization URL the user must visit. Stable for the lifetime
     /// of the session — safe to show once and reuse.
     pub fn url(&self) -> &str {
@@ -798,7 +801,7 @@ pub fn refresh_access_token(auth: &AuthInfo) -> Result<AuthInfo> {
     // Call Platform Broker API for refresh
     let response = client
         .post(PLATFORM_REFRESH_URL)
-        .json(&serde_json::json!({ "refresh_token": refresh_token }))
+        .json(&serde_json::json!({ "refresh_token": refresh_token })) // Like Java Jackson ObjectMapper.writeValueAsString(...)
         .send()
         .context("Failed to send refresh token request to broker")?;
 
@@ -860,7 +863,7 @@ pub fn get_valid_token() -> Result<String> {
     let auth = get_stored_auth().context("Not logged in — please use /login first")?;
 
     // Check if token is expired (with 5-minute safety margin)
-    if let Some(expires_in) = auth.expires_in {
+    if let Some(expires_in) = auth.expires_in { // Like Java Optional<Integer>: auth.getExpiresIn().ifPresent(expires_in -> ...)
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

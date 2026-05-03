@@ -1,6 +1,7 @@
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Result}; // Like Java: Result<T,E> = checked exception
 
 /// Parsed coordinates of an AtomGit issue URL.
+// Like Java class (POJO): value object with owner, repo, number fields
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueRef {
     pub owner: String,
@@ -11,19 +12,20 @@ pub struct IssueRef {
 /// `(owner, repo)` without the issue number — produced either from an
 /// issue URL (via `IssueRef`) or from a git remote URL (via
 /// `parse_repo_url`). Case-insensitive equality for comparison.
+// Like Java class (POJO): value object with case-insensitive equals()
 #[derive(Debug, Clone)]
 pub struct RepoRef {
     pub owner: String,
     pub repo: String,
 }
 
-impl RepoRef {
+impl RepoRef { // Like Java class methods: RepoRef's instance methods
     pub fn matches(&self, other: &RepoRef) -> bool {
         self.owner.eq_ignore_ascii_case(&other.owner) && self.repo.eq_ignore_ascii_case(&other.repo)
     }
 }
 
-impl From<&IssueRef> for RepoRef {
+impl From<&IssueRef> for RepoRef { // Like Java: implementing a conversion interface (think Guava Converter)
     fn from(r: &IssueRef) -> Self {
         Self {
             owner: r.owner.clone(),
@@ -63,7 +65,7 @@ fn is_atomgit_host(host: &str) -> bool {
 /// Returns `None` when the URL isn't an atomgit mirror host — used to
 /// detect "cwd is in a git repo but it's a different host (e.g. GitHub)"
 /// and skip validation rather than false-positive.
-pub fn parse_repo_url(url: &str) -> Option<RepoRef> {
+pub fn parse_repo_url(url: &str) -> Option<RepoRef> { // Like Java Optional<RepoRef>: returns empty Optional if not an atomgit URL
     let trimmed = url.trim();
 
     // SSH shorthand: `git@host:owner/repo.git`
@@ -138,7 +140,7 @@ fn split_owner_repo(path: &str) -> Option<RepoRef> {
 ///   * `Ok(None)` — not a git repo, or origin points elsewhere / missing.
 ///     Callers treat this as "can't validate, proceed with a warning".
 ///   * `Err(...)` — the git command itself failed unexpectedly.
-pub fn detect_cwd_atomgit_repo(cwd: &std::path::Path) -> std::io::Result<Option<RepoRef>> {
+pub fn detect_cwd_atomgit_repo(cwd: &std::path::Path) -> std::io::Result<Option<RepoRef>> { // Like Java: Optional<RepoRef> detectCwdAtomgitRepo(Path cwd) throws IOException
     let output = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
         .current_dir(cwd)
@@ -155,10 +157,10 @@ pub fn detect_cwd_atomgit_repo(cwd: &std::path::Path) -> std::io::Result<Option<
     Ok(parse_repo_url(&url))
 }
 
-impl IssueRef {
+impl IssueRef { // Like Java class methods: IssueRef's static & instance methods
     /// Parse `https://atomgit.com/{owner}/{repo}/issues/{number}`.
     /// Trailing slash and `?query`/`#fragment` are tolerated.
-    pub fn parse(url: &str) -> Result<Self> {
+    pub fn parse(url: &str) -> Result<Self> { // Like Java static factory: public static IssueRef parse(String url) throws Exception
         let trimmed = url.trim();
         let without_scheme = trimmed
             .strip_prefix("https://")

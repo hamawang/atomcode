@@ -5,15 +5,19 @@ use serde_json::json;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+// Like Java: a stateless singleton service class
 pub struct WriteFileTool;
 
+// Like Java: @Data DTO class
 #[derive(Deserialize)]
 struct WriteFileArgs {
     file_path: String,
     content: String,
 }
 
+// Like Java: @Override with @Async — implements Tool interface
 #[async_trait]
+// Like Java: class WriteFileTool implements Tool
 impl Tool for WriteFileTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -46,9 +50,10 @@ impl Tool for WriteFileTool {
             }
         };
         if super::is_sensitive_input_path(&parsed.file_path) {
-            return ApprovalRequirement::RequireApproval(
-                format!("Writing to sensitive system path: {}", parsed.file_path),
-            );
+            return ApprovalRequirement::RequireApproval(format!(
+                "Writing to sensitive system path: {}",
+                parsed.file_path
+            ));
         }
         // Overwriting existing files is blocked in execute() — no need to
         // RequireApproval here. Only new file creation is auto-approved.

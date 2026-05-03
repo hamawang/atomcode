@@ -10,6 +10,7 @@ pub mod marketplace;
 // Internal modules: state schema, manifest types, path helpers, URL
 // helpers. Not part of the public API; if a downstream consumer needs one
 // of these symbols, re-export it explicitly above.
+// Like Java: package-private visibility (no `pub` export outside crate)
 pub(crate) mod manifest;
 pub(crate) mod paths;
 pub(crate) mod state;
@@ -22,12 +23,17 @@ pub(crate) mod test_support;
 /// loop (clone / pull / install). The dispatcher fires-and-forgets a
 /// `tokio::task::spawn_blocking` and the main `select!` consumes one of these
 /// once the worker finishes, so the input thread never sees the git latency.
+// Like Java: @Override / Lombok @Data (auto-generates trait impl)
 #[derive(Debug)]
+// Like Java: enum (sealed class hierarchy, each variant can carry data)
 pub enum PluginJobEvent {
     MarketplaceAdded(marketplace::MarketplaceInfo),
     MarketplaceUpdated(marketplace::MarketplaceInfo),
     PluginInstalled(installer::InstalledPluginInfo),
     /// Generic failure: `op` is one of "add" / "update" / "install" so the
     /// renderer can produce the same human message as the prior sync path.
-    Failed { op: String, msg: String },
+    Failed {
+        op: String,
+        msg: String,
+    },
 }

@@ -2,16 +2,17 @@
 //
 // First-run onboarding modal. 3 options:
 //
-//   ▸ Set up CodingPlan      Free tokens · recommended
-//     Configure manually     API key
+//   ▸ Configure API key     api_key + api_url · any provider
+//     Set up CodingPlan      AtomGit free tokens
 //     Skip for now           explore first
 //
-// Option 0 was "Login with AtomGit" up to v4.19 — it triggered a pure OAuth
-// flow and left the user stuck at "signed in but no provider" until they
-// found `/codingplan` themselves. v4.20+ routes option 0 straight into the
-// CodingPlan setup flow, which does login-if-needed → claim free plan →
-// register plan-eligible providers in one shot. Users who want identity
-// without the plan can still use `/login` after skipping.
+// Option 0 was "Set up CodingPlan" up to v4.21 — users now primarily configure
+// providers via api_key + api_url in config.toml (or /provider wizard). This
+// matches the new provider system where OAuth tokens are decoupled from model
+// credentials: each provider entry carries its own api_key and base_url.
+// Users who want the platform-integrated CodingPlan flow can still select
+// option 1, which runs login-if-needed → claim free plan → register plan-eligible
+// providers.
 //
 // Opens at startup when `providers.is_empty() && no stored OAuth auth` —
 // users with a config or prior OAuth auth are never shown this. The Welcome
@@ -27,6 +28,7 @@
 // loop's post-close branch reads the flag and drives the follow-up action.
 // This matches the pattern already used by `IssueWizard` → `pending_new_issue`.
 
+// Like Java: Result<T, E> ≈ checked-exception-as-a-type — like `T throws E` in method signatures
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -36,11 +38,13 @@ use crate::render::{MenuPayload, Renderer, UiLine};
 use crate::state::UiState;
 
 /// Three-choice first-run onboarding menu.
+// Like Java: struct ≈ final class with all-public immutable fields — no getters/setters needed
 pub struct WelcomeWizard {
     /// Currently highlighted option index (0..=2).
     pub selected: usize,
 }
 
+// Like Java: impl block ≈ class body — methods are like member functions on the struct
 impl WelcomeWizard {
     pub fn new() -> Self {
         Self { selected: 0 }
@@ -49,9 +53,9 @@ impl WelcomeWizard {
     /// Stable option list.
     fn options() -> [(&'static str, &'static str); 3] {
         [
-            ("Set up CodingPlan", "Free tokens · recommended"),
-            ("Configure manually", "API key"),
-            ("Skip for now", "explore first"),
+            ("配置 API 密钥", "API 密钥 + API 地址 · 任意厂商"),
+            ("设置 CodingPlan", "AtomGit 免费额度"),
+            ("稍后再说", "先探索"),
         ]
     }
 
@@ -82,6 +86,7 @@ impl Modal for WelcomeWizard {
         ctx: &mut LoopCtx,
         renderer: &mut dyn Renderer,
     ) -> Result<ModalAction> {
+        // Like Java: match ≈ exhaustive switch — the compiler checks all possible values are handled
         match code {
             KeyCode::Up => {
                 self.up();
@@ -95,8 +100,8 @@ impl Modal for WelcomeWizard {
             }
             KeyCode::Enter => {
                 match self.selected {
-                    0 => ctx.pending_run_codingplan = true,
-                    1 => ctx.pending_open_provider_wizard = true,
+                    0 => ctx.pending_open_provider_wizard = true,
+                    1 => ctx.pending_run_codingplan = true,
                     // 2 = Skip — no side effect; event loop's Close branch
                     // will redraw idle with the "no provider" status hint
                     // (see `build_status`) so the user still sees what to do.
@@ -125,6 +130,7 @@ impl Modal for WelcomeWizard {
 }
 
 fn build_menu_payload(w: &WelcomeWizard) -> MenuPayload {
+    // Like Java: Vec<T> ≈ ArrayList<T> — contiguous growable array
     let items: Vec<(String, String)> = WelcomeWizard::options()
         .iter()
         .map(|(label, hint)| (label.to_string(), hint.to_string()))
@@ -140,23 +146,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_starts_on_codingplan() {
+    fn new_starts_on_configure_api_key() {
         let w = WelcomeWizard::new();
         assert_eq!(w.selected, 0);
     }
 
-    /// Option 0 is CodingPlan setup — the recommended first-run
-    /// action (login + claim + register plan providers in one shot).
-    /// Option 1 falls back to manual provider config; option 2 skips
-    /// setup entirely. Label text is also pinned here so a rename
+    /// Option 0 is "Configure API key" — the primary path for any provider.
+    /// Option 1 is "Set up CodingPlan" for platform-integrated free tokens.
+    /// Option 2 skips setup entirely. Label text is pinned here so a rename
     /// has to go through a test update.
     #[test]
-    fn options_put_codingplan_first() {
+    fn options_put_configure_first() {
         let opts = WelcomeWizard::options();
-        assert_eq!(opts[0].0, "Set up CodingPlan");
-        assert_eq!(opts[0].1, "Free tokens · recommended");
-        assert_eq!(opts[1].0, "Configure manually");
-        assert_eq!(opts[2].0, "Skip for now");
+        assert_eq!(opts[0].0, "配置 API 密钥");
+        assert_eq!(opts[0].1, "API 密钥 + API 地址 · 任意厂商");
+        assert_eq!(opts[1].0, "设置 CodingPlan");
+        assert_eq!(opts[2].0, "稍后再说");
     }
 
     #[test]
@@ -192,7 +197,7 @@ mod tests {
         let p = build_menu_payload(&w);
         assert_eq!(p.selected, 1);
         assert_eq!(p.items.len(), 3);
-        assert_eq!(p.items[0].0, "Set up CodingPlan");
-        assert_eq!(p.items[0].1, "Free tokens · recommended");
+        assert_eq!(p.items[0].0, "配置 API 密钥");
+        assert_eq!(p.items[0].1, "API 密钥 + API 地址 · 任意厂商");
     }
 }

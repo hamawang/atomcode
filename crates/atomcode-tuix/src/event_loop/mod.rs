@@ -36,6 +36,8 @@ use crate::render::{Renderer, UiLine};
 use crate::state::{UiPhase, UiState};
 use crate::think::ThinkStripper;
 
+// Like Java: Lombok @Data / @Builder — `#[derive(...)]` auto-generates
+// trait implementations at compile time (no runtime reflection needed).
 #[derive(Debug, Clone)]
 pub struct McpReloadProgress {
     pub total: usize,
@@ -45,19 +47,26 @@ pub struct McpReloadProgress {
     pub started_at: std::time::Instant,
 }
 
+// Like Java: POJO/DTO holding configuration and channel handles — Rust
+// structs are value types by default (no heap, no null, copy/move semantics).
 /// Bag of handles passed into the loop.
 pub struct LoopCtx {
     pub config: Config,
     pub model_name: String,
     pub agent: AgentHandle,
     pub working_dir: PathBuf,
+    // Like Java: Optional<Path> — Option<T> encodes "present or absent"
+    // without null; the compiler enforces handling of both cases.
     pub previous_dir: Option<PathBuf>,
     /// Recently visited project directories, most recent first (max 5).
     /// Persisted to `~/.atomcode/recent_dirs.txt`. Drives the `/cd`
     /// picker when invoked with no argument and is updated whenever
     /// the working directory changes (via slash command or agent tool).
+    // Like Java: ArrayList<Path> — Vec<T> is the ubiquitous growable collection.
     pub recent_dirs: Vec<PathBuf>,
     pub history: History,
+    // Like Java: BlockingQueue consumer side — mpsc is a multi-producer
+    // single-consumer async channel. UnboundedReceiver is the read-end.
     pub input_rx: mpsc::UnboundedReceiver<InputEvent>,
     pub commands: CommandRegistry,
     pub session_manager: SessionManager,
@@ -71,6 +80,8 @@ pub struct LoopCtx {
     /// version-check task spawned from `run()`; read by `build_status`
     /// on each redraw. `None` = no hint (either check still pending,
     /// network failed silently, or already up to date).
+    // Like Java: AtomicReference<String> — Arc<Mutex<T>> combines
+    // shared ownership (Arc ≈ ref-count) with exclusive access (Mutex ≈ synchronized).
     pub update_hint: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// Shared CodingPlan drift-monitor warning slot. Written by the
     /// detached check task (see `monitor::spawn_check`); read by
@@ -98,6 +109,8 @@ pub struct LoopCtx {
     /// to repaint so a freshly-computed hint/warning appears without
     /// waiting for the user's next keystroke. Bounded at 1 — overlapping
     /// wakes coalesce since the redraw is idempotent.
+    // Like Java: BlockingQueue consumer — bounded mpsc channel (cap 1).
+    // `wake_rx` is the receiver side; wake_tx is the sender cloned to tasks.
     pub wake_rx: mpsc::Receiver<()>,
     /// Sender side of `wake_rx`. Cloned into every spawned check task
     /// so `/model` switches, pre-turn triggers, and the like can wake
@@ -147,7 +160,8 @@ pub struct LoopCtx {
     pub mcp_registry: Option<std::sync::Arc<atomcode_core::mcp::McpRegistry>>,
     /// Channel for receiving MCP connection status events (Connected/Failed).
     /// Events are rendered into scrollback as they arrive during startup.
-    pub mcp_connect_rx: Option<tokio::sync::mpsc::UnboundedReceiver<atomcode_core::mcp::McpConnectEvent>>,
+    pub mcp_connect_rx:
+        Option<tokio::sync::mpsc::UnboundedReceiver<atomcode_core::mcp::McpConnectEvent>>,
     /// When `/mcp reload` is invoked, we track progress until every configured
     /// server reports Connected/Failed, then emit a one-line summary.
     pub mcp_reload: Option<McpReloadProgress>,
@@ -183,6 +197,7 @@ pub struct LoopCtx {
 /// What the `/issue` wizard hands back to the event loop after the user
 /// finishes step 2. The event loop turns this into a `POST /repos/.../issues`
 /// API call and echoes the resulting issue URL into scrollback.
+// Like Java: @Data record — auto-generates Debug, Clone via #[derive].
 #[derive(Debug, Clone)]
 pub struct NewIssueDraft {
     pub owner: String,
@@ -204,6 +219,7 @@ pub struct Buffer {
     history_idx: Option<usize>,
     stash: String,
     /// Placeholder index → original pasted text. Index 0 = paste #1.
+    // Like Java: ArrayList<String> — growable ordered list of heap-allocated strings.
     pastes: Vec<String>,
 }
 
@@ -221,6 +237,8 @@ fn normalize_newlines(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+// Like Java: class methods — `impl Buffer` attaches methods to the struct.
+// In Rust, data (struct) and behavior (impl) are declared separately.
 impl Buffer {
     fn new() -> Self {
         Self {
@@ -333,6 +351,8 @@ impl Buffer {
         history: &[String],
         commands: &CommandRegistry,
     ) -> BufferResult {
+        // Like Java: switch statement with exhaustiveness check — every
+        // variant must be handled or the compiler rejects the code.
         match action {
             Action::Insert(c) => {
                 self.text.insert(self.cursor, c);
@@ -730,7 +750,9 @@ mod menu_tests {
         skills.register(skill_fixture("skills:brainstorming", "Brainstorm", true));
         let lock = std::sync::RwLock::new(skills);
 
-        assert!(build_menu_items("/skills brainstorming why", &reg, &custom, Some(&lock)).is_none());
+        assert!(
+            build_menu_items("/skills brainstorming why", &reg, &custom, Some(&lock)).is_none()
+        );
     }
 
     #[test]
@@ -957,6 +979,8 @@ mod tool_format_tests {
     }
 }
 
+// Like Java: enum (sum type) — each variant represents a distinct state.
+// Unlike Java enums, Rust variants can carry typed data (see Commit(String)).
 pub(crate) enum BufferResult {
     NoOp,
     Redraw,
@@ -989,6 +1013,8 @@ fn next_boundary(s: &str, mut p: usize) -> usize {
 /// borrow `ctx.input_rx`, `ctx.agent.event_rx`, `ctx.wake_rx`
 /// independently, and bundling them into App would fight the borrow
 /// checker on every arm.
+// Like Java: POJO/state holder — App bundles all per-session UI state
+// that flows through event handlers (like a Swing JFrame's field panel).
 pub struct App {
     pub state: UiState,
     pub buf: Buffer,
@@ -997,6 +1023,8 @@ pub struct App {
     /// push into the same slot. The Modal trait owns draw + key handling
     /// so adding a fourth overlay is `Some(Box::new(X))`, not a new
     /// field + new dispatch branch.
+    // Like Java: List<Modal> with interface polymorphism — Box<dyn Modal>
+    // is a heap-allocated trait object with vtable dispatch (like Java interfaces).
     pub active_modal: Option<Box<dyn crate::modals::Modal>>,
     /// Messages the user submitted while a turn was already running.
     /// Drained one-at-a-time from the head whenever the current turn
@@ -1037,6 +1065,8 @@ pub struct App {
 /// How long the "press Ctrl+C again to exit" confirmation stays armed.
 const CTRL_C_EXIT_WINDOW: Duration = Duration::from_secs(2);
 
+// Like Java: class constructor + methods — `impl App` groups behavior
+// for the App struct. `fn new()` is the conventional constructor name.
 impl App {
     fn new(caps: &crate::terminal::TerminalCaps) -> Self {
         Self {
@@ -1055,6 +1085,8 @@ impl App {
     }
 }
 
+// Like Java: CompletableFuture<Void> runAsync(...) — `async fn` returns a
+// Future that must be awaited. `Result<()>` is like a checked void return.
 pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<()> {
     let mut app = App::new(&ctx.caps);
 
@@ -1075,6 +1107,8 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
     // an env var carries the version we just upgraded from. Surface one line
     // on the welcome screen so the user knows the upgrade succeeded, then
     // clear the var so any subprocesses we spawn don't inherit a stale hint.
+    // Like Java: if (val != null) { use(val); } — `if let Ok(prev)` destructures
+    // the Result, binding `prev` only when the env var was set successfully.
     if let Ok(prev) = std::env::var("ATOMCODE_UPGRADED_FROM") {
         std::env::remove_var("ATOMCODE_UPGRADED_FROM");
         let current = format!("v{}", env!("CARGO_PKG_VERSION"));
@@ -1162,6 +1196,8 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
     // any follow-up question that depends on prior history will surprise
     // the user. The hint below sets that expectation. Users who want
     // full restoration (model context too) should run `/resume`.
+    // Like Java: if (x.isPresent()) { var s = x.get(); } — `if let Some(session)`
+    // simultaneously checks presence and extracts the value.
     if let Some(session) = ctx.replay_on_start.take() {
         if !session.messages.is_empty() {
             crate::modals::session_picker::replay_session(renderer, &session, false);
@@ -1187,8 +1223,8 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
         // Kept compact (5 lines) so on small terminals the menu still
         // fits without scrolling the welcome banner off-screen.
         renderer.render(UiLine::CommandOutput(
-            "\n  Welcome to AtomCode. Pick an option to get started:\n  \
-             (↑↓ to navigate, Enter to confirm, Esc to skip)\n\n"
+            "\n  欢迎使用 AtomCode。请选择开始方式:\n  \
+             (↑↓ 导航, Enter 确认, Esc 跳过)\n\n"
                 .into(),
         ));
         app.active_modal = Some(Box::new(crate::modals::WelcomeWizard::new()));
@@ -1250,9 +1286,13 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
     // pump (below) complements this by advancing the spinner as soon
     // as a slow handler finishes, even if the next scheduled tick is
     // still 50ms away.
+    // Like Java: new LinkedBlockingQueue<>(1) — mpsc::channel creates a bounded
+    // async channel (multi-producer, single-consumer) with capacity 1.
     let (spin_tx, mut spin_rx) = tokio::sync::mpsc::channel::<()>(1);
     let spin_task = {
         let spin_tx = spin_tx.clone();
+        // Like Java: ExecutorService.submit(() -> { ... }) — tokio::spawn
+        // runs an async block on the runtime's worker pool.
         tokio::spawn(async move {
             use tokio::sync::mpsc::error::TrySendError;
             let mut interval = tokio::time::interval(Duration::from_millis(100));
@@ -1312,6 +1352,8 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
 
     loop {
         #[cfg(unix)]
+        // Like Java: CompletableFuture.anyOf(...) — tokio::select! races multiple
+        // async branches; the first ready branch wins (biased: checks in order).
         tokio::select! {
             // Biased ordering: spinner first so whenever a tick is
             // pending in spin_rx we draw it before racing with agent
@@ -1355,6 +1397,8 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
             // Also register tools dynamically when servers connect.
             Some(ev) = async {
                 if let Some(rx) = ctx.mcp_connect_rx.as_mut() {
+                    // Like Java: future.get() but non-blocking — `.await` suspends
+                    // this branch until the channel has data, yielding to other tasks.
                     rx.recv().await
                 } else {
                     None
@@ -1967,9 +2011,7 @@ fn handle_input(
             // before — those rely on the host terminal's native
             // scrollback). We intercept BEFORE phase dispatch so
             // scrolling works in Idle / Streaming alike.
-            if let Some(handled) =
-                handle_scroll_key(code, modifiers, renderer, &app.buf)
-            {
+            if let Some(handled) = handle_scroll_key(code, modifiers, renderer, &app.buf) {
                 if handled {
                     return Ok(());
                 }
@@ -2178,7 +2220,12 @@ fn handle_idle_key(
     let menu_items = if app.buf.is_in_history() {
         None
     } else {
-        build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry))
+        build_menu_items(
+            &app.buf.text,
+            &ctx.commands,
+            &ctx.custom_commands,
+            Some(&ctx.skill_registry),
+        )
     };
     if let Some(items) = &menu_items {
         // Clamp selection in range.
@@ -2260,14 +2307,7 @@ fn handle_idle_key(
                             Some(&ctx.skill_registry),
                         ) {
                             app.menu.selected = 0;
-                            redraw_with_menu(
-                                &app.buf,
-                                &items,
-                                0,
-                                &app.state,
-                                ctx,
-                                renderer,
-                            );
+                            redraw_with_menu(&app.buf, &items, 0, &app.state, ctx, renderer);
                             return Ok(());
                         }
                     }
@@ -2369,7 +2409,12 @@ fn handle_idle_key(
             let items = if app.buf.is_in_history() {
                 None
             } else {
-                build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry))
+                build_menu_items(
+                    &app.buf.text,
+                    &ctx.commands,
+                    &ctx.custom_commands,
+                    Some(&ctx.skill_registry),
+                )
             };
             if let Some(items) = items {
                 if app.menu.selected >= items.len() {
@@ -2561,8 +2606,7 @@ pub(crate) fn reload_plugins(ctx: &mut LoopCtx) -> (usize, Vec<String>) {
         warnings = guard.reload(&ctx.working_dir);
         loaded = guard.all().count();
     }
-    ctx.custom_commands =
-        atomcode_core::commands::CustomCommandRegistry::load(&ctx.working_dir);
+    ctx.custom_commands = atomcode_core::commands::CustomCommandRegistry::load(&ctx.working_dir);
     // Hook executor lives on the agent loop. Send a one-shot rebuild signal
     // so plugin-contributed hooks (especially UserPromptSubmit) fire on the
     // next user message rather than waiting for /cd or restart.
@@ -2671,7 +2715,12 @@ fn handle_streaming_key(
     // so the user can browse candidate commands mid-stream. Execution
     // is still blocked below — Enter falls through to the commit arm,
     // which emits the "disabled while a turn is running" hint.
-    let menu_items = build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry));
+    let menu_items = build_menu_items(
+        &app.buf.text,
+        &ctx.commands,
+        &ctx.custom_commands,
+        Some(&ctx.skill_registry),
+    );
     if let Some(items) = &menu_items {
         if app.menu.selected >= items.len() {
             app.menu.selected = items.len() - 1;
@@ -2727,7 +2776,12 @@ fn handle_streaming_key(
         BufferResult::Redraw => {
             // Menu shape may have changed — reset selection if it
             // now points past the (possibly shorter) list.
-            if let Some(items) = build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry)) {
+            if let Some(items) = build_menu_items(
+                &app.buf.text,
+                &ctx.commands,
+                &ctx.custom_commands,
+                Some(&ctx.skill_registry),
+            ) {
                 if app.menu.selected >= items.len() {
                     app.menu.selected = 0;
                 }
@@ -3130,7 +3184,7 @@ fn handle_agent_event(
             // Display AFTER the result so user sees the command first
             if name == "bash" && !state.show_tool_output {
                 renderer.render(UiLine::CommandOutput(
-                    "  ◯ Press Ctrl+O to show real-time output\n".to_string()
+                    "  ◯ Press Ctrl+O to show real-time output\n".to_string(),
                 ));
             }
             renderer.flush();
@@ -3143,7 +3197,7 @@ fn handle_agent_event(
             // so the user sees what they're approving.
             let display = display_tool_name(&tool_name);
             let detail = format_tool_detail(&tool_name, &call.arguments);
-            
+
             // Check if ToolCallStarted already rendered this tool call as a
             // dynamic ToolCallInFlight spinner. If so, we need to freeze it
             // to a static `▸` row before showing the approval prompt.
@@ -3172,7 +3226,7 @@ fn handle_agent_event(
                 });
                 pending_tools.insert(call.id.clone(), (display.clone(), detail.clone(), true));
             }
-            
+
             renderer.render(UiLine::ApprovalPrompt {
                 tool: display.clone(),
                 detail: detail.clone(),
@@ -3387,11 +3441,24 @@ fn handle_agent_event(
             }
         }
         AgentEvent::SubAgentProgress { .. } => {}
-        AgentEvent::BackgroundComplete { summary, files_edited, turns, success } => {
+        AgentEvent::BackgroundComplete {
+            summary,
+            files_edited,
+            turns,
+            success,
+        } => {
             let header = if success {
-                format!("  Background task complete ({} turn{}):\n", turns, if turns == 1 { "" } else { "s" })
+                format!(
+                    "  Background task complete ({} turn{}):\n",
+                    turns,
+                    if turns == 1 { "" } else { "s" }
+                )
             } else {
-                format!("  Background task failed after {} turn{}:\n", turns, if turns == 1 { "" } else { "s" })
+                format!(
+                    "  Background task failed after {} turn{}:\n",
+                    turns,
+                    if turns == 1 { "" } else { "s" }
+                )
             };
             let mut body = String::from(&header);
             body.push_str("  ");
@@ -3477,7 +3544,9 @@ mod session_naming_tests {
 
     #[test]
     fn synthetic_system_meta_is_detected() {
-        assert!(is_synthetic_user_text("[System meta · not a user message]\n12 calls..."));
+        assert!(is_synthetic_user_text(
+            "[System meta · not a user message]\n12 calls..."
+        ));
     }
 
     #[test]
@@ -3521,7 +3590,7 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
     // Only one hint can render at a time (right-aligned on the status row).
     let hint: Option<(String, crate::render::HintSeverity)> = if no_provider {
         Some((
-            "no provider · /provider to configure".into(),
+            "未配置 provider · 使用 /provider 添加".into(),
             crate::render::HintSeverity::Warning,
         ))
     } else if let Some(warning) = ctx.monitor_warning.lock().ok().and_then(|g| g.clone()) {
@@ -3533,7 +3602,7 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
             .and_then(|g| g.clone())
             .map(|v| {
                 (
-                    format!("↑ {} 使用/upgrade升级", v),
+                    format!("↑ {} 使用 /upgrade 升级", v),
                     crate::render::HintSeverity::Info,
                 )
             })
@@ -3543,7 +3612,7 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
     // line reads as a glitch. Replace with an explicit placeholder so the
     // user sees the state, not a rendering artifact.
     let model = if no_provider {
-        "(not configured)".to_string()
+        "(未配置)".to_string()
     } else {
         ctx.model_name.clone()
     };
@@ -3573,7 +3642,13 @@ fn draw_spinner_now(
     let frame = state.tick_spinner();
     let label = format_spinner_label(state, queue_len);
     let status = build_status(state, ctx);
-    let menu = build_menu_items(&buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry)).map(|items| {
+    let menu = build_menu_items(
+        &buf.text,
+        &ctx.commands,
+        &ctx.custom_commands,
+        Some(&ctx.skill_registry),
+    )
+    .map(|items| {
         let selected = menu_selected.min(items.len().saturating_sub(1));
         crate::render::MenuPayload { items, selected }
     });

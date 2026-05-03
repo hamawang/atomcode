@@ -1,6 +1,8 @@
 use crate::tool::ToolCall;
 
+// Like Java Lombok @Data: auto-generates Debug, Clone
 #[derive(Debug, Clone)]
+// Like Java class: TokenUsage (data class for token usage stats)
 pub struct TokenUsage {
     pub prompt_tokens: usize,
     pub completion_tokens: usize,
@@ -8,7 +10,9 @@ pub struct TokenUsage {
     pub cached_tokens: usize,
 }
 
+// Like Java Lombok @Data: auto-generates Debug, Clone
 #[derive(Debug, Clone)]
+// Like Java sealed class hierarchy + enum: StreamEvent (variant types with associated data)
 pub enum StreamEvent {
     Delta(String),
     /// Reasoning-model thinking content (e.g. MiniMax-M2.7, DeepSeek-R1,

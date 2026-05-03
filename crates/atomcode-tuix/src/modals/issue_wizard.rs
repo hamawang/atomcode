@@ -7,6 +7,7 @@
 //
 // (Unrelated to `/fixissue <url>`, which pulls an *existing* issue.)
 
+// Like Java: Result<T, E> ≈ checked-exception-as-a-type — like `T throws E` in method signatures
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -16,12 +17,14 @@ use crate::render::{Renderer, UiLine};
 use crate::state::UiState;
 
 /// Which field is currently being edited.
+// Like Java: #[derive] auto-generates trait impls — like Lombok annotations; enum ≈ sealed hierarchy
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Title,
     Description,
 }
 
+// Like Java: struct ≈ final data class — String ≈ java.lang.String (owned UTF-8 heap string)
 pub struct IssueWizard {
     owner: String,
     repo: String,
@@ -59,6 +62,7 @@ impl Modal for IssueWizard {
         ctx: &mut LoopCtx,
         renderer: &mut dyn Renderer,
     ) -> Result<ModalAction> {
+        // Like Java: match ≈ exhaustive switch with pattern guards — each branch can add conditions
         match code {
             KeyCode::Esc => {
                 push(renderer, "(cancelled)");

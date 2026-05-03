@@ -1,6 +1,7 @@
 //! AtomCode API Service
 //!
 //! Provides HTTP API for querying conversation history and streaming chat.
+// Like Java: Spring Boot main application — HTTP API server for IDE integration
 
 mod api_auth;
 mod api_codingplan;
@@ -12,15 +13,15 @@ use axum::{
     http::{header, request::Parts as RequestParts, HeaderValue, Method, StatusCode},
     response::{sse::Sse, IntoResponse, Json},
     routing::{delete, get, post},
-    Router,
+    Router, // Like Java: Spring Router / DispatcherServlet (route-to-handler mapping)
 };
 use futures::stream::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::Arc; // Like Java: shared reference (thread-safe, ref-counted)
 use std::time::Duration;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, RwLock}; // mpsc = like Java BlockingQueue, RwLock = like Java ReadWriteLock
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -39,9 +40,10 @@ use atomcode_core::turn::runner::TurnRunner;
 use atomcode_telemetry::{ResolvedConfig, Telemetry, TelemetryState};
 
 // ============================================================================
-// Shared DTOs for P0 API endpoints
+// Shared DTOs for P0 API endpoints — Like Java Spring @ResponseBody POJOs
 // ============================================================================
 
+// Like Java Lombok @Data: Debug + Serialize for JSON output
 /// Structured error response for all new P0 endpoints.
 #[derive(Debug, Serialize)]
 pub(crate) struct ApiError {
@@ -49,6 +51,7 @@ pub(crate) struct ApiError {
     pub error: String,
 }
 
+// Like Java Lombok @Data: sanitized config view (api_key never exposed)
 /// Sanitized config response (never exposes api_key).
 #[derive(Debug, Serialize)]
 pub(crate) struct ConfigResponse {
@@ -65,7 +68,7 @@ pub(crate) struct ProviderInfo {
     #[serde(rename = "type")]
     pub provider_type: String,
     pub model: String,
-    pub base_url: Option<String>,
+    pub base_url: Option<String>, // Like Java Optional<String> — null when unset
     pub has_api_key: bool,
     pub is_default: bool,
     pub context_window: usize,
@@ -79,6 +82,7 @@ pub(crate) struct ProviderInfo {
     pub ephemeral: bool,
 }
 
+// Like Java class: holds an in-flight OAuth login session with creation timestamp
 /// In-flight OAuth login session stored in daemon memory.
 pub struct LoginSessionEntry {
     pub session: atomcode_core::auth::LoginSession,
@@ -86,8 +90,10 @@ pub struct LoginSessionEntry {
 }
 
 /// Login sessions store: login_id -> LoginSessionEntry
+// Like Java: ConcurrentHashMap<String, LoginSessionEntry> with ReadWriteLock
 pub(crate) type LoginSessionsStore = Arc<RwLock<HashMap<String, LoginSessionEntry>>>;
 
+// Like Java: static helper for building structured JSON error responses
 /// Create a structured JSON error response.
 pub(crate) fn json_error(
     status: StatusCode,
@@ -102,6 +108,7 @@ pub(crate) fn json_error(
     )
 }
 
+// Like Java Lombok @Data: project session listing DTO
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectInfo {
     /// Project hash (directory name in sessions/)
@@ -112,7 +119,7 @@ pub struct ProjectInfo {
     pub working_dir: PathBuf,
     /// Optional description
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
+    pub description: Option<String>, // Like Java Optional<String> — skip if None in JSON
     /// Number of sessions
     pub session_count: usize,
     /// Creation timestamp
@@ -191,6 +198,7 @@ pub struct SessionDetail {
     pub messages: Vec<MessageInfo>,
 }
 
+// Like Java class: mutable project state (cwd, name, recent dirs) protected by RwLock
 /// Global project state store (current working directory)
 type ProjectStateStore = Arc<RwLock<ProjectState>>;
 
@@ -202,8 +210,9 @@ type StoppedSessionsStore = Arc<RwLock<HashSet<String>>>;
 
 const DANGEROUS_TOOLS_ENV: &str = "ATOMCODE_DAEMON_ENABLE_DANGEROUS_TOOLS";
 
+// Like Java Spring ApplicationContext: shared mutable state for all HTTP handlers
 /// Combined app state for Axum
-#[derive(Clone)]
+#[derive(Clone)] // Like Java: marker trait for cheap cloning (Arc ref-count increment)
 pub struct AppState {
     pub sessions: SessionStore,
     pub project: ProjectStateStore,
@@ -211,6 +220,7 @@ pub struct AppState {
     pub chat_tasks: ChatTasksStore,
     /// Sessions that were stopped - their messages should not be saved
     pub stopped_sessions: StoppedSessionsStore,
+    // Like Java: shared reference to MCP server registry (thread-safe, ref-counted, read-write locked)
     /// MCP server registry (shared across chat requests)
     pub mcp_registry: Arc<RwLock<Arc<McpRegistry>>>,
     /// In-flight OAuth login sessions (login_id -> entry)
@@ -296,6 +306,7 @@ pub struct MessageInfo {
     pub artifacts: Option<Vec<ArtifactInfo>>,
 }
 
+// Like Java: custom converter — From<Message> → MessageInfo adapter (like JPA Entity → DTO)
 impl From<&atomcode_core::conversation::message::Message> for MessageInfo {
     fn from(msg: &atomcode_core::conversation::message::Message) -> Self {
         let role = match msg.role {
@@ -1344,6 +1355,7 @@ pub struct ChatRequest {
 }
 
 /// SSE event types for streaming chat
+// Like Java: sealed class hierarchy with tagged JSON — each variant serializes with a "type" field
 #[derive(Debug, Serialize)]
 #[serde(tag = "type")]
 pub enum ChatEvent {
@@ -1403,6 +1415,7 @@ pub enum ChatEvent {
     Error { message: String },
 }
 
+// Like Java class: state machine that detects code blocks / HTML / SVG in streaming text
 /// Artifact detector for code blocks and HTML in streaming text
 struct ArtifactDetector {
     /// Current artifact ID counter
@@ -1411,6 +1424,7 @@ struct ArtifactDetector {
     state: ArtifactDetectorState,
 }
 
+// Like Java enum: states of the artifact detection FSM (finite state machine)
 #[derive(Debug, Clone)]
 enum ArtifactDetectorState {
     /// Normal text output
@@ -1423,6 +1437,7 @@ enum ArtifactDetectorState {
     InSvg { id: String, content: String },
 }
 
+// Like Java class methods: artifact detector implementation
 impl ArtifactDetector {
     fn new() -> Self {
         Self {
@@ -1633,9 +1648,11 @@ impl ArtifactDetector {
     }
 }
 
+// Like Java global variable: in-memory session store (ConcurrentHashMap<String, Conversation>)
 /// Global chat sessions store (in-memory for now)
 type SessionStore = Arc<RwLock<std::collections::HashMap<String, Conversation>>>;
 
+// Like Java: Spring @PostMapping("/chat") with SSE (Server-Sent Events) streaming
 /// POST /chat - Stream chat response with SSE
 async fn chat_stream(
     State(state): State<AppState>,
@@ -1647,6 +1664,7 @@ async fn chat_stream(
         req.working_dir = Some(project.working_dir.clone());
     }
 
+    // Like Java: BlockingQueue for SSE events — unbounded channel for streaming chat events
     let (tx, rx) = mpsc::unbounded_channel::<ChatEvent>();
 
     // Create cancellation token for this chat
@@ -1667,6 +1685,7 @@ async fn chat_stream(
     let stopped_sessions = state.stopped_sessions.clone();
     let mcp_registry = state.mcp_registry.read().await.clone();
 
+    // Like Java: ExecutorService.submit(Runnable) — process chat in background, return SSE stream
     // Spawn the chat processing task
     tokio::spawn(async move {
         if let Err(e) = process_chat_request(
@@ -1700,6 +1719,7 @@ async fn chat_stream(
     )
 }
 
+// Like Java: backend service method — orchestrates LLM chat with tool execution and SSE streaming
 /// Process a chat request and stream events
 async fn process_chat_request(
     req: ChatRequest,
@@ -1911,6 +1931,7 @@ async fn process_chat_request(
     // Clone conversation Arc for the spawn task
     let conversation_clone = conversation.clone();
 
+    // Like Java: ExecutorService.submit(Runnable) — run turn(s) in background for non-blocking SSE
     // Run turn(s) in background task - may need multiple turns if tools are used
     tokio::spawn(async move {
         let mut conv = conversation_clone.lock().await;
@@ -1943,12 +1964,13 @@ async fn process_chat_request(
         }
     });
 
-    // Forward turn events to chat events
+    // Forward turn events to chat events — Like Java: event pipeline
     let mut total_tokens = 0usize;
     let mut tool_call_count = 0usize;
     let mut artifact_detector = ArtifactDetector::new();
 
-    while let Some(event) = turn_rx.recv().await {
+    while let Some(event) = turn_rx.recv().await { // Like Java: await BlockingQueue.poll()
+        // Like Java switch expression (exhaustive on TurnEvent enum)
         match event {
             TurnEvent::TextDelta(text) => {
                 // Process text through artifact detector
@@ -2093,6 +2115,7 @@ async fn process_chat_request(
     Ok(())
 }
 
+// Like Java: utility — builds the system prompt that rules the LLM's behavior
 /// Build minimal system prompt for API mode
 fn build_api_system_prompt(
     working_dir: &PathBuf,
@@ -2266,6 +2289,7 @@ fn daemon_port_from_args() -> u16 {
     DEFAULT_PORT
 }
 
+// Like Java: Spring Boot main class — sets up async runtime and starts the HTTP server
 #[tokio::main]
 async fn main() {
     use axum::routing::patch;
@@ -2279,7 +2303,7 @@ async fn main() {
     let mcp_registry = McpRegistry::from_config_background(&home_dir);
 
     let state = AppState {
-        sessions: Arc::new(RwLock::new(std::collections::HashMap::new())),
+        sessions: Arc::new(RwLock::new(std::collections::HashMap::new())), // Like Java: ConcurrentHashMap
         project: Arc::new(RwLock::new(init_project_state())),
         chat_tasks: Arc::new(RwLock::new(HashMap::new())),
         stopped_sessions: Arc::new(RwLock::new(HashSet::new())),
@@ -2287,6 +2311,7 @@ async fn main() {
         login_sessions: Arc::new(RwLock::new(HashMap::new())),
     };
 
+    // Like Java: Spring Router configuration — maps HTTP paths to handler functions
     let app = Router::new()
         // Health check
         .route("/health", get(health))

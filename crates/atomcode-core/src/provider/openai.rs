@@ -15,6 +15,7 @@ use crate::tool::ToolDef;
 
 use super::{LlmProvider, ReasoningPolicy};
 
+// Like Java: public class OpenAiProvider — all fields are private by default in Rust structs
 pub struct OpenAiProvider {
     client: Client,
     api_key: String,
@@ -24,6 +25,7 @@ pub struct OpenAiProvider {
     /// Kimi-family thinking knob: `thinking.type` in the request body.
     /// Only emitted when the user configures it — other OpenAI-compatible
     /// gateways may reject unknown top-level fields.
+    // Like Java: Optional<String> — None = absent, Some(value) = present
     thinking_type: Option<String>,
     /// Kimi K2.6 Preserved Thinking: `thinking.keep` in the request body.
     thinking_keep: Option<String>,
@@ -34,11 +36,14 @@ pub struct OpenAiProvider {
     reasoning_history_override: Option<ReasoningPolicy>,
 }
 
+// Like Java: class methods (inherent impl block — methods on the type itself, not a trait)
 impl OpenAiProvider {
+    // Like Java: public static factory method — returns Result<Self> ≈ constructor that may throw
     pub fn new(config: &ProviderConfig) -> Result<Self> {
         let api_key = config
             .api_key
             .clone()
+// Like Java: .orElseThrow(() -> new Exception("msg")) — context() wraps the error for stack trace
             .context("OpenAI provider requires an api_key")?;
         let reasoning_history_override = match config.reasoning_history.as_deref() {
             None => None,
@@ -86,6 +91,7 @@ impl OpenAiProvider {
     /// - Other OpenAI-compatible endpoints → Exclude (safe default; normal
     ///   OpenAI models don't emit reasoning_content, so there's nothing to
     ///   strip, and non-thinking models typically ignore the field).
+// Like Java: static utility method — private function accessed via Self::derive_reasoning_policy
     fn derive_reasoning_policy(model: &str, base_url: &str) -> ReasoningPolicy {
         let m = model.to_ascii_lowercase();
         let u = base_url.to_ascii_lowercase();
@@ -126,12 +132,14 @@ impl OpenAiProvider {
         Some(serde_json::Value::Object(obj))
     }
 
+// Like Java: static method mapping domain types to API JSON — uses closures like Java streams
     fn format_messages(
         messages: &[Message],
         reasoning_policy: ReasoningPolicy,
     ) -> Vec<serde_json::Value> {
         messages
             .iter()
+            // Like Java: Stream.filter().map() — filter_map combines filter and map into one pass
             .filter_map(|m| {
                 match &m.content {
                     MessageContent::Text(s) => {
@@ -158,6 +166,7 @@ impl OpenAiProvider {
                         // sent, will be ignored" spec, not a rejection — safe to
                         // always emit. Kimi only validates tool_call messages, so
                         // the extra key on Text is accepted there too.
+                        // Like Java: instanceof check + pattern match — matches!(m.role, Role::Assistant) ≈ role instanceof Assistant
                         if matches!(m.role, Role::Assistant)
                             && matches!(reasoning_policy, ReasoningPolicy::Include)
                         {
@@ -265,6 +274,7 @@ impl OpenAiProvider {
     }
 }
 
+// Like Java: @JsonDeserialize / Jackson annotation — generates JSON deserialization at compile time
 #[derive(Deserialize)]
 struct ChatChunk {
     #[serde(default)]
@@ -340,8 +350,10 @@ struct ResponseMessage {
     reasoning_content: Option<String>,
 }
 
+// Like Java: class OpenAiProvider implements LlmProvider with @Async annotation
 #[async_trait]
 impl LlmProvider for OpenAiProvider {
+    // Like Java: CompletableFuture<Flux<StreamEvent>> — async method spawning background task
     fn chat_stream(
         &self,
         messages: &[Message],
@@ -393,7 +405,10 @@ impl LlmProvider for OpenAiProvider {
 
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
 
+        // Like Java: ExecutorService.submit(CompletableFuture.supplyAsync(...)) — spawn background task
+        // Like Java: ExecutorService.submit(CompletableFuture.supplyAsync(...)) — spawn background task
         tokio::spawn(async move {
+            // Like Java: CompletableFuture.get() with timeout — .await blocks this async task until the future resolves
             let response = match crate::provider::retry::send_with_retry(request, &policy).await {
                 Ok(resp) => resp,
                 Err(e) => {
@@ -417,7 +432,7 @@ impl LlmProvider for OpenAiProvider {
             let mut byte_buffer: Vec<u8> = Vec::with_capacity(4096);
             let mut buffer = String::new();
             let mut byte_stream = response.bytes_stream();
-            // Track multiple tool calls by index: Vec<(id, name, args)>
+            // Like Java: ArrayList<(String, String, String)> — Vec is Rust's dynamically-sized array
             let mut tool_calls: Vec<(String, String, String)> = Vec::new();
             // Track the last usage report — some providers (DeepSeek) send cumulative
             // usage in every chunk, so we only emit the final value.
@@ -651,6 +666,7 @@ impl LlmProvider for OpenAiProvider {
             let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
         });
 
+// Like Java: thenReturn(CompletableFuture.completedFuture(stream)) — Box::pin wraps a stream in a heap-allocated future
         Ok(Box::pin(
             tokio_stream::wrappers::UnboundedReceiverStream::new(rx),
         ))

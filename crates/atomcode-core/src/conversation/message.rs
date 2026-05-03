@@ -1,6 +1,8 @@
 use crate::tool::result_store::ToolResultRef;
 use crate::tool::{ToolCall, ToolResult};
 
+// Like Java Lombok @Data + Jackson annotations — generates getters, equals, hashCode, toString, JSON serialization.
+// Like Java enum: sender role types (System/User/Assistant/Tool).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Role {
     System,
@@ -9,12 +11,14 @@ pub enum Role {
     Tool,
 }
 
+// Like Java Lombok @Data + Jackson — JSON (de)serialization with Debug/Clone.
+// Like Java enum (can carry data): each variant wraps different payload types.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum MessageContent {
-    Text(String),
+    Text(String), // Like Java String payload
     AssistantWithToolCalls {
-        text: Option<String>,
-        tool_calls: Vec<ToolCall>,
+        text: Option<String>, // Like Java Optional<String>
+        tool_calls: Vec<ToolCall>, // Like Java ArrayList<ToolCall>
         /// Thinking-model reasoning captured alongside the tool_calls. Some
         /// provider APIs (Moonshot Kimi K2-thinking / K2.6, MiniMax-M2 when
         /// `reasoning_split` is on) require the historical `reasoning_content`
@@ -24,7 +28,7 @@ pub enum MessageContent {
         /// `ReasoningPolicy` (per-provider) decides whether to emit.
         /// Always captured on the receive side so we don't lose data.
         #[serde(default)]
-        reasoning_content: Option<String>,
+        reasoning_content: Option<String>, // Like Java Optional<String>
     },
     ToolResult(ToolResult),
     /// Lightweight reference to a tool result whose full output is cached on disk.
@@ -32,13 +36,17 @@ pub enum MessageContent {
     ToolResultRef(ToolResultRef),
 }
 
+// Like Java Lombok @Data + Jackson — auto-generates Debug/Clone/Serialize/Deserialize.
+// Like Java class: ChatMessage POJO with role + content payload.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Message {
     pub role: Role,
     pub content: MessageContent,
 }
 
+// Like Java: instance methods of Message class.
 impl Message {
+    // Like Java: factory method / constructor — creates Text variant Message
     pub fn new(role: Role, content: impl Into<String>) -> Self {
         Self {
             role,
@@ -46,7 +54,9 @@ impl Message {
         }
     }
 
+    // Like Java: returns Optional<String> — may be empty if content is tool-call-only
     pub fn text(&self) -> Option<&str> {
+        // Like Java switch expression (exhaustive) — must handle all MessageContent variants
         match &self.content {
             MessageContent::Text(s) => Some(s),
             MessageContent::AssistantWithToolCalls { text, .. } => text.as_deref(),
@@ -58,6 +68,7 @@ impl Message {
     /// Rough token estimate: chars / 3.5 for English, / 2 for CJK-heavy, + overhead per message.
     /// This is intentionally conservative (overestimates) to avoid overflowing the context.
     pub fn estimate_tokens(&self) -> usize {
+        // Like Java switch expression (exhaustive) — handles each MessageContent variant
         let char_count = match &self.content {
             MessageContent::Text(s) => s.len(),
             MessageContent::AssistantWithToolCalls {
@@ -95,6 +106,7 @@ impl Message {
     /// substring heuristic on the output format, which false-positived on
     /// bash outputs that happened to start with `"  N| ..."` lines.
     pub fn condensed(&self, tool_name: &str) -> Message {
+        // Like Java switch expression (exhaustive) — matches on MessageContent variant
         match &self.content {
             MessageContent::ToolResult(r) => {
                 let summary = if r.success {
@@ -135,6 +147,7 @@ impl Message {
     }
 
     /// Returns true if this message is a tool result (either inline or ref).
+    // Like Java: return content instanceof ToolResult || content instanceof ToolResultRef;
     pub fn is_tool_result(&self) -> bool {
         matches!(
             self.content,
@@ -173,9 +186,13 @@ impl Message {
 /// Compress a read_file result to a skeleton: keep import lines, function/class
 /// signatures, and section markers (template/script/style for Vue).
 /// Output is ~10% of the original but preserves structure + line numbers.
+// &str param: Like Java String reference (borrowed)
+// -> String return: Like Java String (owned, allocated)
 fn compress_file_to_skeleton(output: &str) -> String {
+    // Like Java: ArrayList<String> lines
     let lines: Vec<&str> = output.lines().collect();
     let total = lines.len();
+    // Like Java: ArrayList<String> skeleton — collects matched signature lines
     let mut skeleton = Vec::new();
 
     // Function/class/struct signature keywords
@@ -212,8 +229,10 @@ fn compress_file_to_skeleton(output: &str) -> String {
         "#include",
     ];
 
+    // Like Java: for-each loop over ArrayList<String>
     for line in &lines {
         // Extract the content after "N| " prefix
+        // Like Java: Optional<String> position = line.indexOf("| "); if (pos.isPresent()) { ... }
         let content = if let Some(pos) = line.find("| ") {
             &line[pos + 2..]
         } else {
@@ -231,6 +250,7 @@ fn compress_file_to_skeleton(output: &str) -> String {
 
         // Keep lines at indent 0-1 that look like signatures
         let indent = content.len() - content.trim_start().len();
+        // Like Java: Arrays.stream(keywords).anyMatch(kw -> trimmed.startsWith(kw))
         let is_signature = indent <= 4 && sig_keywords.iter().any(|kw| trimmed.starts_with(kw));
         let is_decorator = trimmed.starts_with('@') || trimmed.starts_with("#[");
         // let _is_close = trimmed == "}" || trimmed == "}" || trimmed.starts_with("})");
@@ -250,6 +270,7 @@ fn compress_file_to_skeleton(output: &str) -> String {
         "[File skeleton — {} lines total, use edit_file with start_line/end_line to edit:]\n",
         total
     );
+    // Like Java: for-each loop appending to StringBuilder
     for line in &skeleton {
         result.push_str(line);
         result.push('\n');

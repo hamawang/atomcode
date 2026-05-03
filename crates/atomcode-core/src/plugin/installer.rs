@@ -11,7 +11,9 @@ use super::state::{
 };
 use super::url::validate_git_url;
 
+// Like Java: @Data / @AllArgsConstructor (auto-generates Debug + Clone)
 #[derive(Debug, Clone)]
+// Like Java: record class / data transfer object
 pub struct InstalledPluginInfo {
     pub plugin: String,
     pub marketplace: String,
@@ -21,24 +23,26 @@ pub struct InstalledPluginInfo {
 /// Resolve an inline (relative-to-marketplace-root) source string into the
 /// canonical `plugin_dir` recorded in `installed_plugins.json`. Rejects path
 /// traversal up front.
+// Like Java: method returning Result<String, E> (checked exception with value)
 fn resolve_inline_dir(source: &str, mp_root_rel: &str) -> Result<String> {
     validate_plugin_source(source)?;
     let normalized = source.trim_start_matches("./");
     if normalized.is_empty() {
         Ok(mp_root_rel.to_string())
     } else {
-        Ok(format!("{}/{}", mp_root_rel, normalized.trim_end_matches('/')))
+        Ok(format!(
+            "{}/{}",
+            mp_root_rel,
+            normalized.trim_end_matches('/')
+        ))
     }
 }
 
 /// Realize an external plugin source by cloning (url/git/github) or copying
 /// (local) into `installed/<marketplace>/<plugin>/`. Returns the relative
 /// `plugin_dir` to record in state.
-fn install_external(
-    plugin_key: &str,
-    marketplace: &str,
-    ext: &ExternalSource,
-) -> Result<String> {
+// Like Java: method returning Result<String, E> (checked exception with path)
+fn install_external(plugin_key: &str, marketplace: &str, ext: &ExternalSource) -> Result<String> {
     let plugins_root = paths::plugins_root().ok_or_else(|| anyhow!("no plugin home"))?;
     let target_rel = format!("installed/{}/{}", marketplace, plugin_key);
     let target_abs = plugins_root.join(&target_rel);
@@ -52,16 +56,15 @@ fn install_external(
         std::fs::create_dir_all(parent).ok();
     }
 
+    // Like Java: switch on enum with destructured field access (pattern matching)
     match ext {
         ExternalSource::Url { url, pin } | ExternalSource::Git { url, pin } => {
             validate_git_url(url)?;
-            git_clone_with_pin(url, &target_abs, pin)
-                .with_context(|| format!("clone {}", url))?;
+            git_clone_with_pin(url, &target_abs, pin).with_context(|| format!("clone {}", url))?;
         }
         ExternalSource::Github { repo, pin } => {
             let url = expand_github_repo(repo)?;
-            git_clone_with_pin(&url, &target_abs, pin)
-                .with_context(|| format!("clone {}", url))?;
+            git_clone_with_pin(&url, &target_abs, pin).with_context(|| format!("clone {}", url))?;
         }
         ExternalSource::Local { path } => {
             let src = expand_local_path(path)?;
@@ -77,6 +80,7 @@ fn install_external(
 /// avoid command injection or path traversal in the resulting URL.
 fn expand_github_repo(repo: &str) -> Result<String> {
     let trimmed = repo.trim().trim_end_matches(".git").trim_matches('/');
+    // Like Java: List<String> split by '/' (immutable pattern validation)
     let parts: Vec<&str> = trimmed.split('/').collect();
     if parts.len() != 2 || parts.iter().any(|s| s.is_empty()) {
         bail!("github repo must be in `owner/name` form, got `{}`", repo);
@@ -101,7 +105,9 @@ fn expand_github_repo(repo: &str) -> Result<String> {
 
 /// Expand a local filesystem path. `~` is expanded relative to the user's
 /// home dir; relative paths are interpreted from the current working dir.
+// Like Java: method with Optional.orElse() chaining pattern
 fn expand_local_path(path: &str) -> Result<PathBuf> {
+    // Like Java: if (s.startsWith("~/")) { ... } else if (s.equals("~")) { ... }
     let expanded = if let Some(rest) = path.strip_prefix("~/") {
         crate::tool::real_home_dir()
             .ok_or_else(|| anyhow!("no home dir to expand `~`"))?
@@ -190,7 +196,10 @@ fn git_clone_with_pin(url: &str, target: &Path, pin: &GitPin) -> Result<()> {
 /// so two URLs that point at the same repo compare equal. Case is preserved
 /// because path components are case-sensitive on most git hosts.
 fn normalize_git_url(u: &str) -> String {
-    u.trim().trim_end_matches('/').trim_end_matches(".git").to_string()
+    u.trim()
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .to_string()
 }
 
 /// Decide whether an external source points at the same repo as the
@@ -198,21 +207,16 @@ fn normalize_git_url(u: &str) -> String {
 /// since the marketplace working tree is on its default branch and may not
 /// match the requested revision.
 fn external_matches_marketplace(ext: &ExternalSource, mp_url: &str) -> bool {
+    // Like Java: switch on enum variant with destructured field access
     let (url, pin) = match ext {
-        ExternalSource::Url { url, pin } | ExternalSource::Git { url, pin } => {
-            (url.clone(), pin)
-        }
+        ExternalSource::Url { url, pin } | ExternalSource::Git { url, pin } => (url.clone(), pin),
         ExternalSource::Github { repo, pin } => match expand_github_repo(repo) {
             Ok(u) => (u, pin),
             Err(_) => return false,
         },
         ExternalSource::Local { .. } => return false,
     };
-    if pin.branch.is_some()
-        || pin.tag.is_some()
-        || pin.commit.is_some()
-        || pin.git_ref.is_some()
-    {
+    if pin.branch.is_some() || pin.tag.is_some() || pin.commit.is_some() || pin.git_ref.is_some() {
         return false;
     }
     normalize_git_url(&url) == normalize_git_url(mp_url)
@@ -226,25 +230,33 @@ fn validate_plugin_source(source: &str) -> Result<()> {
         return Ok(());
     }
     let p = Path::new(source);
+    // Like Java: for-each over enum with exhaustive case coverage
     for comp in p.components() {
         match comp {
             Component::Normal(s) => {
                 let s = s.to_string_lossy();
                 if s.is_empty() || s == ".." || s.contains('\0') {
-                    bail!("plugin source path '{}' contains disallowed components", source);
+                    bail!(
+                        "plugin source path '{}' contains disallowed components",
+                        source
+                    );
                 }
             }
             Component::CurDir => {
                 // "./" is fine; skip.
             }
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                bail!("plugin source path '{}' contains disallowed components", source);
+                bail!(
+                    "plugin source path '{}' contains disallowed components",
+                    source
+                );
             }
         }
     }
     Ok(())
 }
 
+// Like Java: main workflow method returning Result (checked exception with info)
 pub fn install(plugin: &str, marketplace: &str) -> Result<InstalledPluginInfo> {
     let mp_state = load_marketplaces_file(&paths::marketplaces_file().unwrap())?;
     let entry = mp_state
@@ -252,13 +264,18 @@ pub fn install(plugin: &str, marketplace: &str) -> Result<InstalledPluginInfo> {
         .get(marketplace)
         .ok_or_else(|| anyhow!("marketplace `{}` not registered", marketplace))?;
     if !entry.plugins.iter().any(|p| p == plugin) {
-        bail!("plugin `{}` not found in marketplace `{}`", plugin, marketplace);
+        bail!(
+            "plugin `{}` not found in marketplace `{}`",
+            plugin,
+            marketplace
+        );
     }
 
     // Resolve plugin source dir relative to marketplace root.
     let mp_root_rel = format!("marketplaces/{}", marketplace);
     let mp_root_abs = paths::plugins_root().unwrap().join(&mp_root_rel);
     let manifest = super::manifest::load_marketplace_manifest(&mp_root_abs)?;
+    // Like Java: switch on Optional<Manifest> (Some with find, None with default)
     let plugin_entry: PluginEntry = match manifest {
         Some(m) => m
             .plugins
@@ -279,6 +296,7 @@ pub fn install(plugin: &str, marketplace: &str) -> Result<InstalledPluginInfo> {
         bail!("plugin name `{}` sanitized to empty string", plugin);
     }
 
+    // Like Java: switch on tagged union type (Inline vs External dispatch)
     let plugin_dir_rel = match &plugin_entry.source {
         PluginSource::Inline(s) => resolve_inline_dir(s, &mp_root_rel)?,
         PluginSource::External(ext) => {
@@ -322,6 +340,7 @@ pub fn install(plugin: &str, marketplace: &str) -> Result<InstalledPluginInfo> {
     })
 }
 
+// Like Java: method returning Result<()> (void with checked exception)
 pub fn uninstall(plugin: &str, marketplace: &str) -> Result<()> {
     let plugin_key = sanitize_name(plugin);
     let id = plugin_id(&plugin_key, marketplace);
@@ -346,6 +365,7 @@ pub fn uninstall(plugin: &str, marketplace: &str) -> Result<()> {
     Ok(())
 }
 
+// Like Java: method returning Result<List<Info>> (checked exception with collection)
 pub fn list_installed() -> Result<Vec<InstalledPluginInfo>> {
     let installed = load_installed_plugins_file(&paths::installed_plugins_file().unwrap())?;
     Ok(installed
@@ -371,16 +391,36 @@ mod tests {
         let work = tempfile::tempdir().unwrap().into_path();
         let repo = work.join(name);
         std::fs::create_dir_all(&repo).unwrap();
-        Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["config", "user.email", "t@t"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["config", "user.name", "t"]).current_dir(&repo).status().unwrap();
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["config", "user.email", "t@t"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["config", "user.name", "t"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
         if let Some(m) = manifest {
             std::fs::create_dir_all(repo.join(".atomcode-plugin")).unwrap();
             std::fs::write(repo.join(".atomcode-plugin/marketplace.json"), m).unwrap();
         }
         std::fs::write(repo.join("README"), "x").unwrap();
-        Command::new("git").args(["add", "-A"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["commit", "-q", "-m", "init"]).current_dir(&repo).status().unwrap();
+        Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
         repo
     }
 
@@ -424,8 +464,16 @@ mod tests {
         // Pre-populate the subdirectory so the commit includes it.
         std::fs::create_dir_all(repo.join("plugins/sub")).unwrap();
         std::fs::write(repo.join("plugins/sub/plugin.json"), "{}").unwrap();
-        Command::new("git").args(["add", "-A"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["commit", "-q", "-m", "add sub"]).current_dir(&repo).status().unwrap();
+        Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["commit", "-q", "-m", "add sub"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
         add_marketplace(&format!("file://{}", repo.display())).unwrap();
         let info = install("sub", "mp").unwrap();
         assert_eq!(info.plugin_dir, "marketplaces/mp/plugins/sub");
@@ -460,8 +508,16 @@ mod tests {
         let plugin_repo = make_repo("upstream", None);
         // Pre-create a marker file so we can verify the clone landed.
         std::fs::write(plugin_repo.join("PLUGIN_MARKER"), "yes").unwrap();
-        Command::new("git").args(["add", "-A"]).current_dir(&plugin_repo).status().unwrap();
-        Command::new("git").args(["commit", "-q", "-m", "marker"]).current_dir(&plugin_repo).status().unwrap();
+        Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&plugin_repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["commit", "-q", "-m", "marker"])
+            .current_dir(&plugin_repo)
+            .status()
+            .unwrap();
 
         // Marketplace repo whose manifest references the plugin repo by URL.
         let plugin_url = format!("file://{}", plugin_repo.display());
@@ -515,9 +571,21 @@ mod tests {
         let work = tempfile::tempdir().unwrap().into_path();
         let repo = work.join("self_ref");
         std::fs::create_dir_all(&repo).unwrap();
-        Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["config", "user.email", "t@t"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["config", "user.name", "t"]).current_dir(&repo).status().unwrap();
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["config", "user.email", "t@t"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["config", "user.name", "t"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
         std::fs::create_dir_all(repo.join(".atomcode-plugin")).unwrap();
         let url = format!("file://{}", repo.display());
         let manifest = format!(
@@ -526,8 +594,16 @@ mod tests {
         );
         std::fs::write(repo.join(".atomcode-plugin/marketplace.json"), manifest).unwrap();
         std::fs::write(repo.join("README"), "x").unwrap();
-        Command::new("git").args(["add", "-A"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["commit", "-q", "-m", "init"]).current_dir(&repo).status().unwrap();
+        Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
 
         add_marketplace(&url).unwrap();
         let info = install("self_ref", "self_ref").unwrap();
@@ -536,7 +612,8 @@ mod tests {
         assert_eq!(info.plugin_dir, "marketplaces/self_ref");
         let installed_root = paths::plugins_root().unwrap().join("installed");
         assert!(
-            !installed_root.exists() || std::fs::read_dir(&installed_root).unwrap().next().is_none(),
+            !installed_root.exists()
+                || std::fs::read_dir(&installed_root).unwrap().next().is_none(),
             "dedup should skip the installed/ tree entirely"
         );
     }
@@ -548,7 +625,10 @@ mod tests {
         let url = "https://example.com/r.git";
         let mut pin = GitPin::default();
         pin.branch = Some("dev".into());
-        let ext = ExternalSource::Url { url: url.into(), pin };
+        let ext = ExternalSource::Url {
+            url: url.into(),
+            pin,
+        };
         assert!(!external_matches_marketplace(&ext, url));
     }
 
@@ -586,7 +666,9 @@ mod tests {
     /// marketplace's.
     #[test]
     fn dedup_skipped_for_local_source() {
-        let ext = ExternalSource::Local { path: "/tmp/x".into() };
+        let ext = ExternalSource::Local {
+            path: "/tmp/x".into(),
+        };
         assert!(!external_matches_marketplace(&ext, "/tmp/x"));
     }
 

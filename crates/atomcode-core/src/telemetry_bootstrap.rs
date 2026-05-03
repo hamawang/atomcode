@@ -4,6 +4,7 @@ use atomcode_telemetry::{RepoHost, RepoOrigin};
 use std::path::Path;
 use std::process::Command;
 
+// Like Java: static method — runs 'git remote get-url origin', classifies host
 pub fn detect_repo_origin(cwd: &Path) -> RepoOrigin {
     let output = Command::new("git")
         .args(["-C"])

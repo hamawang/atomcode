@@ -1,3 +1,4 @@
+// Like Java: package declaration (Rust `mod` = Java package/module)
 pub mod datalog;
 pub mod event;
 pub mod json_repair;

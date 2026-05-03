@@ -10,12 +10,15 @@ use super::client::McpToolInfo;
 use super::registry::McpRegistry;
 
 /// Adapter that wraps an MCP tool and implements the Tool trait.
+// Like Java: adapter class (wraps external system and adapts to internal interface)
 pub struct McpToolAdapter {
+    // Like Java: shared reference (AtomicReference — thread-safe, reference-counted pointer)
     registry: std::sync::Arc<McpRegistry>,
     info: McpToolInfo,
     tool_name: String, // mcp__{server}__{tool}
 }
 
+// Like Java: class body (methods implemented on McpToolAdapter)
 impl McpToolAdapter {
     /// Create a new adapter for an MCP tool.
     pub fn new(registry: std::sync::Arc<McpRegistry>, info: McpToolInfo) -> Self {
@@ -33,7 +36,9 @@ impl McpToolAdapter {
     }
 }
 
+// Like Java: no exact equivalent — enables async methods in trait implementations
 #[async_trait]
+// Like Java: implements Tool interface (McpToolAdapter fulfills the Tool contract)
 impl Tool for McpToolAdapter {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -44,10 +49,7 @@ impl Tool for McpToolAdapter {
                     self.info.server_name
                 )
             } else {
-                format!(
-                    "[MCP:{}] {}",
-                    self.info.server_name, self.info.description
-                )
+                format!("[MCP:{}] {}", self.info.server_name, self.info.description)
             },
             parameters: self.info.input_schema.clone(),
         }
@@ -61,7 +63,9 @@ impl Tool for McpToolAdapter {
         ))
     }
 
+    // Like Java: method returning CompletableFuture<ToolResult> (non-blocking async)
     async fn execute(&self, args: &str, _ctx: &ToolContext) -> Result<ToolResult> {
+        // Like Java: Jackson JsonNode — parse JSON string into dynamic tree
         let arguments: serde_json::Value = if args.is_empty() || args == "{}" {
             json!({})
         } else {
@@ -71,6 +75,7 @@ impl Tool for McpToolAdapter {
         let output = self
             .registry
             .call_tool(&self.info.server_name, &self.info.tool_name, arguments)
+            // Like Java: future.get() — suspends until the async operation completes
             .await?;
 
         Ok(ToolResult {
@@ -86,10 +91,12 @@ impl Tool for McpToolAdapter {
 pub fn register_mcp_tools(
     registry: &mut crate::tool::ToolRegistry,
     mcp_registry: std::sync::Arc<McpRegistry>,
+    // Like Java: ArrayList<McpToolInfo> (growable list, heap-allocated)
     tools: Vec<McpToolInfo>,
 ) {
     for info in tools {
         let adapter = McpToolAdapter::new(mcp_registry.clone(), info);
+        // Like Java: heap-allocated interface implementation (dyn Tool = Tool interface reference)
         registry.register_sync(Box::new(adapter));
     }
 }

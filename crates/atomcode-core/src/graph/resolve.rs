@@ -9,6 +9,8 @@ use super::{CodeGraph, SymbolId};
 /// 3. Same directory — score 2
 /// 4. Same top-level crate/package — score 1
 /// 5. Any match — score 0
+// Like Java: Option<SymbolId> — Rust's Optional equivalent, returns None (empty Optional) when no match found
+// Like Java: &str — borrowed string slice, equivalent to Java's String but immutable-and-borrowed (no allocation)
 pub fn resolve_callee(
     graph: &CodeGraph,
     callee_name: &str,

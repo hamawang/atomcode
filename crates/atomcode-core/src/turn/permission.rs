@@ -4,12 +4,15 @@ use tokio::sync::mpsc;
 
 /// Permission decision interface. TurnRunner calls this when a tool requires approval.
 /// Different implementations support interactive (main agent) and automatic (subagent) modes.
+// Like Java: interface PermissionDecider
 #[async_trait]
 pub trait PermissionDecider: Send + Sync {
     async fn decide(&self, call: &ToolCall, reason: &str) -> PermissionDecision;
 }
 
 /// Auto-permission modes for subagents
+// Like Java: Lombok @Data
+// Like Java: enum / sealed class AutoPermissionMode
 #[derive(Debug, Clone)]
 pub enum AutoPermissionMode {
     /// Allow all tools
@@ -23,16 +26,19 @@ pub enum AutoPermissionMode {
 const EDIT_TOOLS: &[&str] = &["create_file", "edit_file", "search_replace"];
 
 /// Automatic permission decider (used by SubagentLoop)
+// Like Java: class AutoPermissionDecider
 pub struct AutoPermissionDecider {
     mode: AutoPermissionMode,
 }
 
+// Like Java: class methods / implements AutoPermissionDecider
 impl AutoPermissionDecider {
     pub fn new(mode: AutoPermissionMode) -> Self {
         Self { mode }
     }
 }
 
+// Like Java: class AutoPermissionDecider implements PermissionDecider
 #[async_trait]
 impl PermissionDecider for AutoPermissionDecider {
     async fn decide(&self, call: &ToolCall, _reason: &str) -> PermissionDecision {
@@ -51,6 +57,8 @@ impl PermissionDecider for AutoPermissionDecider {
 }
 
 /// Approval request sent to AgentLoop's command loop
+// Like Java: Lombok @Data
+// Like Java: class ApprovalRequest
 #[derive(Debug)]
 pub struct ApprovalRequest {
     pub call: ToolCall,
@@ -60,6 +68,7 @@ pub struct ApprovalRequest {
 /// Interactive permission decider (used by AgentLoop).
 /// Checks PermissionStore first (session grants, overrides),
 /// then falls back to sending approval request via channel.
+// Like Java: class InteractivePermissionDecider
 pub struct InteractivePermissionDecider {
     request_tx: mpsc::UnboundedSender<ApprovalRequest>,
     response_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<PermissionDecision>>,
@@ -69,6 +78,7 @@ pub struct InteractivePermissionDecider {
     permission_store: std::sync::Arc<std::sync::RwLock<crate::tool::PermissionStore>>,
 }
 
+// Like Java: class methods / implements InteractivePermissionDecider
 impl InteractivePermissionDecider {
     pub fn new(
         request_tx: mpsc::UnboundedSender<ApprovalRequest>,
@@ -83,6 +93,7 @@ impl InteractivePermissionDecider {
     }
 }
 
+// Like Java: class InteractivePermissionDecider implements PermissionDecider
 #[async_trait]
 impl PermissionDecider for InteractivePermissionDecider {
     async fn decide(&self, call: &ToolCall, reason: &str) -> PermissionDecision {

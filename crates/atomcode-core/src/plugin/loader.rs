@@ -7,7 +7,9 @@ use super::manifest::{load_plugin_manifest, PluginManifest};
 use super::paths;
 use super::state::load_installed_plugins_file;
 
+// Like Java: @Data / @AllArgsConstructor (auto-generates Debug + Clone)
 #[derive(Debug, Clone)]
+// Like Java: record class with public final fields
 pub struct InstalledPluginAssets {
     pub plugin: String,
     pub marketplace: String,
@@ -15,6 +17,7 @@ pub struct InstalledPluginAssets {
     pub manifest: PluginManifest,
 }
 
+// Like Java: class method implementations (instance methods on record)
 impl InstalledPluginAssets {
     pub fn skills_dir(&self) -> PathBuf {
         self.plugin_dir.join(self.manifest.skills_path())
@@ -30,13 +33,20 @@ impl InstalledPluginAssets {
 /// Iterate over every installed plugin. Returns empty Vec when state file is
 /// missing or the plugin home is not configured. Skips entries whose
 /// plugin_dir does not exist on disk (keeps reload resilient to deletions).
+// Like Java: returns List<T> (empty when no data, unlike nullable null)
 pub fn iter_installed_plugin_assets() -> Vec<InstalledPluginAssets> {
-    let Some(state_path) = paths::installed_plugins_file() else { return vec![]; };
+    // Like Java: Optional.ifPresentOrElse() pattern — early return on None
+    let Some(state_path) = paths::installed_plugins_file() else {
+        return vec![];
+    };
+    // Like Java: try-catch returning default on parse failure
     let state = match load_installed_plugins_file(&state_path) {
         Ok(s) => s,
         Err(_) => return vec![],
     };
-    let Some(plugins_root) = paths::plugins_root() else { return vec![]; };
+    let Some(plugins_root) = paths::plugins_root() else {
+        return vec![];
+    };
 
     state
         .plugins
@@ -70,17 +80,37 @@ mod tests {
         let work = tempfile::tempdir().unwrap().into_path();
         let repo = work.join(name);
         std::fs::create_dir_all(&repo).unwrap();
-        Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["config", "user.email", "t@t"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["config", "user.name", "t"]).current_dir(&repo).status().unwrap();
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["config", "user.email", "t@t"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["config", "user.name", "t"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
         std::fs::create_dir_all(repo.join("skills/foo")).unwrap();
         std::fs::write(
             repo.join("skills/foo/SKILL.md"),
             "---\nname: foo\ndescription: f\n---\nbody",
         )
         .unwrap();
-        Command::new("git").args(["add", "-A"]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["commit", "-q", "-m", "init"]).current_dir(&repo).status().unwrap();
+        Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
         repo
     }
 
