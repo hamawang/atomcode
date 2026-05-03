@@ -45,10 +45,7 @@ impl GeminiProvider {
             client: super::build_http_client(config.user_agent.as_deref()),
             model: config.model.clone(),
             api_key,
-            base_url: config
-                .base_url
-                .clone()
-                .unwrap_or_else(|| "https://generativelanguage.googleapis.com".to_string()),
+            base_url,
             max_tokens: config.max_tokens.map(|m| m as i32),
             config: config.clone(),
         })
@@ -145,8 +142,9 @@ impl GeminiProvider {
                 MessageContent::ToolResult(r) => {
                     let output = if r.output.is_empty() {
                         "(empty)".to_string()
-                    } else if r.output.len() > 200 {
-                        format!("{}...", &r.output[..200])
+                    } else if r.output.chars().count() > 200 {
+                        let truncated: String = r.output.chars().take(200).collect();
+                        format!("{}...", truncated)
                     } else {
                         r.output.clone()
                     };
@@ -168,8 +166,9 @@ impl GeminiProvider {
                 MessageContent::ToolResultRef(r) => {
                     let summary = if r.summary.is_empty() {
                         "(empty)".to_string()
-                    } else if r.summary.len() > 200 {
-                        format!("{}...", &r.summary[..200])
+                    } else if r.summary.chars().count() > 200 {
+                        let truncated: String = r.summary.chars().take(200).collect();
+                        format!("{}...", truncated)
                     } else {
                         r.summary.clone()
                     };
@@ -410,6 +409,7 @@ impl LlmProvider for GeminiProvider {
             let mut in_tool_call = false;
             let mut current_tool_name: Option<String> = None;
             let mut current_tool_args = String::new();
+            let mut current_tool_args_json = String::new();
             let mut current_tool_id: Option<String> = None;
             let mut last_usage: Option<GeminiUsage> = None;
 
