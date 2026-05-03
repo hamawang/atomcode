@@ -11,8 +11,45 @@ use tower::ServiceExt;
 
 mod common;
 
-/// Helper to create a test app and send a request
+/// Generate a test JWT token using default config secret
+fn generate_test_token() -> String {
+    use atomcode_remote::auth::jwt;
+    use atomcode_remote::config::Config;
+    let config = Config::default();
+    jwt::generate_access_token("test-user", "user", &config.auth.jwt_secret).unwrap()
+}
+
+/// Helper to create a test app and send a request with auth
 async fn send_request(
+    method: &str,
+    uri: &str,
+    body: Option<&str>,
+) -> Result<(StatusCode, Value)> {
+    let app = common::create_test_app().await?;
+    let token = generate_test_token();
+
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("Authorization", format!("Bearer {}", token));
+
+    let body = match body {
+        Some(b) => Body::from(b.to_string()),
+        None => Body::empty(),
+    };
+
+    let response = app.oneshot(builder.body(body)?).await?;
+    let status = response.status();
+
+    let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+    let json: Value = serde_json::from_slice(&body_bytes).unwrap_or(Value::Null);
+
+    Ok((status, json))
+}
+
+/// Helper to send request without auth
+async fn send_request_no_auth(
     method: &str,
     uri: &str,
     body: Option<&str>,

@@ -72,3 +72,4 @@ docs/superpowers
 
 # Superpowers plugin state
 .superpowers/
+web/node_modules
