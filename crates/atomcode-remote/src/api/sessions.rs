@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::config::Config;
 use crate::db::DatabasePool;
 use crate::error::AppError;
 
@@ -31,7 +32,7 @@ pub struct SessionData {
 }
 
 pub async fn list_sessions(
-    State(db): State<Arc<DatabasePool>>,
+    State((db, _config)): State<(Arc<DatabasePool>, Arc<Config>)>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let conn = db.get()?;
 
@@ -58,7 +59,7 @@ pub async fn list_sessions(
 }
 
 pub async fn create_session(
-    State(db): State<Arc<DatabasePool>>,
+    State((db, _config)): State<(Arc<DatabasePool>, Arc<Config>)>,
     Json(request): Json<CreateSessionRequest>,
 ) -> Result<Json<SessionResponse>, AppError> {
     let conn = db.get()?;
@@ -87,7 +88,7 @@ pub async fn create_session(
 
 pub async fn get_session(
     Path(id): Path<String>,
-    State(db): State<Arc<DatabasePool>>,
+    State((db, _config)): State<(Arc<DatabasePool>, Arc<Config>)>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let conn = db.get()?;
 
@@ -113,7 +114,7 @@ pub async fn get_session(
 
 pub async fn delete_session(
     Path(id): Path<String>,
-    State(db): State<Arc<DatabasePool>>,
+    State((db, _config)): State<(Arc<DatabasePool>, Arc<Config>)>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let conn = db.get()?;
 

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::auth::jwt;
 use crate::auth::password;
+use crate::config::Config;
 use crate::db::DatabasePool;
 use crate::error::AppError;
 
@@ -37,7 +38,7 @@ pub struct UserInfo {
 }
 
 pub async fn login(
-    State(db): State<Arc<DatabasePool>>,
+    State((db, config)): State<(Arc<DatabasePool>, Arc<Config>)>,
     Json(request): Json<LoginRequest>,
 ) -> Result<Json<LoginResponse>, AppError> {
     let conn = db.get()?;
@@ -61,10 +62,20 @@ pub async fn login(
         return Err(AppError::AuthError("Invalid credentials".to_string()));
     }
 
-    // Generate tokens
-    let secret = "your-jwt-secret"; // TODO: Load from config
-    let access_token = jwt::generate_token(&user.0, &user.3, secret)?;
-    let refresh_token = jwt::generate_token(&user.0, &user.3, secret)?;
+    // Load JWT secret from config
+    let secret = &config.auth.jwt_secret;
+
+    // Validate secret is not default
+    if secret == "change-me-in-production" {
+        tracing::warn!("JWT secret is using default value. Please configure jwt_secret in config.");
+        return Err(AppError::InternalError(anyhow::anyhow!(
+            "JWT secret not configured. Please set jwt_secret in config"
+        )));
+    }
+
+    // Generate tokens with different expiry
+    let access_token = jwt::generate_access_token(&user.0, &user.3, secret)?;
+    let refresh_token = jwt::generate_refresh_token(&user.0, &user.3, secret)?;
 
     // Update last login
     conn.execute(
@@ -77,7 +88,7 @@ pub async fn login(
         data: LoginData {
             access_token,
             refresh_token,
-            expires_in: 86400,
+            expires_in: config.auth.token_expiry_hours * 3600,
             user: UserInfo {
                 id: user.0,
                 username: user.1,

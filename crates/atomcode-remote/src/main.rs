@@ -1,9 +1,10 @@
 use anyhow::Result;
 use axum::Router;
+use axum::http::Method;
 use axum::routing::{get, post};
 use clap::Parser;
 use std::sync::Arc;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{CorsLayer, AllowOrigin};
 use tracing::info;
 
 mod config;
@@ -53,24 +54,46 @@ async fn main() -> Result<()> {
 
     let config = Config::load(cli.config.as_deref())?;
 
+    // Validate JWT secret is configured
+    if config.auth.jwt_secret == "change-me-in-production" {
+        tracing::warn!("JWT secret is using default value. Please configure jwt_secret in config.");
+    }
+
     // Initialize database
     let db = Arc::new(DatabasePool::new(&config.database.path)?);
 
-    // Build router
+    // Configure CORS (restricted)
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::list(
+            config.security.cors_origins.iter().filter_map(|s| s.parse().ok()).collect::<Vec<_>>()
+        ))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+        ])
+        .allow_headers([
+            axum::http::header::AUTHORIZATION,
+            axum::http::header::CONTENT_TYPE,
+        ])
+        .max_age(std::time::Duration::from_secs(3600));
+
+    // Build router with combined state
     let app = Router::new()
-        // Auth routes
+        // Auth routes (no auth required)
         .route("/auth/login", post(api::auth::login))
-        // Session routes
+        // Health check (no auth required)
+        .route("/health", get(|| async { "OK" }))
+        // Session routes (auth required via middleware)
         .route("/sessions", get(api::sessions::list_sessions))
         .route("/sessions", post(api::sessions::create_session))
         .route("/sessions/:id", get(api::sessions::get_session))
         .route("/sessions/:id", axum::routing::delete(api::sessions::delete_session))
-        // WebSocket route
+        // WebSocket route (auth handled in handler)
         .route("/ws/connect", get(ws::handler::ws_handler))
-        // Health check
-        .route("/health", get(|| async { "OK" }))
-        .with_state(db)
-        .layer(CorsLayer::new().allow_origin(Any).allow_methods(Any));
+        .with_state((db, Arc::new(config.clone())))
+        .layer(cors);
 
     let addr = format!("{}:{}", cli.host, cli.port);
     info!("Server listening on {}", addr);

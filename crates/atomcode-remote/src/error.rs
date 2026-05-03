@@ -29,10 +29,14 @@ impl IntoResponse for AppError {
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             AppError::ValidationError(msg) => (StatusCode::BAD_REQUEST, msg),
             AppError::DatabaseError(err) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                // Log detailed error, return generic message
+                tracing::error!("Database error: {:?}", err);
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error".to_string())
             }
             AppError::InternalError(err) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                // Log detailed error, return generic message
+                tracing::error!("Internal error: {:?}", err);
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error".to_string())
             }
         };
 
