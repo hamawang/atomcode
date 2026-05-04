@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::model_router;
 use crate::config::Config;
 use crate::conversation::Conversation;
 use crate::provider::LlmProvider;
@@ -624,6 +625,74 @@ impl AgentLoop {
         self.max_turns = max;
     }
 
+    /// Extract the last user message from the conversation for complexity analysis.
+    fn last_user_message(&self) -> Option<&str> {
+        self.conversation
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.role, crate::conversation::message::Role::User))
+            .and_then(|m| match &m.content {
+                crate::conversation::message::MessageContent::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+    }
+
+    /// Analyze the current message and determine the optimal provider.
+    /// Returns None if routing is disabled or no route matches.
+    fn route_for_current_message(&self) -> Option<(String, Option<String>)> {
+        let router_config = &self.config.model_router;
+        if !router_config.enabled {
+            return None;
+        }
+
+        let message = self.last_user_message()?;
+        let result = model_router::route_message(message, self.tool_call_count, router_config)?;
+
+        let (_level, _score, provider_info) = result;
+        let (provider_name, model_override) = provider_info?;
+
+        // Only switch if the routed provider is different from current
+        let current_provider = &self.config.default_provider;
+        if provider_name == current_provider && model_override.is_none() {
+            return None; // Already using the right provider
+        }
+
+        Some((provider_name.to_string(), model_override.map(|s| s.to_string())))
+    }
+
+    /// Apply model routing: switch provider if the routed provider differs from current.
+    /// Returns true if provider was switched.
+    async fn apply_model_routing(&mut self) -> bool {
+        if let Some((provider_name, model_override)) = self.route_for_current_message() {
+            // Find the provider config
+            if let Some(provider_config) = self.config.providers.get(&provider_name) {
+                let mut pc = provider_config.clone();
+                if let Some(model) = model_override {
+                    pc.model = model;
+                }
+                // Create new provider from config
+                match crate::provider::create_provider(&pc) {
+                    Ok(new_provider) => {
+                        // Switch provider
+                        self.turn_runner.provider = std::sync::Arc::from(new_provider);
+                        // Rebuild context strategy for new provider
+                        self.ctx = crate::ctx::for_provider(&pc);
+                        self.turn_runner.ctx = self.ctx.clone();
+                        return true;
+                    }
+                    Err(e) => {
+                        // Log error but continue with current provider
+                        eprintln!("[model-router] Failed to create routed provider '{}': {}", provider_name, e);
+                    }
+                }
+            } else {
+                eprintln!("[model-router] Routed provider '{}' not found in config", provider_name);
+            }
+        }
+        false
+    }
+
     /// Run the agent loop. This is the main entry point — call from a tokio task.
     /// The loop processes commands from the UI and emits events back.
     pub async fn run(mut self) {
@@ -1031,6 +1100,14 @@ impl AgentLoop {
             if let Some(input) = self.pending_input.take() {
                 self.conversation
                     .add_user_message(&format!("[Additional context from user]: {}", input));
+            }
+
+            // Model routing: analyze message complexity and switch provider if needed.
+            // This happens before building the system prompt so the new provider's
+            // context strategy is used for the current turn.
+            if self.apply_model_routing().await {
+                // Provider was switched — rebuild system prompt with new context strategy
+                // (will be done below in build_system_prompt)
             }
 
             // Planning phase: inject planning reminder on turn 3.

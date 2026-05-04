@@ -1,0 +1,559 @@
+//! Multi-model hybrid routing configuration.
+//!
+//! Routes user messages to different LLM providers based on complexity analysis.
+//! Simple queries go to fast/cheap models; complex reasoning tasks go to powerful models.
+
+use serde::{Deserialize, Serialize};
+
+/// Configuration for the multi-model router.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelRouterConfig {
+    /// Master switch: when false, always use the default provider.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+
+    /// Route definitions keyed by name.
+    #[serde(default)]
+    pub routes: Vec<RouteRule>,
+
+    /// Complexity thresholds for classification.
+    #[serde(default)]
+    pub thresholds: ComplexityThresholds,
+
+    /// Fallback provider name when no route matches or route provider is unavailable.
+    /// If unset, falls back to the global `default_provider`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_provider: Option<String>,
+}
+
+/// A single routing rule that maps a task category to a provider.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteRule {
+    /// Rule name (e.g., "simple_qa", "code_gen", "complex_reasoning").
+    pub name: String,
+    /// Task category this rule handles.
+    pub category: TaskCategory,
+    /// Provider name to use for this category.
+    pub provider: String,
+    /// Optional model override (uses provider's default model if unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Task categories for routing decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskCategory {
+    /// Simple questions, greetings, short lookups.
+    SimpleQa,
+    /// Code generation, editing, refactoring.
+    CodeGen,
+    /// Complex multi-step reasoning, architecture design.
+    ComplexReasoning,
+}
+
+/// Thresholds for complexity analysis.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComplexityThresholds {
+    /// Message length (chars) below which is considered "short".
+    #[serde(default = "default_short_message_threshold")]
+    pub short_message_threshold: usize,
+    /// Message length (chars) above which is considered "long".
+    #[serde(default = "default_long_message_threshold")]
+    pub long_message_threshold: usize,
+    /// Number of tool calls that indicates complex interaction.
+    #[serde(default = "default_tool_call_threshold")]
+    pub tool_call_threshold: usize,
+    /// Weight for message length in complexity score (0.0-1.0).
+    #[serde(default = "default_length_weight")]
+    pub length_weight: f64,
+    /// Weight for tool call count in complexity score (0.0-1.0).
+    #[serde(default = "default_tool_weight")]
+    pub tool_weight: f64,
+    /// Weight for keyword analysis in complexity score (0.0-1.0).
+    #[serde(default = "default_keyword_weight")]
+    pub keyword_weight: f64,
+    /// Score threshold for simple QA (below this = simple).
+    #[serde(default = "default_simple_threshold")]
+    pub simple_threshold: f64,
+    /// Score threshold for complex reasoning (above this = complex).
+    #[serde(default = "default_complex_threshold")]
+    pub complex_threshold: f64,
+}
+
+impl Default for ModelRouterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            routes: default_routes(),
+            thresholds: ComplexityThresholds::default(),
+            fallback_provider: None,
+        }
+    }
+}
+
+impl Default for ComplexityThresholds {
+    fn default() -> Self {
+        Self {
+            short_message_threshold: default_short_message_threshold(),
+            long_message_threshold: default_long_message_threshold(),
+            tool_call_threshold: default_tool_call_threshold(),
+            length_weight: default_length_weight(),
+            tool_weight: default_tool_weight(),
+            keyword_weight: default_keyword_weight(),
+            simple_threshold: default_simple_threshold(),
+            complex_threshold: default_complex_threshold(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_short_message_threshold() -> usize {
+    100
+}
+
+fn default_long_message_threshold() -> usize {
+    500
+}
+
+fn default_tool_call_threshold() -> usize {
+    3
+}
+
+fn default_length_weight() -> f64 {
+    0.3
+}
+
+fn default_tool_weight() -> f64 {
+    0.3
+}
+
+fn default_keyword_weight() -> f64 {
+    0.4
+}
+
+fn default_simple_threshold() -> f64 {
+    0.3
+}
+
+fn default_complex_threshold() -> f64 {
+    0.7
+}
+
+fn default_routes() -> Vec<RouteRule> {
+    vec![
+        RouteRule {
+            name: "simple_qa".to_string(),
+            category: TaskCategory::SimpleQa,
+            provider: String::new(), // must be filled by user
+            model: None,
+        },
+        RouteRule {
+            name: "code_gen".to_string(),
+            category: TaskCategory::CodeGen,
+            provider: String::new(),
+            model: None,
+        },
+        RouteRule {
+            name: "complex_reasoning".to_string(),
+            category: TaskCategory::ComplexReasoning,
+            provider: String::new(),
+            model: None,
+        },
+    ]
+}
+
+/// Complexity analysis result.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ComplexityLevel {
+    /// Simple query — use fast/cheap model.
+    Simple,
+    /// Code-related task — use code-specialized model.
+    Code,
+    /// Complex reasoning — use powerful model.
+    Complex,
+}
+
+/// Analyze message complexity and return a score between 0.0 and 1.0.
+///
+/// Factors:
+/// - Message length (short = simple, long = complex)
+/// - Tool call history (few = simple, many = complex)
+/// - Keyword analysis (code keywords = code task)
+pub fn analyze_complexity(
+    message: &str,
+    tool_call_count: usize,
+    thresholds: &ComplexityThresholds,
+) -> f64 {
+    let length_score = compute_length_score(message.len(), thresholds);
+    let tool_score = compute_tool_score(tool_call_count, thresholds);
+    let keyword_score = compute_keyword_score(message);
+
+    let total_weight = thresholds.length_weight + thresholds.tool_weight + thresholds.keyword_weight;
+    if total_weight == 0.0 {
+        return 0.5; // neutral if all weights are zero
+    }
+
+    (length_score * thresholds.length_weight
+        + tool_score * thresholds.tool_weight
+        + keyword_score * thresholds.keyword_weight)
+        / total_weight
+}
+
+/// Compute a 0.0-1.0 score based on message length.
+fn compute_length_score(len: usize, thresholds: &ComplexityThresholds) -> f64 {
+    if len <= thresholds.short_message_threshold {
+        0.1
+    } else if len >= thresholds.long_message_threshold {
+        0.9
+    } else {
+        // Linear interpolation between short and long thresholds
+        let range = thresholds.long_message_threshold - thresholds.short_message_threshold;
+        let position = len - thresholds.short_message_threshold;
+        0.1 + 0.8 * (position as f64 / range as f64)
+    }
+}
+
+/// Compute a 0.0-1.0 score based on tool call count.
+fn compute_tool_score(tool_calls: usize, thresholds: &ComplexityThresholds) -> f64 {
+    if tool_calls == 0 {
+        0.1
+    } else if tool_calls >= thresholds.tool_call_threshold {
+        0.9
+    } else {
+        0.1 + 0.8 * (tool_calls as f64 / thresholds.tool_call_threshold as f64)
+    }
+}
+
+/// Code-related keywords that indicate a code generation task.
+const CODE_KEYWORDS: &[&str] = &[
+    "function", "fn ", "def ", "class ", "struct ", "enum ", "impl ",
+    "trait ", "interface ", "module ", "import ", "export ",
+    "const ", "let ", "var ", "mut ", "async ", "await ",
+    "return ", "if ", "else ", "for ", "while ", "match ",
+    "switch ", "case ", "break ", "continue ",
+    "public ", "private ", "protected ", "static ",
+    "void ", "int ", "string ", "bool ", "float ", "double ",
+    "error", "result", "option", "unwrap", "expect",
+    "test", "assert", "mock", "debug",
+    "cargo", "npm", "pip", "make", "cmake",
+    "git", "docker", "kubernetes", "k8s",
+    "api", "http", "json", "yaml", "toml",
+    "sql", "query", "database", "table",
+    "refactor", "implement", "fix", "bug", "compile",
+    "rust", "python", "javascript", "typescript", "golang",
+];
+
+/// General / conversational keywords that indicate a simple QA task.
+const SIMPLE_KEYWORDS: &[&str] = &[
+    "hello", "hi", "hey", "thanks", "thank", "please",
+    "what is", "who is", "how to", "can you",
+    "explain", "tell me", "help", "meaning",
+    "weather", "time", "date", "joke",
+];
+
+/// Complex reasoning keywords.
+const COMPLEX_KEYWORDS: &[&str] = &[
+    "architecture", "design", "strategy", "trade-off", "tradeoff",
+    "compare", "evaluate", "analyze", "optimize", "performance",
+    "security", "scalability", "reliability", "availability",
+    "migration", "refactor", "system", "distributed",
+    "algorithm", "data structure", "complexity",
+    "proof", "theorem", "mathematical",
+];
+
+/// Compute a 0.0-1.0 score based on keyword analysis.
+/// Returns higher scores for code-related content.
+fn compute_keyword_score(message: &str) -> f64 {
+    let lower = message.to_lowercase();
+
+    let code_hits = CODE_KEYWORDS.iter().filter(|kw| lower.contains(**kw)).count();
+    let simple_hits = SIMPLE_KEYWORDS.iter().filter(|kw| lower.contains(**kw)).count();
+    let complex_hits = COMPLEX_KEYWORDS.iter().filter(|kw| lower.contains(**kw)).count();
+
+    let total_hits = code_hits + simple_hits + complex_hits;
+    if total_hits == 0 {
+        return 0.5; // neutral when no keywords match
+    }
+
+    // Weighted average: code=0.7, complex=0.9, simple=0.2
+    let weighted = (code_hits as f64 * 0.7 + complex_hits as f64 * 0.9 + simple_hits as f64 * 0.2)
+        / total_hits as f64;
+
+    weighted.clamp(0.0, 1.0)
+}
+
+/// Classify a message into a complexity level based on the computed score.
+pub fn classify_complexity(score: f64, thresholds: &ComplexityThresholds) -> ComplexityLevel {
+    if score <= thresholds.simple_threshold {
+        ComplexityLevel::Simple
+    } else if score >= thresholds.complex_threshold {
+        ComplexityLevel::Complex
+    } else {
+        ComplexityLevel::Code
+    }
+}
+
+/// Resolve the provider name for a given complexity level.
+pub fn resolve_provider<'a>(
+    level: ComplexityLevel,
+    routes: &'a [RouteRule],
+    fallback: Option<&'a str>,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let category = match level {
+        ComplexityLevel::Simple => TaskCategory::SimpleQa,
+        ComplexityLevel::Code => TaskCategory::CodeGen,
+        ComplexityLevel::Complex => TaskCategory::ComplexReasoning,
+    };
+
+    routes
+        .iter()
+        .find(|r| r.category == category && !r.provider.is_empty())
+        .map(|r| (r.provider.as_str(), r.model.as_deref()))
+        .or_else(|| fallback.map(|f| (f, None)))
+}
+
+/// Full routing decision: analyze message, classify, and select provider.
+pub fn route_message<'a>(
+    message: &str,
+    tool_call_count: usize,
+    config: &'a ModelRouterConfig,
+) -> Option<(ComplexityLevel, f64, Option<(&'a str, Option<&'a str>)>)> {
+    if !config.enabled {
+        return None;
+    }
+
+    let score = analyze_complexity(message, tool_call_count, &config.thresholds);
+    let level = classify_complexity(score, &config.thresholds);
+    let provider = resolve_provider(level, &config.routes, config.fallback_provider.as_deref());
+
+    Some((level, score, provider))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_complexity_thresholds_default() {
+        let t = ComplexityThresholds::default();
+        assert_eq!(t.short_message_threshold, 100);
+        assert_eq!(t.long_message_threshold, 500);
+        assert_eq!(t.tool_call_threshold, 3);
+    }
+
+    #[test]
+    fn test_length_score_short() {
+        let t = ComplexityThresholds::default();
+        let score = compute_length_score(50, &t);
+        assert!((score - 0.1).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_length_score_long() {
+        let t = ComplexityThresholds::default();
+        let score = compute_length_score(600, &t);
+        assert!((score - 0.9).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_length_score_mid() {
+        let t = ComplexityThresholds::default();
+        let score = compute_length_score(300, &t);
+        assert!(score > 0.3 && score < 0.7);
+    }
+
+    #[test]
+    fn test_tool_score_zero() {
+        let t = ComplexityThresholds::default();
+        let score = compute_tool_score(0, &t);
+        assert!((score - 0.1).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_tool_score_high() {
+        let t = ComplexityThresholds::default();
+        let score = compute_tool_score(5, &t);
+        assert!((score - 0.9).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_keyword_score_code() {
+        let score = compute_keyword_score("implement a function that parses JSON");
+        assert!(score > 0.5, "code keywords should score > 0.5, got {}", score);
+    }
+
+    #[test]
+    fn test_keyword_score_simple() {
+        let score = compute_keyword_score("hello, what is the meaning of life?");
+        assert!(score < 0.5, "simple keywords should score < 0.5, got {}", score);
+    }
+
+    #[test]
+    fn test_keyword_score_neutral() {
+        let score = compute_keyword_score("the quick brown fox");
+        assert!((score - 0.5).abs() < 0.01, "neutral message should score ~0.5, got {}", score);
+    }
+
+    #[test]
+    fn test_classify_simple() {
+        let t = ComplexityThresholds::default();
+        assert_eq!(classify_complexity(0.1, &t), ComplexityLevel::Simple);
+        assert_eq!(classify_complexity(0.2, &t), ComplexityLevel::Simple);
+    }
+
+    #[test]
+    fn test_classify_code() {
+        let t = ComplexityThresholds::default();
+        assert_eq!(classify_complexity(0.5, &t), ComplexityLevel::Code);
+    }
+
+    #[test]
+    fn test_classify_complex() {
+        let t = ComplexityThresholds::default();
+        assert_eq!(classify_complexity(0.8, &t), ComplexityLevel::Complex);
+        assert_eq!(classify_complexity(1.0, &t), ComplexityLevel::Complex);
+    }
+
+    #[test]
+    fn test_analyze_complexity_simple() {
+        let t = ComplexityThresholds::default();
+        let score = analyze_complexity("hi", 0, &t);
+        assert!(score < 0.3, "simple message should score < 0.3, got {}", score);
+    }
+
+    #[test]
+    fn test_analyze_complexity_code() {
+        let t = ComplexityThresholds::default();
+        let score = analyze_complexity(
+            "implement a new function in Rust that parses TOML config files",
+            1,
+            &t,
+        );
+        assert!(score > 0.3, "code message should score > 0.3, got {}", score);
+    }
+
+    #[test]
+    fn test_analyze_complexity_complex() {
+        let t = ComplexityThresholds::default();
+        let score = analyze_complexity(
+            "design a distributed architecture for our system with scalability and reliability trade-offs",
+            5,
+            &t,
+        );
+        assert!(score > 0.5, "complex message should score > 0.5, got {}", score);
+    }
+
+    #[test]
+    fn test_resolve_provider_found() {
+        let routes = vec![
+            RouteRule {
+                name: "simple_qa".to_string(),
+                category: TaskCategory::SimpleQa,
+                provider: "ollama".to_string(),
+                model: Some("llama3".to_string()),
+            },
+            RouteRule {
+                name: "code_gen".to_string(),
+                category: TaskCategory::CodeGen,
+                provider: "claude".to_string(),
+                model: None,
+            },
+        ];
+        let result = resolve_provider(ComplexityLevel::Simple, &routes, None);
+        assert_eq!(result, Some(("ollama", Some("llama3"))));
+    }
+
+    #[test]
+    fn test_resolve_provider_fallback() {
+        let routes = vec![];
+        let result = resolve_provider(ComplexityLevel::Simple, &routes, Some("openai"));
+        assert_eq!(result, Some(("openai", None)));
+    }
+
+    #[test]
+    fn test_resolve_provider_empty_route() {
+        let routes = vec![RouteRule {
+            name: "simple_qa".to_string(),
+            category: TaskCategory::SimpleQa,
+            provider: String::new(),
+            model: None,
+        }];
+        let result = resolve_provider(ComplexityLevel::Simple, &routes, Some("fallback"));
+        assert_eq!(result, Some(("fallback", None)));
+    }
+
+    #[test]
+    fn test_route_message_disabled() {
+        let config = ModelRouterConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let result = route_message("hello", 0, &config);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_route_message_enabled() {
+        let config = ModelRouterConfig {
+            enabled: true,
+            routes: vec![
+                RouteRule {
+                    name: "simple_qa".to_string(),
+                    category: TaskCategory::SimpleQa,
+                    provider: "ollama".to_string(),
+                    model: None,
+                },
+            ],
+            fallback_provider: Some("openai".to_string()),
+            ..Default::default()
+        };
+        let result = route_message("hi", 0, &config);
+        assert!(result.is_some());
+        let (level, _score, provider) = result.unwrap();
+        assert_eq!(level, ComplexityLevel::Simple);
+        assert_eq!(provider, Some(("ollama", None)));
+    }
+
+    #[test]
+    fn test_config_deserialization() {
+        let toml_str = r#"
+            enabled = true
+            fallback_provider = "openai"
+
+            [[routes]]
+            name = "simple_qa"
+            category = "simple_qa"
+            provider = "ollama"
+            model = "llama3"
+
+            [[routes]]
+            name = "code_gen"
+            category = "code_gen"
+            provider = "claude"
+
+            [[routes]]
+            name = "complex_reasoning"
+            category = "complex_reasoning"
+            provider = "openai"
+            model = "gpt-4o"
+
+            [thresholds]
+            short_message_threshold = 50
+            long_message_threshold = 300
+            simple_threshold = 0.25
+            complex_threshold = 0.75
+        "#;
+        let config: ModelRouterConfig = toml::from_str(toml_str).unwrap();
+        assert!(config.enabled);
+        assert_eq!(config.routes.len(), 3);
+        assert_eq!(config.routes[0].provider, "ollama");
+        assert_eq!(config.routes[0].model.as_deref(), Some("llama3"));
+        assert_eq!(config.thresholds.short_message_threshold, 50);
+        assert_eq!(config.thresholds.simple_threshold, 0.25);
+        assert_eq!(config.fallback_provider.as_deref(), Some("openai"));
+    }
+}

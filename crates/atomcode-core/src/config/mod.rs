@@ -1,4 +1,5 @@
 pub mod instructions;
+pub mod model_router;
 pub mod prompt_sections;
 pub mod provider;
 
@@ -89,6 +90,10 @@ pub struct Config {
     /// LSP integration configuration.
     #[serde(default)]
     pub lsp: LspConfig,
+    /// Multi-model routing configuration.
+    /// Routes messages to different providers based on complexity analysis.
+    #[serde(default)]
+    pub model_router: model_router::ModelRouterConfig,
 }
 
 /// Controls the per-turn markdown datalog writer.
@@ -496,6 +501,7 @@ mod tests {
             reflection_cadence: 7,
             telemetry: Default::default(),
             lsp: Default::default(),
+            model_router: Default::default(),
         };
         cfg.providers.insert(
             "p".to_string(),
