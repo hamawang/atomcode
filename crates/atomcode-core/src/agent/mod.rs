@@ -647,18 +647,17 @@ impl AgentLoop {
         }
 
         let message = self.last_user_message()?;
-        let result = model_router::route_message(message, self.tool_call_count, router_config)?;
+        let decision = model_router::route_message(message, self.tool_call_count, router_config)?;
 
-        let (_level, _score, provider_info) = result;
-        let (provider_name, model_override) = provider_info?;
+        let provider_name = decision.provider_name?;
 
         // Only switch if the routed provider is different from current
         let current_provider = &self.config.default_provider;
-        if provider_name == current_provider && model_override.is_none() {
+        if provider_name == current_provider && decision.model_override.is_none() {
             return None; // Already using the right provider
         }
 
-        Some((provider_name.to_string(), model_override.map(|s| s.to_string())))
+        Some((provider_name.to_string(), decision.model_override.map(|s| s.to_string())))
     }
 
     /// Apply model routing: switch provider if the routed provider differs from current.

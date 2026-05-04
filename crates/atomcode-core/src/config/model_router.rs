@@ -148,20 +148,20 @@ fn default_routes() -> Vec<RouteRule> {
         RouteRule {
             name: "simple_qa".to_string(),
             category: TaskCategory::SimpleQa,
-            provider: String::new(), // must be filled by user
-            model: None,
+            provider: "openai".to_string(),
+            model: Some("gpt-4o-mini".to_string()),
         },
         RouteRule {
             name: "code_gen".to_string(),
             category: TaskCategory::CodeGen,
-            provider: String::new(),
-            model: None,
+            provider: "claude".to_string(),
+            model: Some("claude-sonnet-4-20250514".to_string()),
         },
         RouteRule {
             name: "complex_reasoning".to_string(),
             category: TaskCategory::ComplexReasoning,
-            provider: String::new(),
-            model: None,
+            provider: "openai".to_string(),
+            model: Some("gpt-4o".to_string()),
         },
     ]
 }
@@ -229,7 +229,14 @@ fn compute_tool_score(tool_calls: usize, thresholds: &ComplexityThresholds) -> f
 }
 
 /// Code-related keywords that indicate a code generation task.
+///
+/// Matching strategy: uses `str::contains` for intentional fuzzy matching.
+/// This provides good recall for mixed-language and informal input at the cost
+/// of occasional false positives (e.g. "classification" contains "class").
+/// The weighted scoring system ensures individual false positives have minimal
+/// impact on the overall routing decision.
 const CODE_KEYWORDS: &[&str] = &[
+    // English
     "function", "fn ", "def ", "class ", "struct ", "enum ", "impl ",
     "trait ", "interface ", "module ", "import ", "export ",
     "const ", "let ", "var ", "mut ", "async ", "await ",
@@ -245,24 +252,46 @@ const CODE_KEYWORDS: &[&str] = &[
     "sql", "query", "database", "table",
     "refactor", "implement", "fix", "bug", "compile",
     "rust", "python", "javascript", "typescript", "golang",
+    // Chinese (代码相关)
+    "函数", "方法", "类", "结构体", "枚举", "接口", "模块",
+    "导入", "导出", "变量", "常量", "异步", "返回",
+    "循环", "条件", "判断", "匹配", "断言", "调试",
+    "编译", "构建", "部署", "运行", "测试", "修复",
+    "重构", "实现", "优化", "代码", "程序", "算法",
+    "数据库", "查询", "配置", "日志", "错误",
+    "依赖", "框架", "插件", "服务", "组件",
 ];
 
 /// General / conversational keywords that indicate a simple QA task.
 const SIMPLE_KEYWORDS: &[&str] = &[
+    // English
     "hello", "hi", "hey", "thanks", "thank", "please",
     "what is", "who is", "how to", "can you",
     "explain", "tell me", "help", "meaning",
     "weather", "time", "date", "joke",
+    // Chinese (简单对话)
+    "你好", "嗨", "谢谢", "请问", "帮忙",
+    "是什么", "是谁", "怎么做", "能不能",
+    "解释", "告诉我", "帮助", "含义",
+    "天气", "时间", "日期", "笑话",
 ];
 
 /// Complex reasoning keywords.
 const COMPLEX_KEYWORDS: &[&str] = &[
+    // English
     "architecture", "design", "strategy", "trade-off", "tradeoff",
     "compare", "evaluate", "analyze", "optimize", "performance",
     "security", "scalability", "reliability", "availability",
     "migration", "refactor", "system", "distributed",
     "algorithm", "data structure", "complexity",
     "proof", "theorem", "mathematical",
+    // Chinese (复杂推理)
+    "架构", "设计", "策略", "权衡", "对比",
+    "评估", "分析", "优化", "性能", "效率",
+    "安全", "可扩展", "可靠性", "可用性",
+    "迁移", "重构", "分布式", "系统",
+    "算法", "数据结构", "复杂度",
+    "证明", "数学", "推理",
 ];
 
 /// Compute a 0.0-1.0 score based on keyword analysis.
@@ -316,12 +345,25 @@ pub fn resolve_provider<'a>(
         .or_else(|| fallback.map(|f| (f, None)))
 }
 
+/// The result of a routing decision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutingDecision<'a> {
+    /// Classified complexity level.
+    pub level: ComplexityLevel,
+    /// Raw complexity score (0.0-1.0).
+    pub score: f64,
+    /// Resolved provider name, or None if no route matched and no fallback.
+    pub provider_name: Option<&'a str>,
+    /// Optional model override from the matched route.
+    pub model_override: Option<&'a str>,
+}
+
 /// Full routing decision: analyze message, classify, and select provider.
 pub fn route_message<'a>(
     message: &str,
     tool_call_count: usize,
     config: &'a ModelRouterConfig,
-) -> Option<(ComplexityLevel, f64, Option<(&'a str, Option<&'a str>)>)> {
+) -> Option<RoutingDecision<'a>> {
     if !config.enabled {
         return None;
     }
@@ -330,7 +372,12 @@ pub fn route_message<'a>(
     let level = classify_complexity(score, &config.thresholds);
     let provider = resolve_provider(level, &config.routes, config.fallback_provider.as_deref());
 
-    Some((level, score, provider))
+    Some(RoutingDecision {
+        level,
+        score,
+        provider_name: provider.map(|(name, _)| name),
+        model_override: provider.and_then(|(_, model)| model),
+    })
 }
 
 #[cfg(test)]
@@ -396,6 +443,24 @@ mod tests {
     fn test_keyword_score_neutral() {
         let score = compute_keyword_score("the quick brown fox");
         assert!((score - 0.5).abs() < 0.01, "neutral message should score ~0.5, got {}", score);
+    }
+
+    #[test]
+    fn test_keyword_score_chinese_code() {
+        let score = compute_keyword_score("实现一个函数来解析JSON配置");
+        assert!(score > 0.5, "Chinese code keywords should score > 0.5, got {}", score);
+    }
+
+    #[test]
+    fn test_keyword_score_chinese_simple() {
+        let score = compute_keyword_score("你好，请问今天天气怎么样？");
+        assert!(score < 0.5, "Chinese simple keywords should score < 0.5, got {}", score);
+    }
+
+    #[test]
+    fn test_keyword_score_chinese_complex() {
+        let score = compute_keyword_score("分析这个分布式架构的性能和可靠性权衡");
+        assert!(score > 0.5, "Chinese complex keywords should score > 0.5, got {}", score);
     }
 
     #[test]
@@ -513,9 +578,44 @@ mod tests {
         };
         let result = route_message("hi", 0, &config);
         assert!(result.is_some());
-        let (level, _score, provider) = result.unwrap();
-        assert_eq!(level, ComplexityLevel::Simple);
-        assert_eq!(provider, Some(("ollama", None)));
+        let decision = result.unwrap();
+        assert_eq!(decision.level, ComplexityLevel::Simple);
+        assert_eq!(decision.provider_name, Some("ollama"));
+        assert_eq!(decision.model_override, None);
+    }
+
+    #[test]
+    fn test_routing_decision_fields() {
+        let config = ModelRouterConfig {
+            enabled: true,
+            routes: vec![
+                RouteRule {
+                    name: "simple_qa".to_string(),
+                    category: TaskCategory::SimpleQa,
+                    provider: "ollama".to_string(),
+                    model: Some("llama3".to_string()),
+                },
+            ],
+            fallback_provider: Some("openai".to_string()),
+            ..Default::default()
+        };
+        let decision = route_message("hi", 0, &config).unwrap();
+        assert_eq!(decision.level, ComplexityLevel::Simple);
+        assert_eq!(decision.provider_name, Some("ollama"));
+        assert_eq!(decision.model_override, Some("llama3"));
+    }
+
+    #[test]
+    fn test_routing_decision_fallback() {
+        let config = ModelRouterConfig {
+            enabled: true,
+            routes: vec![],
+            fallback_provider: Some("openai".to_string()),
+            ..Default::default()
+        };
+        let decision = route_message("hi", 0, &config).unwrap();
+        assert_eq!(decision.provider_name, Some("openai"));
+        assert_eq!(decision.model_override, None);
     }
 
     #[test]
