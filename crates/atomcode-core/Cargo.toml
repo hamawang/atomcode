@@ -40,6 +40,8 @@ bincode = "1"
 encoding_rs = "0.8"
 sha2 = "0.10"
 atomcode-telemetry = { path = "../atomcode-telemetry" }
+# Scheduler
+cron = "0.13"
 
 # Non-blocking poll on stdin in the OAuth callback path so the stdin
 # reader thread can exit cleanly when the HTTP listener wins — otherwise

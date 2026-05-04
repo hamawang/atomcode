@@ -23,6 +23,8 @@ use tower_http::cors::{Any, CorsLayer};
 use atomcode_core::config::Config;
 use atomcode_core::conversation::Conversation;
 use atomcode_core::provider;
+use atomcode_core::scheduler::Scheduler;
+use atomcode_core::scheduler::task::{CreateTaskRequest, UpdateTaskRequest};
 use atomcode_core::session::{Session, SessionId, SessionManager, SessionMeta};
 use atomcode_core::tool::{ToolContext, ToolRegistry};
 use atomcode_core::turn::event::{TurnEvent, TurnResult};
@@ -136,6 +138,8 @@ pub struct AppState {
     pub chat_tasks: ChatTasksStore,
     /// Sessions that were stopped - their messages should not be saved
     pub stopped_sessions: StoppedSessionsStore,
+    /// 定时任务调度器
+    pub scheduler: Arc<Scheduler>,
 }
 
 /// Get default working directory
@@ -2016,6 +2020,102 @@ async fn stop_chat(
     }
 }
 
+// ============== Scheduler API Handlers ==============
+
+/// GET /scheduler/tasks - 列出所有定时任务
+async fn scheduler_list_tasks(State(state): State<AppState>) -> impl IntoResponse {
+    let list = state.scheduler.list_tasks().await;
+    Json(list)
+}
+
+/// POST /scheduler/tasks - 创建定时任务
+async fn scheduler_create_task(
+    State(state): State<AppState>,
+    Json(req): Json<CreateTaskRequest>,
+) -> impl IntoResponse {
+    let default_wd = state
+        .project
+        .read()
+        .await
+        .working_dir
+        .to_string_lossy()
+        .to_string();
+
+    match state.scheduler.create_task(req, default_wd).await {
+        Ok(task) => (StatusCode::CREATED, Json(serde_json::to_value(&task).unwrap())).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /scheduler/tasks/:id - 获取单个任务详情
+async fn scheduler_get_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match state.scheduler.get_task(&id).await {
+        Some(task) => Json(task).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "任务不存在"})),
+        )
+            .into_response(),
+    }
+}
+
+/// PATCH /scheduler/tasks/:id - 更新定时任务
+async fn scheduler_update_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateTaskRequest>,
+) -> impl IntoResponse {
+    match state.scheduler.update_task(&id, req).await {
+        Ok(task) => Json(task).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
+/// DELETE /scheduler/tasks/:id - 删除定时任务
+async fn scheduler_delete_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match state.scheduler.delete_task(&id).await {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"message": format!("任务 {} 已删除", id)})),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /scheduler/tasks/:id/run - 立即执行任务
+async fn scheduler_run_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match state.scheduler.run_task_now(&id).await {
+        Ok(record) => Json(record).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
 #[tokio::main]
 async fn main() {
     use axum::routing::patch;
@@ -2024,11 +2124,16 @@ async fn main() {
     // are migrated to the canonical location (~/.atomcode/sessions) before any handler reads it.
     SessionManager::migrate_from_legacy();
 
+    // 初始化定时任务调度器
+    let scheduler = Arc::new(Scheduler::new());
+    Scheduler::start_loop(scheduler.clone());
+
     let state = AppState {
         sessions: Arc::new(RwLock::new(std::collections::HashMap::new())),
         project: Arc::new(RwLock::new(init_project_state())),
         chat_tasks: Arc::new(RwLock::new(HashMap::new())),
         stopped_sessions: Arc::new(RwLock::new(HashSet::new())),
+        scheduler,
     };
 
     let app = Router::new()
@@ -2053,6 +2158,15 @@ async fn main() {
         // Chat API
         .route("/chat", post(chat_stream))
         .route("/chat/stop", post(stop_chat))
+        // Scheduler API
+        .route("/scheduler/tasks", get(scheduler_list_tasks).post(scheduler_create_task))
+        .route(
+            "/scheduler/tasks/:id",
+            get(scheduler_get_task)
+                .patch(scheduler_update_task)
+                .delete(scheduler_delete_task),
+        )
+        .route("/scheduler/tasks/:id/run", post(scheduler_run_task))
         .with_state(state)
         .layer(CorsLayer::new().allow_origin(Any).allow_methods(Any));
 
@@ -2073,6 +2187,12 @@ async fn main() {
     println!("  GET    /sessions/search?q=<keyword>    - Search sessions by name");
     println!("  GET    /models                         - List available models");
     println!("  POST   /chat                           - Stream chat response (SSE)");
+    println!("  GET    /scheduler/tasks                - List scheduled tasks");
+    println!("  POST   /scheduler/tasks                - Create scheduled task");
+    println!("  GET    /scheduler/tasks/:id            - Get task detail");
+    println!("  PATCH  /scheduler/tasks/:id            - Update task");
+    println!("  DELETE /scheduler/tasks/:id            - Delete task");
+    println!("  POST   /scheduler/tasks/:id/run        - Run task immediately");
     println!("\nChange directory body:");
     println!("  {{\"path\": \"/path/to/project\"}}  or {{\"path\": \"-\"}} to go back");
     println!("\nChat request body:");

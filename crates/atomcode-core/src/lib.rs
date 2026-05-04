@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod notify;
 pub mod pricing;
 pub mod provider;
+pub mod scheduler;
 pub mod self_update;
 pub mod semantic;
 pub mod session;
