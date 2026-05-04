@@ -17,6 +17,39 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+/// 危险命令黑名单前缀
+const DANGEROUS_CMD_PREFIXES: &[&str] = &[
+    "rm -rf /",
+    "rm -rf /*",
+    "mkfs",
+    "dd if=",
+    ":(){:|:&};:",
+    "chmod -R 777 /",
+    "> /dev/sd",
+];
+
+/// 检查 bash 命令是否安全（供 permission 模块调用）
+pub(crate) fn is_safe_command(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    for prefix in DANGEROUS_CMD_PREFIXES {
+        if trimmed.starts_with(prefix) {
+            return false;
+        }
+    }
+    for part in trimmed.split('|') {
+        let part = part.trim();
+        for prefix in DANGEROUS_CMD_PREFIXES {
+            if part.starts_with(prefix) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// 执行任务的结果
 #[derive(Debug)]
 pub struct ExecutionResult {
@@ -79,7 +112,7 @@ pub async fn execute_task(task: &ScheduledTask, config: &Config) -> ExecutionRes
     conversation.add_user_message(&task.prompt);
 
     // 创建 turn runner
-    let permission = Box::new(AutoPermissionDecider::new(AutoPermissionMode::BypassAll));
+    let permission = Box::new(AutoPermissionDecider::new(AutoPermissionMode::ScheduledTaskSafe));
     let ctx = crate::ctx::for_provider(provider_config);
     let mut turn_runner = TurnRunner {
         provider: provider.into(),

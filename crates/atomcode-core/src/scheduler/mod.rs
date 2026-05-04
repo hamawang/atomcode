@@ -9,15 +9,45 @@ pub mod task;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 
 use self::task::{ScheduledTask, TaskListResponse, TaskStatus};
+
+/// 最大并发执行任务数
+const MAX_CONCURRENT_TASKS: usize = 4;
+
+/// 调度器配置
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SchedulerConfig {
+    /// API 认证密钥（为空则不启用认证）
+    #[serde(default)]
+    pub api_key: String,
+    /// 最大并发执行数
+    #[serde(default = "default_max_concurrent")]
+    pub max_concurrent: usize,
+}
+
+fn default_max_concurrent() -> usize {
+    MAX_CONCURRENT_TASKS
+}
+
+impl Default for SchedulerConfig {
+    fn default() -> Self {
+        Self {
+            api_key: String::new(),
+            max_concurrent: MAX_CONCURRENT_TASKS,
+        }
+    }
+}
 
 /// 调度器状态
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SchedulerState {
     /// 所有已注册的任务
     pub tasks: Vec<ScheduledTask>,
+    /// 调度器配置
+    #[serde(default)]
+    pub config: SchedulerConfig,
 }
 
 impl SchedulerState {
@@ -27,11 +57,11 @@ impl SchedulerState {
         home.join(".atomcode").join("scheduler").join("tasks.json")
     }
 
-    /// 从磁盘加载状态
-    pub fn load() -> Self {
+    /// 从磁盘加载状态（异步）
+    pub async fn load() -> Self {
         let path = Self::storage_path();
         if path.exists() {
-            match std::fs::read_to_string(&path) {
+            match tokio::fs::read_to_string(&path).await {
                 Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
                 Err(_) => Self::default(),
             }
@@ -40,30 +70,49 @@ impl SchedulerState {
         }
     }
 
-    /// 持久化到磁盘
-    pub fn save(&self) -> Result<(), String> {
+    /// 持久化到磁盘（异步）
+    pub async fn save(&self) -> Result<(), String> {
         let path = Self::storage_path();
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
+            tokio::fs::create_dir_all(parent)
+                .await
                 .map_err(|e| format!("创建目录失败: {}", e))?;
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("序列化失败: {}", e))?;
-        std::fs::write(&path, json).map_err(|e| format!("写入文件失败: {}", e))
+        tokio::fs::write(&path, json)
+            .await
+            .map_err(|e| format!("写入文件失败: {}", e))
     }
 }
 
 /// 调度器核心
 pub struct Scheduler {
     state: Arc<RwLock<SchedulerState>>,
+    /// 并发执行信号量
+    semaphore: Arc<Semaphore>,
 }
 
 impl Scheduler {
-    /// 创建新的调度器实例
-    pub fn new() -> Self {
-        let state = SchedulerState::load();
+    /// 创建新的调度器实例（异步）
+    pub async fn new() -> Self {
+        let state = SchedulerState::load().await;
+        let max_concurrent = state.config.max_concurrent;
         Self {
             state: Arc::new(RwLock::new(state)),
+            semaphore: Arc::new(Semaphore::new(max_concurrent)),
+        }
+    }
+
+    /// 验证 API key。未配置 key 时始终返回 true。
+    pub async fn verify_api_key(&self, provided_key: Option<&str>) -> bool {
+        let state = self.state.read().await;
+        if state.config.api_key.is_empty() {
+            return true;
+        }
+        match provided_key {
+            Some(key) => key == state.config.api_key,
+            None => false,
         }
     }
 
@@ -84,7 +133,7 @@ impl Scheduler {
         // 验证 cron 表达式
         ScheduledTask::validate_cron(&req.cron_expr)?;
 
-        let mut task = ScheduledTask::from_request(req, default_working_dir);
+        let mut task = ScheduledTask::from_request(req, default_working_dir)?;
         // 计算下一次执行时间
         task.next_run_at = task.compute_next_run();
 
@@ -92,7 +141,7 @@ impl Scheduler {
 
         let mut state = self.state.write().await;
         state.tasks.push(task);
-        state.save()?;
+        state.save().await?;
 
         Ok(result)
     }
@@ -105,7 +154,7 @@ impl Scheduler {
         if state.tasks.len() == len_before {
             return Err(format!("任务 {} 不存在", task_id));
         }
-        state.save()
+        state.save().await
     }
 
     /// 获取单个任务
@@ -151,12 +200,16 @@ impl Scheduler {
         task.next_run_at = task.compute_next_run();
 
         let result = task.clone();
-        state.save()?;
+        state.save().await?;
         Ok(result)
     }
 
     /// 立即执行任务
     pub async fn run_task_now(&self, task_id: &str) -> Result<task::TaskExecutionRecord, String> {
+        // 获取并发许可
+        let permit = self.semaphore.clone().acquire_owned().await
+            .map_err(|e| format!("获取并发许可失败: {}", e))?;
+
         let config_path = crate::config::Config::default_path();
         let config = crate::config::Config::load(&config_path)
             .map_err(|e| format!("加载配置失败: {}", e))?;
@@ -184,9 +237,10 @@ impl Scheduler {
             task.last_run_at = Some(chrono::Utc::now().to_rfc3339());
             task.next_run_at = task.compute_next_run();
             task.add_execution_record(record.clone());
-            let _ = state.save();
+            let _ = state.save().await;
         }
 
+        drop(permit);
         Ok(record)
     }
 
@@ -234,7 +288,11 @@ impl Scheduler {
 
 impl Default for Scheduler {
     fn default() -> Self {
-        Self::new()
+        let state = SchedulerState::default();
+        Self {
+            state: Arc::new(RwLock::new(state)),
+            semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_TASKS)),
+        }
     }
 }
 
@@ -245,7 +303,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_scheduler_create_and_list() {
-        let scheduler = Scheduler::new();
+        let scheduler = Scheduler::new().await;
         let req = CreateTaskRequest {
             name: "test-scheduler".to_string(),
             cron_expr: "0 0 * * * * *".to_string(),
@@ -270,7 +328,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_scheduler_invalid_cron() {
-        let scheduler = Scheduler::new();
+        let scheduler = Scheduler::new().await;
         let req = CreateTaskRequest {
             name: "bad-cron".to_string(),
             cron_expr: "invalid cron".to_string(),
@@ -285,14 +343,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_scheduler_delete_nonexistent() {
-        let scheduler = Scheduler::new();
+        let scheduler = Scheduler::new().await;
         let result = scheduler.delete_task("nonexistent-id").await;
         assert!(result.is_err());
     }
 
     #[tokio::test]
     async fn test_scheduler_update_task() {
-        let scheduler = Scheduler::new();
+        let scheduler = Scheduler::new().await;
         let req = CreateTaskRequest {
             name: "update-test".to_string(),
             cron_expr: "0 0 * * * * *".to_string(),

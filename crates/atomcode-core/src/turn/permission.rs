@@ -18,7 +18,14 @@ pub enum AutoPermissionMode {
     AcceptEdits,
     /// Deny all tools that require approval
     DenyAll,
+    /// Scheduled task safe mode
+    ScheduledTaskSafe,
 }
+
+const SCHEDULED_SAFE_TOOLS: &[&str] = &[
+    "read_file", "write_file", "edit_file", "search_replace",
+    "grep", "glob", "list_dir", "web_search", "web_fetch",
+];
 
 const EDIT_TOOLS: &[&str] = &["create_file", "edit_file", "search_replace"];
 
@@ -46,8 +53,29 @@ impl PermissionDecider for AutoPermissionDecider {
                 }
             }
             AutoPermissionMode::DenyAll => PermissionDecision::Deny,
+            AutoPermissionMode::ScheduledTaskSafe => {
+                if call.name == "bash" {
+                    let cmd = extract_bash_command(&call.arguments);
+                    if crate::scheduler::executor::is_safe_command(&cmd) {
+                        PermissionDecision::Allow
+                    } else {
+                        PermissionDecision::Deny
+                    }
+                } else if SCHEDULED_SAFE_TOOLS.contains(&call.name.as_str()) {
+                    PermissionDecision::Allow
+                } else {
+                    PermissionDecision::Deny
+                }
+            }
         }
     }
+}
+
+fn extract_bash_command(arguments: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(arguments)
+        .ok()
+        .and_then(|v| v.get("command").and_then(|c| c.as_str()).map(String::from))
+        .unwrap_or_default()
 }
 
 /// Approval request sent to AgentLoop's command loop

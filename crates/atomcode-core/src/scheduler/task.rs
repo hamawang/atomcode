@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// prompt 最大长度（字符数）
+const MAX_PROMPT_LEN: usize = 100_000;
+
 /// 任务状态
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -102,11 +105,27 @@ pub struct TaskListResponse {
     pub total: usize,
 }
 
+/// 验证 prompt 长度
+fn validate_prompt(prompt: &str) -> Result<(), String> {
+    if prompt.is_empty() {
+        return Err("prompt 不能为空".to_string());
+    }
+    if prompt.chars().count() > MAX_PROMPT_LEN {
+        return Err(format!(
+            "prompt 长度超过限制（{} 字符，最大 {} 字符）",
+            prompt.chars().count(),
+            MAX_PROMPT_LEN
+        ));
+    }
+    Ok(())
+}
+
 impl ScheduledTask {
     /// 从创建请求构造新任务
-    pub fn from_request(req: CreateTaskRequest, working_dir: String) -> Self {
+    pub fn from_request(req: CreateTaskRequest, working_dir: String) -> Result<Self, String> {
+        validate_prompt(&req.prompt)?;
         let now = chrono::Utc::now().to_rfc3339();
-        Self {
+        Ok(Self {
             id: Uuid::new_v4().to_string(),
             name: req.name,
             cron_expr: req.cron_expr,
@@ -119,7 +138,7 @@ impl ScheduledTask {
             history: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
-        }
+        })
     }
 
     /// 验证 cron 表达式是否合法
@@ -132,7 +151,7 @@ impl ScheduledTask {
     /// 计算下一次执行时间
     pub fn compute_next_run(&self) -> Option<String> {
         let schedule = self.cron_expr.parse::<cron::Schedule>().ok()?;
-        let tz = chrono_tz_from_str(&self.timezone)?;
+        let tz = chrono_tz_from_str(&self.timezone).ok()?;
         let now = chrono::Utc::now().with_timezone(&tz);
         schedule.after(&now).next().map(|dt| dt.to_rfc3339())
     }
@@ -147,40 +166,49 @@ impl ScheduledTask {
     }
 }
 
-/// 解析时区字符串为 chrono::FixedOffset（简化实现）
-fn chrono_tz_from_str(tz: &str) -> Option<chrono::FixedOffset> {
-    // 支持常见时区偏移格式 "+08:00" 或 "UTC"
+/// 解析 IANA 时区字符串为 chrono::FixedOffset。
+///
+/// 使用 `chrono-tz` 进行完整的 IANA 时区解析，
+/// 同时保留对 "+08:00" 等显式偏移格式的支持。
+/// 无法识别的时区返回错误而非静默降级。
+fn chrono_tz_from_str(tz: &str) -> Result<chrono::FixedOffset, String> {
     if tz == "UTC" {
-        Some(chrono::FixedOffset::east_opt(0)?)
-    } else if let Some(rest) = tz.strip_prefix('+') {
-        parse_offset(rest, 1)
-    } else if let Some(rest) = tz.strip_prefix('-') {
-        parse_offset(rest, -1)
-    } else {
-        // 尝试解析常见 IANA 时区的固定偏移
-        match tz {
-            "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Beijing" => {
-                Some(chrono::FixedOffset::east_opt(8 * 3600)?)
-            }
-            "Asia/Tokyo" => Some(chrono::FixedOffset::east_opt(9 * 3600)?),
-            "America/New_York" => Some(chrono::FixedOffset::east_opt(-5 * 3600)?),
-            "America/Los_Angeles" => Some(chrono::FixedOffset::east_opt(-8 * 3600)?),
-            "Europe/London" => Some(chrono::FixedOffset::east_opt(0)?),
-            "Europe/Berlin" => Some(chrono::FixedOffset::east_opt(1 * 3600)?),
-            _ => Some(chrono::FixedOffset::east_opt(0)?), // 默认 UTC
+        return chrono::FixedOffset::east_opt(0)
+            .ok_or_else(|| "无效的 UTC 偏移".to_string());
+    }
+    if let Some(rest) = tz.strip_prefix('+') {
+        return parse_offset(rest, 1);
+    }
+    if let Some(rest) = tz.strip_prefix('-') {
+        return parse_offset(rest, -1);
+    }
+    // 使用 chrono-tz 解析 IANA 时区
+    match tz.parse::<chrono_tz::Tz>() {
+        Ok(tz_obj) => {
+            let now_utc = chrono::Utc::now();
+            let now_in_tz = now_utc.with_timezone(&tz_obj);
+            use chrono::Offset;
+            let offset_secs = now_in_tz.offset().fix().local_minus_utc();
+            chrono::FixedOffset::east_opt(offset_secs)
+                .ok_or_else(|| format!("时区 '{}' 的偏移值无效", tz))
         }
+        Err(_) => Err(format!(
+            "无法识别的时区 '{}'。请使用有效的 IANA 时区名称（如 'Asia/Shanghai'）或偏移格式（如 '+08:00'）",
+            tz
+        )),
     }
 }
 
-fn parse_offset(s: &str, sign: i32) -> Option<chrono::FixedOffset> {
+fn parse_offset(s: &str, sign: i32) -> Result<chrono::FixedOffset, String> {
     let parts: Vec<&str> = s.split(':').collect();
     if parts.len() != 2 {
-        return None;
+        return Err(format!("无效的时区偏移格式"));
     }
-    let hours: i32 = parts[0].parse().ok()?;
-    let minutes: i32 = parts[1].parse().ok()?;
+    let hours: i32 = parts[0].parse().map_err(|_| format!("无效的小时数: '{}'", parts[0]))?;
+    let minutes: i32 = parts[1].parse().map_err(|_| format!("无效的分钟数: '{}'", parts[1]))?;
     let total_seconds = sign * (hours * 3600 + minutes * 60);
     chrono::FixedOffset::east_opt(total_seconds)
+        .ok_or_else(|| format!("时区偏移计算失败"))
 }
 
 #[cfg(test)]
@@ -196,7 +224,7 @@ mod tests {
             prompt: "run tests".to_string(),
             working_dir: None,
         };
-        let task = ScheduledTask::from_request(req, "/tmp".to_string());
+        let task = ScheduledTask::from_request(req, "/tmp".to_string()).unwrap();
         assert_eq!(task.name, "test-task");
         assert_eq!(task.status, TaskStatus::Enabled);
         assert!(task.history.is_empty());
@@ -239,12 +267,19 @@ mod tests {
     }
 
     #[test]
-    fn test_timezone_parsing() {
-        assert!(chrono_tz_from_str("UTC").is_some());
-        assert!(chrono_tz_from_str("+08:00").is_some());
-        assert!(chrono_tz_from_str("-05:00").is_some());
-        assert!(chrono_tz_from_str("Asia/Shanghai").is_some());
-        assert!(chrono_tz_from_str("Unknown/Zone").is_some()); // defaults to UTC
+    fn test_timezone_parsing_valid() {
+        assert!(chrono_tz_from_str("UTC").is_ok());
+        assert!(chrono_tz_from_str("+08:00").is_ok());
+        assert!(chrono_tz_from_str("-05:00").is_ok());
+        assert!(chrono_tz_from_str("Asia/Shanghai").is_ok());
+        assert!(chrono_tz_from_str("America/New_York").is_ok());
+    }
+
+    #[test]
+    fn test_timezone_parsing_invalid() {
+        assert!(chrono_tz_from_str("Unknown/Zone").is_err());
+        assert!(chrono_tz_from_str("NotATimezone").is_err());
+        assert!(chrono_tz_from_str("").is_err());
     }
 
     #[test]
