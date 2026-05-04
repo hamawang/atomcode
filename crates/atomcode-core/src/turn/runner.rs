@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use futures::StreamExt;
@@ -54,6 +55,8 @@ pub struct TurnRunner {
     /// treated as a panic loop (typical of Office binaries, encoding mismatches,
     /// or the model cycling offset/limit on an unreadable file).
     pub file_read_counts: std::collections::HashMap<(String, u64), u32>,
+    /// Hook executor — runs user-configured lifecycle hooks at tool execution boundaries.
+    pub hook_executor: std::sync::Arc<crate::hook::executor::HookExecutor>,
 }
 
 /// Line-granularity of the read-region bucket used in `file_read_counts`.
@@ -65,14 +68,79 @@ pub(crate) const READ_REGION_BUCKET: u64 = 50;
 
 /// Extract the region-bucket key for a `read_file` call so that writers
 /// (agent loop, discipline) and readers (loop guard) agree on the key shape.
-/// `short` is the file basename (not full path). Missing / malformed offset
-/// → bucket 0 (which is also the bucket for "whole-file" reads).
-pub(crate) fn read_region_key(short: &str, args: &str) -> (String, u64) {
+/// Prefer a canonical workspace-resolved path to avoid nested workspace and
+/// basename collisions. Missing / malformed offset → bucket 0 (which is also
+/// the bucket for "whole-file" reads).
+pub(crate) fn read_region_key(args: &str, working_dir: Option<&Path>) -> (String, u64) {
+    let file_key = read_file_key(args, working_dir).unwrap_or_else(|| "<malformed>".to_string());
     let offset = serde_json::from_str::<serde_json::Value>(args)
         .ok()
         .and_then(|v| v.get("offset").and_then(|x| x.as_u64()))
         .unwrap_or(0);
-    (short.to_string(), offset / READ_REGION_BUCKET)
+    (file_key, offset / READ_REGION_BUCKET)
+}
+
+fn read_file_key(args: &str, working_dir: Option<&Path>) -> Option<String> {
+    let v = serde_json::from_str::<serde_json::Value>(args).ok()?;
+    let fp = v.get("file_path").and_then(|v| v.as_str())?;
+    Some(canonical_or_lexical_path_key(fp, working_dir))
+}
+
+fn canonical_or_lexical_path_key(raw_path: &str, working_dir: Option<&Path>) -> String {
+    if let Some(working_dir) = working_dir {
+        if let Ok(access) = crate::tool::inspect_path_access(raw_path, working_dir) {
+            return access.path.display().to_string();
+        }
+    }
+
+    let expanded = expand_home_for_loop_key(raw_path);
+    let candidate = if expanded.is_absolute() {
+        expanded
+    } else if let Some(working_dir) = working_dir {
+        working_dir.join(expanded)
+    } else {
+        expanded
+    };
+    lexical_normalize_for_loop_key(&candidate)
+        .display()
+        .to_string()
+}
+
+fn expand_home_for_loop_key(path: &str) -> PathBuf {
+    if path == "~" {
+        return crate::tool::real_home_dir().unwrap_or_else(|| PathBuf::from(path));
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return crate::tool::real_home_dir()
+            .map(|home| home.join(rest))
+            .unwrap_or_else(|| PathBuf::from(path));
+    }
+    PathBuf::from(path)
+}
+
+fn lexical_normalize_for_loop_key(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                let can_pop = normalized
+                    .components()
+                    .next_back()
+                    .is_some_and(|last| matches!(last, std::path::Component::Normal(_)));
+                if can_pop {
+                    normalized.pop();
+                } else if normalized.as_os_str().is_empty() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            std::path::Component::RootDir
+            | std::path::Component::Prefix(_)
+            | std::path::Component::Normal(_) => normalized.push(component.as_os_str()),
+        }
+    }
+
+    normalized
 }
 
 impl TurnRunner {
@@ -105,16 +173,27 @@ impl TurnRunner {
         // Emitted on every exit path via the `tel_return!` macro below.
         let turn_id = uuid::Uuid::new_v4();
         let parent = CurrentContext::current();
-        // model_name() returns the model string (e.g. "claude-opus-4-7"). We use
-        // it for both provider and model fields since LlmProvider has no separate
-        // provider_id() accessor yet. TODO(telemetry): add provider_id() to
-        // LlmProvider so the two fields can be filled independently.
+        // Telemetry envelope fields:
+        //   provider      = vendor type ("claude" / "openai" / "ollama"),
+        //                   read directly from ProviderConfig — analytics
+        //                   want the vendor label, not the user's named alias.
+        //   provider_host = host parsed from base_url, with vendor default
+        //                   fallback. Resolved by the telemetry crate so the
+        //                   default-host table lives next to the schema.
+        //   model         = LlmProvider::model_name() — the wire-level model
+        //                   string sent to the API.
+        let pcfg = self
+            .config
+            .providers
+            .get(&self.config.default_provider);
+        let vendor = pcfg.map(|p| p.provider_type.clone());
+        let host = pcfg.and_then(|p| {
+            atomcode_telemetry::resolve_provider_host(&p.provider_type, p.base_url.as_deref())
+        });
         let scope_ctx = CurrentContext {
             turn_id: Some(turn_id),
-            provider: parent
-                .provider
-                .clone()
-                .or_else(|| Some(self.provider.model_name().to_string())),
+            provider: parent.provider.clone().or(vendor),
+            provider_host: parent.provider_host.clone().or(host),
             model: parent
                 .model
                 .clone()
@@ -211,11 +290,17 @@ impl TurnRunner {
             }
         }
 
-        // Log the request to <working_dir>/datalog/llm/<ts>.json right
-        // before send. `pending_request_log` holds the path so the
-        // response call below can merge into the same file — passed
-        // explicitly to avoid the old process-wide-static approach that
-        // bled across concurrent daemon sessions.
+        // Log the request to <datalog_dir>/llm/<ts>.json right before send.
+        // `pending_request_log` holds the path so the response call below
+        // can merge into the same file — passed explicitly to avoid the old
+        // process-wide-static approach that bled across concurrent daemon
+        // sessions.
+        //
+        // `datalog_dir` is resolved from `[datalog].dir` (default
+        // `~/.atomcode/datalog/<project-slug>/`) — the same root the
+        // markdown writer uses, so request JSON, response JSON, calls.log,
+        // and the markdown summary all live next to each other for any
+        // given project.
         let pending_request_log = {
             let wd = self
                 .context
@@ -223,8 +308,12 @@ impl TurnRunner {
                 .try_read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
-            super::log::log_llm_request(
+            let datalog_dir = crate::turn::datalog::DatalogWriter::resolve_log_dir(
                 &wd,
+                self.config.datalog.dir.as_deref(),
+            );
+            super::log::log_llm_request(
+                &datalog_dir,
                 &messages,
                 &tool_defs,
                 self.provider.model_name(),
@@ -384,10 +473,10 @@ impl TurnRunner {
                                     }
                                     Some(Ok(StreamEvent::Reasoning(text))) => {
                                         got_any_event = true;
-                                        // Accumulate only. Don't push into conversation / emit
-                                        // TextDelta here — default UX is to hide reasoning.
-                                        // If `content` ends up empty, the `Done` arm below
-                                        // promotes `reasoning_buf` to the answer.
+                                        // Emit to UI for verbose mode (Ctrl+O) display.
+                                        // Still accumulate for the fallback case where
+                                        // content ends up empty.
+                                        let _ = event_tx.send(TurnEvent::ReasoningDelta(text.clone()));
                                         reasoning_buf.push_str(&text);
                                     }
                                     Some(Ok(StreamEvent::ToolCallStart { id, name })) => {
@@ -422,23 +511,42 @@ impl TurnRunner {
                                     }
 
                                     Some(Ok(StreamEvent::ToolCallDone(mut call))) => {
-                                        // DeepSeek-V4-Flash and some Qwen variants
-                                        // occasionally wrap args as {"arguments":{...}}
-                                        // instead of the flat schema-shaped object.
-                                        // Unwrap once so downstream tools, discipline
-                                        // tracking, and the TUI display all see the
-                                        // corrected form.
-                                        if let Some(unwrapped) =
-                                            crate::tool::unwrap_doubly_nested_args(&call.arguments)
-                                        {
-                                            call.arguments = unwrapped;
-                                        }
                                         conversation.tool_call_buffer = None;
-                                        let _ = event_tx.send(TurnEvent::ToolCallStarted {
-                                            id: call.id.clone(),
-                                            name: call.name.clone(),
-                                            arguments: call.arguments.clone(),
-                                        });
+                                        // Variant E — atomgit gateway occasionally
+                                        // corrupts `function.name` by spilling argument
+                                        // attributes into it (e.g.
+                                        // name='grep" path="..." pattern="..."'). The
+                                        // `arguments` field is then "{}". Drop the call
+                                        // entirely so it never enters tool_calls_buf nor
+                                        // the assistant message — the next stream is a
+                                        // fresh routing-lottery roll. Surface a one-line
+                                        // Error event so the user sees what happened.
+                                        if name_looks_corrupt(&call.name) {
+                                            let _ = event_tx.send(TurnEvent::Error(format!(
+                                                "Dropped malformed tool_call (provider returned corrupt function name: {:?})",
+                                                truncate(&call.name, 60)
+                                            )));
+                                            continue;
+                                        }
+
+                                        // Variants A/A2/B/C/D — atomgit gateway wraps
+                                        // tool args in `{"arguments": ...}` envelopes
+                                        // (string- or object-valued, 1-3 levels deep,
+                                        // with optional sibling fields). Schema-aware
+                                        // recovery unwraps to the flat form expected by
+                                        // the OpenAI tool-call protocol. See
+                                        // `recover_tool_args` for the variant catalogue.
+                                        let expected = self.tools.expected_top_keys(&call.name).await;
+                                        if let Some(recovered) =
+                                            crate::tool::recover_tool_args(&call.arguments, &expected)
+                                        {
+                                            call.arguments = recovered;
+                                        }
+
+                                        // ToolCallStarted is intentionally NOT sent here —
+                                        // it's emitted when the tool actually starts executing,
+                                        // so tool call and result are paired correctly in the
+                                        // UI for sequential execution.
                                         tool_calls_buf.push(call);
                                     }
 
@@ -514,6 +622,13 @@ impl TurnRunner {
                                             });
                                         }
 
+                                        // Normalize tool calls before they enter history. In
+                                        // particular, merging same-file edit_file calls after
+                                        // finalization leaves the assistant message declaring
+                                        // more tool calls than the ToolResults we later append,
+                                        // which poisons the next provider request.
+                                        merge_edit_calls(&mut tool_calls_buf);
+
                                         // Finalize conversation state. Pass the accumulated
                                         // reasoning_buf so thinking-model providers (Moonshot
                                         // Kimi K2-thinking/K2.6, etc.) can echo it back on
@@ -559,7 +674,9 @@ impl TurnRunner {
                         }
         }
 
-        // Log LLM response (text + tool calls) to <working_dir>/datalog/llm/
+        // Log LLM response (text + tool calls) into the same per-project
+        // datalog dir as the request — see comment on the matching
+        // `log_llm_request` call above.
         let response_duration = stream_start.elapsed().as_millis() as u64;
         let wd = self
             .context
@@ -567,8 +684,12 @@ impl TurnRunner {
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
-        super::log::log_llm_response(
+        let datalog_dir = crate::turn::datalog::DatalogWriter::resolve_log_dir(
             &wd,
+            self.config.datalog.dir.as_deref(),
+        );
+        super::log::log_llm_response(
+            &datalog_dir,
             pending_request_log,
             &text_buf,
             &tool_calls_buf,
@@ -600,23 +721,13 @@ impl TurnRunner {
             );
         }
 
-        // 6. Auto-merge multiple edit_file calls on the same file into one multi-edit.
+        // 6. Tool calls were normalized before being written into conversation
+        // history. From this point on, execute exactly the calls the provider
+        // will see in the assistant message on the next turn.
+        //
+        // Auto-merge multiple edit_file calls on the same file into one multi-edit.
         // Models often generate 2+ separate edit_file calls for the same file instead of
         // using the edits array. Merging at framework level is 100% reliable vs prompt ~50%.
-        //
-        // Each merged-away call had its own ToolCallStarted emitted upstream — we MUST
-        // emit a matching ToolCallResult so the TUI's in-flight spinner stops animating
-        // for those orphan ids.
-        let merged_away_ids = merge_edit_calls(&mut tool_calls_buf);
-        for merged_id in &merged_away_ids {
-            let _ = event_tx.send(TurnEvent::ToolCallResult {
-                call_id: merged_id.clone(),
-                name: "edit_file".to_string(),
-                output: "[merged into adjacent edit_file call on same file]".to_string(),
-                success: true,
-                duration: std::time::Duration::ZERO,
-            });
-        }
 
         // ── Layer B: per-turn read budget allocation ──
         // Count read_file calls in this batch and set per-file token budget.
@@ -657,6 +768,15 @@ impl TurnRunner {
             if cancel.is_cancelled() {
                 tel_return!(TurnResult::Cancelled, tool_count);
             }
+            
+            // Send ToolCallStarted event when the tool actually starts executing.
+            // This ensures tool call and result are paired correctly in the UI.
+            let _ = event_tx.send(TurnEvent::ToolCallStarted {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            });
+            
             // Enforce tool filter at execution time — LLM may call tools
             // not in the provided tool_defs (e.g., during diagnosis read-only phase).
             if let Some(filter) = allowed_tools {
@@ -936,12 +1056,49 @@ impl TurnRunner {
             }
         }
 
+        // --- PreToolUse Hook ---
+        if self.hook_executor.has_hooks() {
+            let hook_ctx = self.build_hook_context(
+                "pre_tool_use",
+                Some(&call.name),
+                Some(&call.arguments),
+                None,
+                None,
+            );
+            let pre_result = self.hook_executor.run_pre_tool_use(&call.name, &hook_ctx).await;
+            match pre_result {
+                crate::hook::PreHookResult::Block { reason } => {
+                    let output = format!("Blocked by hook: {}", reason);
+                    let _ = event_tx.send(TurnEvent::ToolCallResult {
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        output: output.clone(),
+                        success: false,
+                        duration: std::time::Duration::ZERO,
+                    });
+                    return ToolResult {
+                        call_id: call.id.clone(),
+                        output,
+                        success: false,
+                    };
+                }
+                crate::hook::PreHookResult::Modify { .. } => {
+                    // Modify support deferred — treat as Allow
+                }
+                crate::hook::PreHookResult::Allow => {}
+            }
+        }
+
         // Snapshot the shared working directory before executing. Tools like
         // `change_dir` and `bash` (when the command starts with `cd`) mutate
         // `ctx.working_dir` in place; we compare before/after to emit a
         // `WorkingDirChanged` event so the TUI footer can track the cwd
         // without polling the `Arc<RwLock<PathBuf>>` every frame.
         let wd_before = self.context.working_dir.read().await.clone();
+
+        // Set up event sender for real-time tool output streaming
+        self.context.event_tx = Some(std::sync::Arc::new(event_tx.clone()));
+        self.context.current_call_id = Some(call.id.clone());
 
         // Execute the tool. Race against `cancel` so Ctrl+C aborts a
         // long-running tool future instead of waiting for it to finish.
@@ -953,6 +1110,10 @@ impl TurnRunner {
         let result = tokio::select! {
             r = tool.execute(&call.arguments, &self.context) => r,
             _ = cancel.cancelled() => {
+                // Clean up event sender
+                self.context.event_tx = None;
+                self.context.current_call_id = None;
+
                 let duration = start.elapsed();
                 let output = "[Cancelled by user]".to_string();
                 let _ = event_tx.send(TurnEvent::ToolCallResult {
@@ -969,6 +1130,11 @@ impl TurnRunner {
                 };
             }
         };
+
+        // Clean up event sender after tool execution
+        self.context.event_tx = None;
+        self.context.current_call_id = None;
+
         let duration = start.elapsed();
 
         // If the tool mutated the shared working directory, surface it as
@@ -992,6 +1158,18 @@ impl TurnRunner {
             },
         };
 
+        // --- PostToolUse Hook ---
+        if self.hook_executor.has_hooks() {
+            let hook_ctx = self.build_hook_context(
+                "post_tool_use",
+                Some(&call.name),
+                Some(&call.arguments),
+                Some(&tool_result.output),
+                Some(tool_result.success),
+            );
+            self.hook_executor.run_post_tool_use(&call.name, &hook_ctx).await;
+        }
+
         let _ = event_tx.send(TurnEvent::ToolCallResult {
             call_id: call.id.clone(),
             name: call.name.clone(),
@@ -1001,6 +1179,31 @@ impl TurnRunner {
         });
 
         tool_result
+    }
+
+    fn build_hook_context(
+        &self,
+        event: &str,
+        tool_name: Option<&str>,
+        tool_args: Option<&str>,
+        tool_result: Option<&str>,
+        tool_success: Option<bool>,
+    ) -> crate::hook::HookContext {
+        let wd = self
+            .context
+            .working_dir
+            .try_read()
+            .map(|g| g.display().to_string())
+            .unwrap_or_default();
+        crate::hook::HookContext {
+            event: event.into(),
+            tool_name: tool_name.map(String::from),
+            tool_args: tool_args.and_then(|a| serde_json::from_str(a).ok()),
+            tool_result: tool_result.map(String::from),
+            tool_success,
+            session_id: String::new(),
+            working_dir: wd,
+        }
     }
 
     /// Detect tool-call loops and return a recovery message when one should be
@@ -1027,27 +1230,31 @@ impl TurnRunner {
     /// a loop — only literal re-reads do.
     pub(super) fn detect_call_loop(&mut self, tool_name: &str, args: &str) -> Option<String> {
         // --- Pattern 1: per-region read saturation ----------------------------
+        let working_dir = self.context.working_dir.try_read().ok().map(|g| g.clone());
         if tool_name == "read_file" {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
                 if let Some(fp) = v.get("file_path").and_then(|v| v.as_str()) {
-                    let short = std::path::Path::new(fp)
+                    let display_name = std::path::Path::new(fp)
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| fp.to_string());
-                    let key = read_region_key(&short, args);
+                    let key = read_region_key(args, working_dir.as_deref());
                     let count = self.file_read_counts.entry(key).or_insert(0);
                     *count += 1;
                     if *count >= 3 {
                         return Some(format!(
                             "BLOCKED: read_file '{}' hit its {}-call cap for the SAME region of this file. \
                              You keep requesting the same slice and getting the same output. \
+                             First, check that the path itself is right — if you're using a relative \
+                             or basename-only path, the user may have mentioned a specific absolute \
+                             path (e.g. ~/some/dir/file) that you should be using instead. \
                              If you need more of this file, pass a different offset to jump elsewhere. \
                              If you're stuck because the file is unreadable (Office binary, PDF, \
                              encoding mismatch), switch to a bash converter \
                              (pandoc / pdftotext / antiword / unzip for .docx) or tell the user \
                              the format isn't supported. \
                              Do not re-read this region again in this turn.",
-                            short, count
+                            display_name, count
                         ));
                     }
                 }
@@ -1061,17 +1268,15 @@ impl TurnRunner {
         if matches!(tool_name, "edit_file" | "write_file" | "create_file") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
                 if let Some(fp) = v.get("file_path").and_then(|v| v.as_str()) {
-                    let short = std::path::Path::new(fp)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| fp.to_string());
-                    self.file_read_counts.retain(|(file, _), _| file != &short);
+                    let file_key = canonical_or_lexical_path_key(fp, working_dir.as_deref());
+                    self.file_read_counts
+                        .retain(|(file, _), _| file != &file_key);
                 }
             }
         }
 
         // --- Pattern 2: exact-repeat across any tool --------------------------
-        let args_hash = loop_args_hash(tool_name, args);
+        let args_hash = loop_args_hash(tool_name, args, working_dir.as_deref());
         let sig = (tool_name.to_string(), args_hash);
 
         // Count repeats of this exact signature *since the last edit*. An edit
@@ -1115,13 +1320,14 @@ impl TurnRunner {
 /// is stable whether the model omits the field or sends it as `null`.
 ///
 /// For every other tool we hash the whole `args` string.
-fn loop_args_hash(tool_name: &str, args: &str) -> u64 {
+fn loop_args_hash(tool_name: &str, args: &str, working_dir: Option<&Path>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     if tool_name == "read_file" {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
-            if let Some(fp) = v.get("file_path").and_then(|v| v.as_str()) {
-                fp.hash(&mut h);
+            if v.get("file_path").and_then(|v| v.as_str()).is_some() {
+                let file_key = read_file_key(args, working_dir).unwrap_or_default();
+                file_key.hash(&mut h);
                 v.get("offset")
                     .and_then(|x| x.as_u64())
                     .unwrap_or(0)
@@ -1165,6 +1371,32 @@ fn extract_path_hint(partial_json: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Detect provider-side corruption of a tool_call's `function.name` field.
+/// atomgit's gateway sometimes spills attribute syntax into `name`, leaving
+/// `arguments` as `"{}"` — e.g. `name='grep" path="..." pattern="..."'`.
+/// Legitimate tool names are short ASCII identifiers (`bash`, `read_file`,
+/// `mcp__server__tool`), so any whitespace/quote/`=`/`<`/`>` or a length
+/// far above what we register is a strong corruption signal.
+fn name_looks_corrupt(name: &str) -> bool {
+    if name.is_empty() {
+        return true;
+    }
+    if name.len() > 96 {
+        return true;
+    }
+    name.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '=' | '<' | '>'))
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max).collect();
+        out.push('…');
+        out
+    }
 }
 
 /// DeepSeek uses `<think>...</think>`, QwQ uses similar patterns.
@@ -1252,14 +1484,11 @@ fn rescue_text_tool_calls(text: &str) -> Vec<ToolCall> {
     calls
 }
 
-/// Merge multiple edit_file calls targeting the same file into a single multi-edit call.
-/// The model often generates 2+ separate edit_file(file, old, new) for the same file;
-/// we merge them into one edit_file(file, edits=[...]) before execution.
 /// Merge multiple edit_file calls on the same file into one multi-edit call.
-/// Returns the ids of calls that were merged away (removed from the vec) — the caller
-/// MUST emit synthetic `TurnEvent::ToolCallResult` for each of these ids, otherwise the
-/// TUI sees orphan AssistantWithToolCalls entries (started but never completed) and
-/// keeps spinning an in-flight icon forever (2026-04-13 "edit 完成 spinner 还在转" bug).
+/// The model often generates 2+ separate edit_file(file, old, new) for the same file;
+/// we merge them into one edit_file(file, edits=[...]) before execution and before
+/// the assistant tool-call message is written into conversation history.
+/// Returns the ids of calls that were merged away.
 fn merge_edit_calls(calls: &mut Vec<ToolCall>) -> Vec<String> {
     use std::collections::HashMap;
 
@@ -1366,40 +1595,48 @@ mod loop_hash_tests {
         let a = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":60}"#,
+            None,
         );
         let b = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":100,"limit":60}"#,
+            None,
         );
         assert_ne!(a, b, "offsets 1 vs 100 must hash differently");
 
         let c = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":60}"#,
+            None,
         );
         let d = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":120}"#,
+            None,
         );
         assert_ne!(c, d, "limit 60 vs 120 must hash differently");
 
         let e = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":60}"#,
+            None,
         );
         let f = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":60}"#,
+            None,
         );
         assert_eq!(e, f, "identical args must hash identically");
 
         let g = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":60}"#,
+            None,
         );
         let h = loop_args_hash(
             "read_file",
             r#"{"file_path":"/b.rs","offset":1,"limit":60}"#,
+            None,
         );
         assert_ne!(g, h, "different files must hash differently");
     }
@@ -1408,8 +1645,12 @@ mod loop_hash_tests {
     fn missing_offset_and_limit_normalize_to_zero() {
         // `{path}` and `{path, offset:0, limit:0}` must hash the same — otherwise
         // the model can evade the loop guard just by toggling the field's presence.
-        let bare = loop_args_hash("read_file", r#"{"file_path":"/a.rs"}"#);
-        let zeros = loop_args_hash("read_file", r#"{"file_path":"/a.rs","offset":0,"limit":0}"#);
+        let bare = loop_args_hash("read_file", r#"{"file_path":"/a.rs"}"#, None);
+        let zeros = loop_args_hash(
+            "read_file",
+            r#"{"file_path":"/a.rs","offset":0,"limit":0}"#,
+            None,
+        );
         assert_eq!(bare, zeros);
     }
 
@@ -1417,12 +1658,12 @@ mod loop_hash_tests {
     fn other_tools_hash_full_args() {
         // Non-read tools keep full-args hashing so changing any field (path,
         // pattern, command) is correctly treated as a different call.
-        let a = loop_args_hash("grep", r#"{"pattern":"foo","path":"/x"}"#);
-        let b = loop_args_hash("grep", r#"{"pattern":"foo","path":"/y"}"#);
+        let a = loop_args_hash("grep", r#"{"pattern":"foo","path":"/x"}"#, None);
+        let b = loop_args_hash("grep", r#"{"pattern":"foo","path":"/y"}"#, None);
         assert_ne!(a, b);
 
-        let s1 = loop_args_hash("bash", r#"{"command":"ls"}"#);
-        let s2 = loop_args_hash("bash", r#"{"command":"ls"}"#);
+        let s1 = loop_args_hash("bash", r#"{"command":"ls"}"#, None);
+        let s2 = loop_args_hash("bash", r#"{"command":"ls"}"#, None);
         assert_eq!(s1, s2);
     }
 
@@ -1430,12 +1671,12 @@ mod loop_hash_tests {
     fn region_key_buckets_are_per_file() {
         // Same file, same bucket regardless of how offset rounds down.
         let a = read_region_key(
-            "render.rs",
             r#"{"file_path":"/x/render.rs","offset":100,"limit":50}"#,
+            None,
         );
         let b = read_region_key(
-            "render.rs",
             r#"{"file_path":"/x/render.rs","offset":130,"limit":50}"#,
+            None,
         );
         assert_eq!(
             a,
@@ -1446,23 +1687,69 @@ mod loop_hash_tests {
 
         // Jump by one full bucket → different key.
         let far = read_region_key(
-            "render.rs",
             &format!(
                 r#"{{"file_path":"/x/render.rs","offset":{},"limit":50}}"#,
                 READ_REGION_BUCKET + 200
             ),
+            None,
         );
         assert_ne!(a, far, "offsets across bucket boundaries must differ");
 
         // Whole-file read and `offset=0` both normalize to bucket 0.
-        let full = read_region_key("render.rs", r#"{"file_path":"/x/render.rs"}"#);
-        let zero = read_region_key("render.rs", r#"{"file_path":"/x/render.rs","offset":0}"#);
+        let full = read_region_key(r#"{"file_path":"/x/render.rs"}"#, None);
+        let zero = read_region_key(r#"{"file_path":"/x/render.rs","offset":0}"#, None);
         assert_eq!(full, zero);
         assert_eq!(full.1, 0);
 
         // Different files are different keys even at the same offset bucket.
-        let other = read_region_key("mod.rs", r#"{"file_path":"/x/mod.rs","offset":100}"#);
+        let other = read_region_key(r#"{"file_path":"/x/mod.rs","offset":100}"#, None);
         assert_ne!(a, other);
+    }
+
+    #[test]
+    fn read_file_hash_canonicalizes_relative_paths_with_working_dir() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("src/lib.rs");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "fn lib() {}\n").unwrap();
+
+        let rel = loop_args_hash(
+            "read_file",
+            r#"{"file_path":"src/lib.rs","offset":0,"limit":20}"#,
+            Some(dir.path()),
+        );
+        let abs = loop_args_hash(
+            "read_file",
+            &format!(
+                r#"{{"file_path":"{}","offset":0,"limit":20}}"#,
+                file.display()
+            ),
+            Some(dir.path()),
+        );
+
+        assert_eq!(rel, abs, "relative and absolute path to same file must collapse");
+    }
+
+    #[test]
+    fn region_key_distinguishes_same_basename_in_different_dirs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = dir.path().join("a/mod.rs");
+        let b = dir.path().join("b/mod.rs");
+        std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+        std::fs::write(&a, "mod a;\n").unwrap();
+        std::fs::write(&b, "mod b;\n").unwrap();
+
+        let key_a = read_region_key(
+            r#"{"file_path":"a/mod.rs","offset":100,"limit":50}"#,
+            Some(dir.path()),
+        );
+        let key_b = read_region_key(
+            r#"{"file_path":"b/mod.rs","offset":100,"limit":50}"#,
+            Some(dir.path()),
+        );
+
+        assert_ne!(key_a, key_b, "same basename in different dirs must not share a read bucket");
     }
 
     #[test]
@@ -1470,8 +1757,8 @@ mod loop_hash_tests {
         // Garbage in → bucket 0 (same as no-offset), so at worst we over-count
         // a single bucket and the model gets a helpful block message instead
         // of a mis-routed one.
-        let bad = read_region_key("x.rs", "not json");
-        assert_eq!(bad, ("x.rs".to_string(), 0));
+        let bad = read_region_key("not json", None);
+        assert_eq!(bad, ("<malformed>".to_string(), 0));
     }
 
     #[test]
@@ -1479,12 +1766,12 @@ mod loop_hash_tests {
         // If args aren't valid JSON or lack file_path, still produce a stable
         // hash from the raw string so the loop detector at least collapses
         // exact duplicate bad calls.
-        let a = loop_args_hash("read_file", "not json at all");
-        let b = loop_args_hash("read_file", "not json at all");
+        let a = loop_args_hash("read_file", "not json at all", None);
+        let b = loop_args_hash("read_file", "not json at all", None);
         assert_eq!(a, b);
 
-        let c = loop_args_hash("read_file", r#"{"no_file_path":"oops"}"#);
-        let d = loop_args_hash("read_file", r#"{"no_file_path":"oops"}"#);
+        let c = loop_args_hash("read_file", r#"{"no_file_path":"oops"}"#, None);
+        let d = loop_args_hash("read_file", r#"{"no_file_path":"oops"}"#, None);
         assert_eq!(c, d);
 
         assert_ne!(a, c, "different malformed inputs still differ");

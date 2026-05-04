@@ -19,7 +19,7 @@ use atomcode_core::agent::{AgentCommand, AgentEvent, AgentLoop};
 use atomcode_core::config::provider::{default_context_window_for, ProviderConfig};
 use atomcode_core::config::Config;
 use atomcode_core::conversation::Conversation;
-use atomcode_core::mcp::{merge_stdio_mcp_server_into_json_file, McpRegistry, register_mcp_tools};
+use atomcode_core::mcp::{merge_stdio_mcp_server_into_json_file, register_mcp_tools, McpRegistry};
 use atomcode_core::provider::{create_provider, unavailable_provider};
 use atomcode_core::session::SessionManager;
 use atomcode_core::tool::bash::BashTool;
@@ -33,7 +33,9 @@ use atomcode_core::tool::search_replace::SearchReplaceTool;
 use atomcode_core::tool::web_fetch::WebFetchTool;
 use atomcode_core::tool::web_search::WebSearchTool;
 use atomcode_core::tool::write::WriteFileTool;
+use atomcode_core::tool::diagnostics::DiagnosticsTool;
 use atomcode_core::tool::{ToolContext, ToolRegistry};
+use atomcode_core::lsp::manager::build_lsp_manager;
 
 use atomcode_core::auth;
 use atomcode_telemetry::{
@@ -91,6 +93,16 @@ fn truncate_log_line(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// True if `--dev` is present in argv. Used to skip every auto-update
+/// path (pre-parse `apply_pending_upgrade`, sync stage+apply, and the
+/// post-parse detached stager). Scanned manually because two of those
+/// paths run before clap touches argv. The flag is also declared on
+/// `Cli` so `clap::Parser` accepts it without erroring after the early
+/// scan.
+fn is_dev_mode() -> bool {
+    std::env::args().skip(1).any(|a| a == "--dev")
+}
+
 /// True when the currently-running binary's filename ends in `.bak`.
 /// `self_update::replace_binary` renames the previous version to
 /// `atomcode.bak` (or `atomcode.exe.bak`) during an upgrade so the user
@@ -127,6 +139,9 @@ fn is_running_as_backup() -> bool {
 /// in main(), and we need to decide before any slower setup happens.
 fn should_try_sync_upgrade() -> bool {
     if is_running_as_backup() {
+        return false;
+    }
+    if is_dev_mode() {
         return false;
     }
 
@@ -403,6 +418,14 @@ struct Cli {
     #[arg(long, value_name = "N")]
     reflection_cadence: Option<usize>,
 
+    /// Disable auto-update for this launch. Skips applying any staged
+    /// upgrade, skips the sync stage+apply on startup, and skips the
+    /// detached background stager. Use during local development so a
+    /// fresh `cargo run` build isn't silently overwritten by the
+    /// released binary.
+    #[arg(long)]
+    dev: bool,
+
     /// Comma-separated list of tool names to exclude from the registry.
     /// Use this to disable tools that are useless or harmful in a particular
     /// environment — e.g. `--disable-tools bash,web_fetch` for SWE-bench eval
@@ -447,11 +470,60 @@ enum Commands {
     /// Manage MCP server entries in `.mcp.json` (similar to `claude mcp add`)
     #[command(subcommand)]
     Mcp(McpCli),
+    /// Start the HTTP daemon for IDE integration (VS Code extension connects to this)
+    Daemon {
+        /// Port to listen on (default: 13456)
+        #[arg(long, default_value = "13456")]
+        port: u16,
+    },
     /// Telemetry controls
     Telemetry {
         #[command(subcommand)]
         action: TelemetryAction,
     },
+    /// Manage skill/command plugins (mirrors `claude plugin ...`).
+    /// Operates on `~/.atomcode/plugins/` shared with the TUI's `/plugin`
+    /// slash command — anything installed via either path is visible to both.
+    #[command(subcommand)]
+    Plugin(PluginCli),
+}
+
+#[derive(Subcommand)]
+enum PluginCli {
+    /// Marketplace registry operations (add/remove/update/list).
+    #[command(subcommand)]
+    Marketplace(MarketplaceCli),
+    /// Install a plugin from a registered marketplace.
+    /// Spec format: `<plugin>@<marketplace>` (matches the slash command).
+    Install {
+        /// e.g. `ascend-model-agent-plugin@ascend-model-agent-plugin`
+        spec: String,
+    },
+    /// Uninstall a previously-installed plugin (does not touch its marketplace).
+    Uninstall {
+        /// e.g. `ascend-model-agent-plugin@ascend-model-agent-plugin`
+        spec: String,
+    },
+    /// List installed plugins.
+    List,
+}
+
+#[derive(Subcommand)]
+enum MarketplaceCli {
+    /// Clone a marketplace git repo and register it locally.
+    Add {
+        /// Git URL (https or ssh) of a marketplace repo.
+        url: String,
+    },
+    /// Drop a registered marketplace. Refuses if any plugin still installed.
+    Remove {
+        /// Marketplace name (the key shown by `marketplace list`).
+        name: String,
+    },
+    /// Re-pull a registered marketplace and refresh its plugin index.
+    Update { name: String },
+    /// List registered marketplaces.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -538,6 +610,10 @@ async fn main() {
     // still reachable from a `.bak` launch is the explicit `/upgrade`
     // slash command inside the TUI — that's user-initiated and fine.
     let is_backup = is_running_as_backup();
+    let dev_mode = is_dev_mode();
+    if dev_mode {
+        eprintln!("[dev] auto-update disabled");
+    }
 
     // Bootstrap: if a prior session staged an upgrade, apply it NOW — before
     // we spin up tokio, the TUI, or any other heavy state. On success we
@@ -546,7 +622,7 @@ async fn main() {
     // normal. On failure we log and carry on with the current binary; the
     // circuit-breaker in `apply_pending_upgrade` ensures a broken release
     // can't wedge this loop indefinitely.
-    if !is_backup {
+    if !is_backup && !dev_mode {
         // Capture current version BEFORE applying upgrade, so we can pass it to the re-exec'd child
         let current_version = format!("v{}", env!("CARGO_PKG_VERSION"));
         match atomcode_core::self_update::apply_pending_upgrade() {
@@ -629,7 +705,7 @@ async fn run() -> Result<i32> {
     } else {
         Default::default()
     };
-    let atomcode_dir = dirs::home_dir().unwrap_or_default().join(".atomcode");
+    let atomcode_dir = Config::config_dir();
     let cli_override = CliOverride {
         disabled: cli.no_telemetry,
     };
@@ -683,10 +759,11 @@ async fn run() -> Result<i32> {
                 let repo = atomcode_core::telemetry_bootstrap::detect_repo_origin(
                     &std::env::current_dir().unwrap_or_default(),
                 );
-                let account_id = auth::get_stored_auth().map(|a| a.user.id.to_string());
+                telemetry.set_account_id(
+                    auth::get_stored_auth().map(|a| a.user.id.to_string()),
+                );
                 let scope_ctx = CurrentContext {
                     repo_origin: Some(repo),
-                    account_id,
                     mode: Some(SessionMode::Headless),
                     ..CurrentContext::current()
                 };
@@ -696,12 +773,16 @@ async fn run() -> Result<i32> {
                     match result {
                         Ok(report) => {
                             print!("{}", report);
-                            telemetry.shutdown(std::time::Duration::from_millis(500)).await;
+                            telemetry
+                                .shutdown(std::time::Duration::from_millis(500))
+                                .await;
                             Ok::<i32, anyhow::Error>(0)
                         }
                         Err(e) => {
                             eprintln!("codingplan failed: {:#}", e);
-                            telemetry.shutdown(std::time::Duration::from_millis(500)).await;
+                            telemetry
+                                .shutdown(std::time::Duration::from_millis(500))
+                                .await;
                             Ok(1)
                         }
                     }
@@ -737,15 +818,49 @@ async fn run() -> Result<i32> {
                     }
                 }
             }
+            Commands::Daemon { port } => {
+                HEADLESS_MODE.store(true, Ordering::Relaxed);
+                eprintln!("Starting AtomCode daemon on port {}...", port);
+                eprintln!("Press Ctrl+C to stop.");
+                // Re-exec into the atomcode-daemon binary with matching port.
+                // This keeps the daemon as a separate compilation unit while
+                // providing a user-friendly `atomcode daemon` subcommand.
+                let daemon_bin = std::env::current_exe().ok().and_then(|p| {
+                    let dir = p.parent()?;
+                    let daemon = dir.join("atomcode-daemon");
+                    if daemon.exists() {
+                        Some(daemon)
+                    } else {
+                        None
+                    }
+                });
+                match daemon_bin {
+                    Some(bin) => {
+                        let status = std::process::Command::new(bin)
+                            .arg("--port")
+                            .arg(port.to_string())
+                            .status()
+                            .context("Failed to start atomcode-daemon")?;
+                        return Ok(if status.success() { 0 } else { 1 });
+                    }
+                    None => {
+                        eprintln!("Error: atomcode-daemon binary not found next to atomcode.");
+                        eprintln!("Make sure both binaries are installed together.");
+                        return Ok(1);
+                    }
+                }
+            }
             Commands::Telemetry { action } => {
                 HEADLESS_MODE.store(true, Ordering::Relaxed);
-                let config_file_path = atomcode_dir.join("config.toml");
+                let config_file_path = Config::default_path();
                 match action {
                     TelemetryAction::Status => {
                         telemetry_cmd::status(&atomcode_dir, &telemetry_cfg)?
                     }
                     TelemetryAction::Enable => telemetry_cmd::enable(&config_file_path)?,
-                    TelemetryAction::Disable => telemetry_cmd::disable(&config_file_path, &telemetry).await?,
+                    TelemetryAction::Disable => {
+                        telemetry_cmd::disable(&config_file_path, &telemetry).await?
+                    }
                     TelemetryAction::Dump { last, pretty } => {
                         telemetry_cmd::dump(&atomcode_dir, last, pretty)?
                     }
@@ -754,7 +869,12 @@ async fn run() -> Result<i32> {
                 return Ok(0);
             }
             other => {
-                return handle_command(other).await.map(|_| 0);
+                let result = handle_command(other, &telemetry).await.map(|_| 0);
+                // Flush any events emitted by the subcommand (e.g. login_success)
+                // before the process exits. Bounded by the same 500ms budget as
+                // other exit paths.
+                telemetry.shutdown(std::time::Duration::from_millis(500)).await;
+                return result;
             }
         }
     }
@@ -775,6 +895,8 @@ async fn run() -> Result<i32> {
                 auto_update: true,
                 reflection_cadence: 7,
                 telemetry: Default::default(),
+                lsp: Default::default(),
+                auto_commit: false,
             }
         })
     } else {
@@ -788,6 +910,8 @@ async fn run() -> Result<i32> {
             auto_update: true,
             reflection_cadence: 7,
             telemetry: Default::default(),
+            lsp: Default::default(),
+            auto_commit: false,
         }
     };
 
@@ -811,6 +935,9 @@ async fn run() -> Result<i32> {
                 thinking_type: None,
                 thinking_keep: None,
                 reasoning_history: None,
+                thinking_enabled: None,
+                thinking_budget: None,
+                skip_tls_verify: false,
                 ephemeral: false,
             },
             String::new(),
@@ -909,21 +1036,50 @@ async fn run() -> Result<i32> {
     let enabled = |name: &str| !disabled_tools.contains(name);
 
     let mut tool_registry = ToolRegistry::new();
-    if enabled("read_file")      { tool_registry.register_sync(Box::new(ReadFileTool)); }
-    if enabled("write_file")     { tool_registry.register_sync(Box::new(WriteFileTool)); }
-    if enabled("edit_file")      { tool_registry.register_sync(Box::new(EditFileTool)); }
-    if enabled("bash")           { tool_registry.register_sync(Box::new(BashTool)); }
-    if enabled("change_dir")     { tool_registry.register_sync(Box::new(CdTool)); }
-    if enabled("grep")           { tool_registry.register_sync(Box::new(GrepTool)); }
-    if enabled("glob")           { tool_registry.register_sync(Box::new(GlobTool)); }
-    if enabled("list_directory") { tool_registry.register_sync(Box::new(ListDirTool)); }
-    if enabled("web_search")     { tool_registry.register_sync(Box::new(WebSearchTool)); }
-    if enabled("web_fetch")      { tool_registry.register_sync(Box::new(WebFetchTool)); }
-    if enabled("search_replace") { tool_registry.register_sync(Box::new(SearchReplaceTool)); }
+    if enabled("read_file") {
+        tool_registry.register_sync(Box::new(ReadFileTool));
+    }
+    if enabled("write_file") {
+        tool_registry.register_sync(Box::new(WriteFileTool));
+    }
+    if enabled("edit_file") {
+        tool_registry.register_sync(Box::new(EditFileTool));
+    }
+    if enabled("bash") {
+        tool_registry.register_sync(Box::new(BashTool));
+    }
+    // change_dir is opt-in: weak models (e.g. deepseek-v4-flash) repeatedly
+    // emit empty `arguments: {}` for it, looping the same broken call until
+    // the identical-args guard blocks it. Bash with `cd` already covers the
+    // legitimate use case (atomcode tracks `cd` in bash and mutates
+    // `working_dir` accordingly), and `/cd` lets the user switch manually.
+    // Set ATOMCODE_ENABLE_CD=1 to re-expose the tool to the LLM.
+    if enabled("change_dir") && std::env::var("ATOMCODE_ENABLE_CD").is_ok() {
+        tool_registry.register_sync(Box::new(CdTool));
+    }
+    if enabled("grep") {
+        tool_registry.register_sync(Box::new(GrepTool));
+    }
+    if enabled("glob") {
+        tool_registry.register_sync(Box::new(GlobTool));
+    }
+    if enabled("list_directory") {
+        tool_registry.register_sync(Box::new(ListDirTool));
+    }
+    if enabled("web_search") {
+        tool_registry.register_sync(Box::new(WebSearchTool));
+    }
+    if enabled("web_fetch") {
+        tool_registry.register_sync(Box::new(WebFetchTool));
+    }
+    if enabled("search_replace") {
+        tool_registry.register_sync(Box::new(SearchReplaceTool));
+    }
 
     // Determine if we're running in headless mode BEFORE loading MCP.
     // Headless mode requires MCP tools immediately; TUI can load them in background.
-    let is_headless = cli.prompt.is_some() || cli.prompt_file.is_some() || fixissue_prompt.is_some();
+    let is_headless =
+        cli.prompt.is_some() || cli.prompt_file.is_some() || fixissue_prompt.is_some();
 
     // Load MCP tools from .mcp.json (project) and ~/.atomcode/mcp.json (user).
     // For TUI mode, start connections in background to avoid blocking startup.
@@ -952,26 +1108,39 @@ async fn run() -> Result<i32> {
         (Some(mcp_registry), Some(rx))
     };
 
-    // Pass the already-initialized telemetry handle into ToolContext.
-    let tool_context =
-        ToolContext::with_telemetry(working_dir.clone(), "default", telemetry.clone());
+    // Build LSP manager from config and inject into ToolContext.
+    let lsp_manager = build_lsp_manager(&config.lsp, &working_dir);
+    if lsp_manager.is_some() && enabled("diagnostics") {
+        tool_registry.register_sync(Box::new(DiagnosticsTool));
+    }
 
-    // Auto-continue the latest session for this working directory.
-    // Same behavior as Claude Code: re-entering a project resumes where you left off.
-    // Use --new to force a fresh session.
-    let session_to_continue = {
+    // Pass the already-initialized telemetry handle into ToolContext.
+    let mut tool_context =
+        ToolContext::with_telemetry(working_dir.clone(), "default", telemetry.clone());
+    tool_context.lsp = lsp_manager;
+
+    // Continue the previous session only when the user explicitly opts
+    // in via `-c` / `--continue`. Bare `atomcode` starts a fresh
+    // session — no auto-resume, no scrollback replay. Users who want to
+    // pick a specific older session can still use `/resume` inside the
+    // TUI.
+    let session_to_continue = if cli.continue_last {
         let session_manager = SessionManager::new(&working_dir);
         match session_manager.latest() {
             Ok(Some(session)) => Some(session),
             _ => None,
         }
+    } else {
+        None
     };
 
-    // Start with a fresh conversation each session.
-    // Previous session context is injected via build_previous_session_context()
-    // from the saved history file — no need to load raw messages.
-    // Loading raw messages caused: old model's tool_call format incompatibility,
-    // stale file paths from old working directories, and 100+ message context pollution.
+    // Start with a fresh conversation each session. The TUI replays
+    // `session_to_continue` (when present) into scrollback for visual
+    // continuity, but the agent's model context starts empty —
+    // re-injecting raw messages caused old tool_call format
+    // incompatibilities, stale file paths from old working dirs, and
+    // 100+ message context pollution. Users who want full model-side
+    // restoration use the `/resume` slash command.
     let conversation = Conversation::new();
 
     let (mut agent_loop, agent_handle) = AgentLoop::new(
@@ -1013,16 +1182,17 @@ async fn run() -> Result<i32> {
         }
     };
 
-    // Build the session-scope context: repo_origin, account_id, mode.
-    // session_id is now managed on Telemetry directly via set_session_id().
-    // account_id is seeded from stored auth so events from this session are
-    // correlated to the user even before any explicit login action this run.
+    // Build the session-scope context: repo_origin, mode.
+    // session_id and account_id are managed on Telemetry directly via
+    // set_session_id() / set_account_id(). Seed account_id from stored auth so
+    // events from this session correlate to the user even before any explicit
+    // login action this run; login()/logout() update it later as needed.
     // mode: Headless when a prompt is supplied (-p / --prompt-file / fixissue);
     //       Tui when the user launches the interactive terminal UI.
     let repo = atomcode_core::telemetry_bootstrap::detect_repo_origin(
         &std::env::current_dir().unwrap_or_else(|_| working_dir.clone()),
     );
-    let account_id = auth::get_stored_auth().map(|a| a.user.id.to_string());
+    telemetry.set_account_id(auth::get_stored_auth().map(|a| a.user.id.to_string()));
     let session_mode = if effective_prompt.is_some() {
         SessionMode::Headless
     } else {
@@ -1038,7 +1208,6 @@ async fn run() -> Result<i32> {
     }
     let scope_ctx = CurrentContext {
         repo_origin: Some(repo),
-        account_id,
         mode: Some(session_mode),
         ..CurrentContext::current()
     };
@@ -1107,7 +1276,7 @@ async fn run() -> Result<i32> {
             // the user hasn't opted out via `auto_update = false` AND we're not
             // running as `atomcode.bak` (backup should stay pinned; see the
             // `is_running_as_backup` guard up top).
-            if config.auto_update && !is_running_as_backup() {
+            if config.auto_update && !is_running_as_backup() && !cli.dev {
                 spawn_detached_upgrade_prep();
             }
 
@@ -1183,6 +1352,12 @@ async fn run_headless(
                 print!("{}", text);
                 io::stdout().flush()?;
             }
+            AgentEvent::ReasoningDelta(text) => {
+                // In CLI verbose mode, show reasoning/thinking content
+                if verbose {
+                    eprintln!("[thinking] {}", text);
+                }
+            }
             AgentEvent::ToolCallStreaming { name, hint } => {
                 if verbose {
                     let detail = if hint.is_empty() {
@@ -1201,6 +1376,11 @@ async fn run_headless(
                 if verbose {
                     let args = truncate_log_line(&arguments, 200);
                     eprintln!("[tool→ {} args={}]", name, args);
+                }
+            }
+            AgentEvent::ToolOutputChunk { call_id: _, chunk } => {
+                if verbose {
+                    eprint!("{}", chunk);
                 }
             }
             AgentEvent::ToolCallResult {
@@ -1320,7 +1500,12 @@ async fn run_headless(
                     eprintln!("[sub-agent] {} {}", file, status);
                 }
             }
-            AgentEvent::BackgroundComplete { summary, files_edited, turns, success } => {
+            AgentEvent::BackgroundComplete {
+                summary,
+                files_edited,
+                turns,
+                success,
+            } => {
                 let status = if success { "ok" } else { "fail" };
                 eprintln!("[background {} turns={}] {}", status, turns, summary);
                 if verbose && !files_edited.is_empty() {
@@ -1339,7 +1524,7 @@ async fn run_headless(
 }
 
 /// Handle subcommands (login, logout, status)
-async fn handle_command(cmd: Commands) -> Result<()> {
+async fn handle_command(cmd: Commands, telemetry: &std::sync::Arc<Telemetry>) -> Result<()> {
     // Subcommands never enter TUI, so tell the panic hook to skip terminal
     // cleanup — otherwise `disable_raw_mode` panics on Windows with
     // "initial console mode not set" because raw mode was never enabled.
@@ -1347,15 +1532,17 @@ async fn handle_command(cmd: Commands) -> Result<()> {
 
     match cmd {
         Commands::Login => {
-            // handle_command is for the standalone `atomcode login` exit path —
-            // no telemetry handle available here; login_success is not emitted.
-            let auth = auth::login(None)?;
+            // Pass the telemetry handle through so login() can both stamp the
+            // handle's account_id AND emit login_success. The caller flushes
+            // telemetry on return so the event actually leaves the process.
+            let auth = auth::login(Some(telemetry))?;
             auth::save_auth(&auth)?;
             println!("  Login successful! You can now use AtomCode.");
             Ok(())
         }
         Commands::Logout => {
             auth::logout()?;
+            telemetry.set_account_id(None);
             println!("  You have been logged out.");
             Ok(())
         }
@@ -1391,6 +1578,10 @@ async fn handle_command(cmd: Commands) -> Result<()> {
         Commands::Telemetry { .. } => {
             unreachable!("Telemetry is handled inline in run() before handle_command")
         }
+        Commands::Daemon { .. } => {
+            unreachable!("Daemon is handled inline in run() before handle_command")
+        }
+        Commands::Plugin(sub) => handle_plugin_cli(sub),
         Commands::Mcp(McpCli::Add {
             name,
             command,
@@ -1399,8 +1590,7 @@ async fn handle_command(cmd: Commands) -> Result<()> {
         }) => {
             let base = resolve_working_dir(dir);
             let path = if global {
-                let home = dirs::home_dir().context("Cannot resolve home directory for --global")?;
-                home.join(".atomcode").join("mcp.json")
+                Config::config_dir().join("mcp.json")
             } else {
                 base.join(".mcp.json")
             };
@@ -1420,6 +1610,97 @@ async fn handle_command(cmd: Commands) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Dispatch `atomcode plugin ...` subcommands. Each branch calls the same
+/// `atomcode_core::plugin::*` API the TUI's `/plugin` slash command uses, so
+/// CLI installs and TUI installs share state under `~/.atomcode/plugins/`.
+fn handle_plugin_cli(sub: PluginCli) -> Result<()> {
+    use atomcode_core::plugin::{installer, marketplace};
+    match sub {
+        PluginCli::Marketplace(MarketplaceCli::Add { url }) => {
+            let info = marketplace::add_marketplace(&url)
+                .map_err(|e| anyhow::anyhow!("add marketplace: {:#}", e))?;
+            println!(
+                "  marketplace `{}` added at {} ({} plugins)",
+                info.name,
+                &info.git_commit[..7.min(info.git_commit.len())],
+                info.plugins.len()
+            );
+            Ok(())
+        }
+        PluginCli::Marketplace(MarketplaceCli::Remove { name }) => {
+            marketplace::remove_marketplace(&name)
+                .map_err(|e| anyhow::anyhow!("remove marketplace: {:#}", e))?;
+            println!("  marketplace `{}` removed", name);
+            Ok(())
+        }
+        PluginCli::Marketplace(MarketplaceCli::Update { name }) => {
+            let info = marketplace::update_marketplace(&name)
+                .map_err(|e| anyhow::anyhow!("update marketplace: {:#}", e))?;
+            println!(
+                "  marketplace `{}` updated to {}",
+                info.name,
+                &info.git_commit[..7.min(info.git_commit.len())]
+            );
+            Ok(())
+        }
+        PluginCli::Marketplace(MarketplaceCli::List) => {
+            let items = marketplace::list_marketplaces()?;
+            if items.is_empty() {
+                println!("  no marketplaces registered");
+            } else {
+                for m in items {
+                    println!(
+                        "  {}  {}  {}  ({} plugins)",
+                        m.name,
+                        m.source,
+                        &m.git_commit[..7.min(m.git_commit.len())],
+                        m.plugins.len()
+                    );
+                }
+            }
+            Ok(())
+        }
+        PluginCli::Install { spec } => {
+            let (plugin, mp) = parse_plugin_spec(&spec)?;
+            let info = installer::install(&plugin, &mp)
+                .map_err(|e| anyhow::anyhow!("install: {:#}", e))?;
+            println!("  installed `{}@{}`", info.plugin, info.marketplace);
+            Ok(())
+        }
+        PluginCli::Uninstall { spec } => {
+            let (plugin, mp) = parse_plugin_spec(&spec)?;
+            installer::uninstall(&plugin, &mp)
+                .map_err(|e| anyhow::anyhow!("uninstall: {:#}", e))?;
+            println!("  uninstalled `{}@{}`", plugin, mp);
+            Ok(())
+        }
+        PluginCli::List => {
+            let items = installer::list_installed()?;
+            if items.is_empty() {
+                println!("  no installed plugins");
+            } else {
+                for p in items {
+                    println!("  {}@{}  {}", p.plugin, p.marketplace, p.plugin_dir);
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Split `<plugin>@<marketplace>` into its two parts. Reject empty halves
+/// up front so we surface a single clean error instead of letting the
+/// installer reject `""` later with a confusing "not found" message.
+fn parse_plugin_spec(s: &str) -> Result<(String, String)> {
+    let (plugin, mp) = s
+        .split_once('@')
+        .ok_or_else(|| anyhow::anyhow!("expected <plugin>@<marketplace>, got `{}`", s))?;
+    if plugin.trim().is_empty() || mp.trim().is_empty() {
+        anyhow::bail!("plugin/marketplace name must not be empty in `{}`", s);
+    }
+    Ok((plugin.trim().to_string(), mp.trim().to_string()))
 }
 
 /// CLI (non-TUI) upgrade driver — prints progress to stdout and
@@ -1538,6 +1819,8 @@ fn run_codingplan_core(
             reflection_cadence: 7,
             notifications: Default::default(),
             telemetry: Default::default(),
+            lsp: Default::default(),
+            auto_commit: false,
         },
     };
 
@@ -1571,7 +1854,7 @@ fn install_panic_hook(telemetry: std::sync::Arc<atomcode_telemetry::Telemetry>) 
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore_terminal_if_tui();
-        let home = dirs::home_dir();
+        let home = atomcode_core::tool::real_home_dir();
         let cwd = std::env::current_dir().ok();
         let loc = info
             .location()

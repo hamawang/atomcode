@@ -102,12 +102,12 @@ impl Tool for BashTool {
     fn approval(&self, args: &str) -> ApprovalRequirement {
         let parsed = match serde_json::from_str::<BashArgs>(args) {
             Ok(p) => p,
-            Err(_) => {
-                // Fail-closed: unparseable args require approval.
-                return ApprovalRequirement::RequireApproval(
-                    "Could not parse bash arguments for safety check.".to_string(),
-                );
-            }
+            // Unparseable args (e.g. weak model sends `{}` or omits `command`)
+            // can't be destructive — `execute()` rejects them with a tool
+            // error before any shell runs. Prompting here surfaces a useless
+            // `Bash()` confirmation with no command to inspect; auto-approve
+            // and let the executor return the parse error to the model.
+            Err(_) => return ApprovalRequirement::AutoApprove,
         };
         if let Some(reason) = check_destructive_command(&parsed.command) {
             return ApprovalRequirement::RequireApproval(reason);
@@ -166,7 +166,7 @@ impl Tool for BashTool {
                     let resolved = if new_dir.starts_with('/') {
                         std::path::PathBuf::from(&new_dir)
                     } else if new_dir.starts_with('~') {
-                        dirs::home_dir()
+                        super::real_home_dir()
                             .map(|h| h.join(new_dir.strip_prefix("~/").unwrap_or(&new_dir[1..])))
                             .unwrap_or_else(|| std::path::PathBuf::from(&new_dir))
                     } else {
@@ -340,7 +340,13 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
 
     #[cfg(not(target_os = "windows"))]
     let mut child = {
+        #[cfg(not(target_env = "ohos"))]
         let mut cmd = Command::new("bash");
+        #[cfg(target_env = "ohos")]
+        let mut cmd = Command::new("sh");
+        // bash does not exist on ohos
+        // use sh (mksh)
+
         cmd.arg("-c")
             .arg(&parsed.command)
             .current_dir(&wd)
@@ -399,6 +405,21 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
     let has_any_output = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let has_out_1 = has_any_output.clone();
     let has_out_2 = has_any_output.clone();
+
+    // Clone event sender for streaming output (if available)
+    let event_tx = ctx.event_tx.clone();
+    let call_id = ctx.current_call_id.clone();
+
+    // Helper to send output chunk event
+    let send_chunk = |chunk: &str| {
+        if let (Some(tx), Some(id)) = (&event_tx, &call_id) {
+            let _ = tx.send(crate::turn::event::TurnEvent::ToolOutputChunk {
+                call_id: id.clone(),
+                chunk: chunk.to_string(),
+            });
+        }
+    };
+
     let result = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
         let (_, _) = tokio::join!(
             async {
@@ -407,8 +428,11 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
                     match tokio::time::timeout(idle_timeout, stdout.read(&mut buf)).await {
                         Ok(Ok(0)) => break,
                         Ok(Ok(n)) => {
+                            let chunk = String::from_utf8_lossy(&buf[..n]).to_string();
                             stdout_buf.extend_from_slice(&buf[..n]);
                             has_out_1.store(true, std::sync::atomic::Ordering::Relaxed);
+                            // Send real-time output chunk
+                            send_chunk(&chunk);
                         }
                         Ok(Err(_)) => break,
                         Err(_) => {
@@ -426,8 +450,11 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
                     match tokio::time::timeout(idle_timeout, stderr.read(&mut buf)).await {
                         Ok(Ok(0)) => break,
                         Ok(Ok(n)) => {
+                            let chunk = String::from_utf8_lossy(&buf[..n]).to_string();
                             stderr_buf.extend_from_slice(&buf[..n]);
                             has_out_2.store(true, std::sync::atomic::Ordering::Relaxed);
+                            // Send real-time output chunk (stderr marked with prefix)
+                            send_chunk(&format!("[stderr] {}", chunk));
                         }
                         Ok(Err(_)) => break,
                         Err(_) => {
@@ -1335,7 +1362,7 @@ fn detect_cd_target(cmd: &str) -> Option<String> {
     }
     if trimmed == "cd" {
         // bare `cd` goes to $HOME
-        return dirs::home_dir().map(|h| h.to_string_lossy().to_string());
+        return super::real_home_dir().map(|h| h.to_string_lossy().to_string());
     }
     // Extract the path after `cd `, stopping at `&&`, `;`, `||`, `|`, or end.
     let after_cd = trimmed[3..].trim_start();
@@ -1343,7 +1370,7 @@ fn detect_cd_target(cmd: &str) -> Option<String> {
         .unwrap_or(after_cd.len());
     let path = after_cd[..end].trim().trim_matches('"').trim_matches('\'');
     if path.is_empty() {
-        return dirs::home_dir().map(|h| h.to_string_lossy().to_string());
+        return super::real_home_dir().map(|h| h.to_string_lossy().to_string());
     }
     Some(path.to_string())
 }
@@ -2349,6 +2376,29 @@ mod sanitize_tests {
 
         assert!(approval.is_none());
     }
+
+    // Regression: weak models occasionally send malformed bash args
+    // (`{}`, missing `command`, wrong type). We must NOT prompt — the
+    // UI would render `Bash()` with empty parens because format_tool_detail
+    // can't find a command to display. execute() rejects these args with
+    // a tool error before any shell runs, so AutoApprove is safe.
+    #[test]
+    fn bash_unparseable_args_auto_approve_to_avoid_empty_prompt() {
+        let cases = [
+            "{}",                          // missing required `command`
+            r#"{"foo":"bar"}"#,            // unknown key, no command
+            r#"{"command":null}"#,         // wrong type
+            "",                            // not JSON at all
+            "not json",                    // not JSON at all
+        ];
+        for args in cases {
+            assert!(
+                matches!(BashTool.approval(args), ApprovalRequirement::AutoApprove),
+                "args {args:?} should AutoApprove (executor will reject), \
+                 not trigger an empty Bash() prompt"
+            );
+        }
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────
@@ -2444,7 +2494,7 @@ fn approval_for_command_paths(
         }
         let expanded = if arg.starts_with('~') {
             // Expand ~/path
-            dirs::home_dir().map(|h| {
+            super::real_home_dir().map(|h| {
                 let rest = arg.strip_prefix('~').unwrap_or(arg);
                 let rest = rest.strip_prefix('/').unwrap_or(rest);
                 h.join(rest)

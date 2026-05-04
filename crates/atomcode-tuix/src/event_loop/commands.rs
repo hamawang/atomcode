@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use super::{save_and_reload, LoopCtx};
 use crate::modals::{DirPicker, IssueWizard, Modal, ModelPicker, ProviderWizard, SessionPicker};
 use crate::render::{Renderer, UiLine};
-use crate::state::UiState;
+use crate::state::{AgentMode, UiState};
 use anyhow::Result;
 use atomcode_core::agent::AgentCommand;
 use atomcode_core::config::provider::ProviderConfig;
@@ -39,6 +39,9 @@ fn build_oauth_provider() -> ProviderConfig {
         thinking_type: None,
         thinking_keep: None,
         reasoning_history: None,
+        thinking_enabled: None,
+        thinking_budget: None,
+        skip_tls_verify: false,
         ephemeral: false,
     }
 }
@@ -87,7 +90,47 @@ pub(super) fn execute_slash_command(
             ctx.agent.cmd_tx.send(AgentCommand::Shutdown).ok();
         }
         "help" => {
-            renderer.render(UiLine::CommandOutput(ctx.commands.help_text()));
+            if arg.trim() == "commands" {
+                let config_dir = Config::config_dir();
+                let cmds = ctx.custom_commands.list();
+                let mut out = String::from("  Custom commands:\n");
+                for cmd in &cmds {
+                    let source_label = if cmd.source.starts_with(&config_dir) {
+                        "global"
+                    } else {
+                        "project"
+                    };
+                    out.push_str(&format!(
+                        "    /{}  — {} ({})\n",
+                        cmd.name, cmd.description, source_label
+                    ));
+                }
+                if cmds.is_empty() {
+                    out.push_str("    (none)\n\n");
+                    out.push_str(
+                        "  Create: ~/.atomcode/commands/<name>.md or .atomcode/commands/<name>.md\n",
+                    );
+                }
+                renderer.render(UiLine::CommandOutput(out));
+            } else {
+                renderer.render(UiLine::CommandOutput(ctx.commands.help_text()));
+            }
+            renderer.flush();
+        }
+        "plan" => {
+            state.agent_mode = AgentMode::Plan;
+            ctx.agent.cmd_tx.send(AgentCommand::SetPlanMode(true)).ok();
+            renderer.render(UiLine::CommandOutput(
+                "  Switched to Plan mode (read-only exploration).\n".into(),
+            ));
+            renderer.flush();
+        }
+        "build" => {
+            state.agent_mode = AgentMode::Build;
+            ctx.agent.cmd_tx.send(AgentCommand::SetPlanMode(false)).ok();
+            renderer.render(UiLine::CommandOutput(
+                "  Switched to Build mode (full execution).\n".into(),
+            ));
             renderer.flush();
         }
         "config" => {
@@ -176,6 +219,11 @@ pub(super) fn execute_slash_command(
             // brand-new session. Ports `/session` from the legacy TUI.
             ctx.agent.cmd_tx.send(AgentCommand::ClearConversation).ok();
             state.total_tokens = 0;
+            state.prompt_tokens = 0;
+            state.completion_tokens = 0;
+            state.cached_tokens = 0;
+            state.last_context = None;
+            state.pending_context_render = None;
             state.thinking_idx = 0;
             state.on_turn_complete();
             // New session = new session file on disk. Old session
@@ -242,6 +290,20 @@ pub(super) fn execute_slash_command(
                 state.total_tokens,
             );
             txt.push_str(&render_codingplan_status_for_status_cmd());
+
+            // Instruction files status
+            let instructions =
+                atomcode_core::config::instructions::LayeredInstructions::load(&ctx.working_dir);
+            txt.push_str("\n  Instruction files:\n");
+            for (level, path) in instructions.status_lines() {
+                match path {
+                    Some(p) => {
+                        txt.push_str(&format!("    ✓ {} ({})\n", p.display(), level.label()))
+                    }
+                    None => txt.push_str(&format!("    ✗ {} — not found\n", level.label())),
+                }
+            }
+
             renderer.render(UiLine::CommandOutput(txt));
             renderer.flush();
         }
@@ -272,9 +334,24 @@ pub(super) fn execute_slash_command(
             renderer.flush();
         }
         "cost" => {
+            let total = state.prompt_tokens + state.completion_tokens;
+            let cache_rate = if state.prompt_tokens > 0 {
+                ((state.cached_tokens as f64 / state.prompt_tokens as f64 * 100.0) + 0.5) as usize
+            } else {
+                0
+            };
+            let cost = atomcode_core::pricing::calculate_cost(
+                &ctx.model_name, state.prompt_tokens, state.completion_tokens, state.cached_tokens,
+            );
+            let cost_str = atomcode_core::pricing::format_cost(cost);
             renderer.render(UiLine::CommandOutput(format!(
-                "  Session tokens: {}\n",
-                state.total_tokens
+                "  Prompt tokens:     {}\n  Completion tokens: {}\n  Cached tokens:     {} ({}% hit rate)\n  Total tokens:      {}\n  Estimated cost:    {}\n",
+                state.prompt_tokens,
+                state.completion_tokens,
+                state.cached_tokens,
+                cache_rate,
+                total,
+                cost_str,
             )));
             renderer.flush();
         }
@@ -310,6 +387,37 @@ pub(super) fn execute_slash_command(
             // contradict it when the conversation is too short.
             ctx.agent.cmd_tx.send(AgentCommand::Compact { prompt }).ok();
         }
+        "remember" => {
+            let text = arg.trim();
+            if text.is_empty() {
+                renderer.render(UiLine::Error("Usage: /remember <fact to remember>  (--global for global scope)".to_string()));
+                renderer.flush();
+            } else {
+                let (content, global) = if text.starts_with("--global ") {
+                    (text[9..].trim().to_string(), true)
+                } else {
+                    (text.to_string(), false)
+                };
+                if content.is_empty() {
+                    renderer.render(UiLine::Error("Usage: /remember <fact to remember>  (--global for global scope)".to_string()));
+                    renderer.flush();
+                } else {
+                    ctx.agent.cmd_tx.send(AgentCommand::Remember { content, global }).ok();
+                }
+            }
+        }
+        "forget" => {
+            let keyword = arg.trim();
+            if keyword.is_empty() {
+                renderer.render(UiLine::Error("Usage: /forget <keyword>".to_string()));
+                renderer.flush();
+            } else {
+                ctx.agent.cmd_tx.send(AgentCommand::Forget { keyword: keyword.to_string() }).ok();
+            }
+        }
+        "memory" => {
+            ctx.agent.cmd_tx.send(AgentCommand::ShowMemory).ok();
+        }
         "login" => {
             run_login_flow(renderer, ctx)?;
         }
@@ -325,6 +433,7 @@ pub(super) fn execute_slash_command(
             // `default_provider` got cleared.
             match atomcode_core::auth::logout() {
                 Ok(()) => {
+                    ctx.telemetry.set_account_id(None);
                     let _ = ctx
                         .agent
                         .cmd_tx
@@ -687,12 +796,567 @@ pub(super) fn execute_slash_command(
             }
             renderer.flush();
         }
+        "worktree" => {
+            handle_worktree(arg, ctx, renderer)?;
+        }
+        "think" => {
+            let sub = arg.trim().to_ascii_lowercase();
+            let provider_name = ctx.config.default_provider.clone();
+            let provider = ctx.config.providers.get_mut(&provider_name);
+            match provider {
+                None => {
+                    renderer.render(UiLine::Error(
+                        "No active provider configured. Use /provider to add one.".into(),
+                    ));
+                    renderer.flush();
+                }
+                Some(p) => {
+                    if sub.is_empty() {
+                        // Show current status
+                        let enabled = p.thinking_enabled.unwrap_or(false);
+                        let budget = p.thinking_budget.unwrap_or(10_000);
+                        let status = if enabled { "enabled" } else { "disabled" };
+                        renderer.render(UiLine::CommandOutput(format!(
+                            "  Extended thinking: {}\n  Budget: {} tokens\n  Provider: {}\n\n  Usage: /think on | off | budget <N>\n",
+                            status, budget, provider_name,
+                        )));
+                        renderer.flush();
+                    } else if sub == "on" {
+                        p.thinking_enabled = Some(true);
+                        let budget = p.thinking_budget.unwrap_or(10_000);
+                        save_and_reload(ctx, renderer);
+                        renderer.render(UiLine::CommandOutput(format!(
+                            "  Extended thinking enabled (budget: {} tokens).\n",
+                            budget,
+                        )));
+                        renderer.flush();
+                    } else if sub == "off" {
+                        p.thinking_enabled = Some(false);
+                        save_and_reload(ctx, renderer);
+                        renderer.render(UiLine::CommandOutput(
+                            "  Extended thinking disabled.\n".into(),
+                        ));
+                        renderer.flush();
+                    } else if let Some(rest) = sub.strip_prefix("budget") {
+                        let num_str = rest.trim();
+                        match num_str.parse::<u32>() {
+                            Ok(n) if n >= 1024 => {
+                                p.thinking_budget = Some(n);
+                                save_and_reload(ctx, renderer);
+                                renderer.render(UiLine::CommandOutput(format!(
+                                    "  Thinking budget set to {} tokens.\n",
+                                    n,
+                                )));
+                                renderer.flush();
+                            }
+                            Ok(n) => {
+                                renderer.render(UiLine::Error(format!(
+                                    "Budget must be >= 1024 (got {})",
+                                    n
+                                )));
+                                renderer.flush();
+                            }
+                            Err(_) => {
+                                renderer.render(UiLine::Error(
+                                    "Usage: /think budget <number>".into(),
+                                ));
+                                renderer.flush();
+                            }
+                        }
+                    } else {
+                        renderer.render(UiLine::CommandOutput(
+                            "  Usage: /think [on | off | budget <N>]\n".into(),
+                        ));
+                        renderer.flush();
+                    }
+                }
+            }
+        }
+        "plugin" => {
+            handle_plugin(arg, ctx, renderer);
+        }
+        "skills" => {
+            // Gateway command. With no arg, list user-invocable skills
+            // so the user knows what's available without opening the
+            // menu (useful in non-TTY transcripts and copy/paste).
+            // With an arg, treat the first word as a skill name and
+            // dispatch its expanded template as a user message — same
+            // path the menu's sub-mode submission lands on.
+            let arg_trim = arg.trim();
+            if arg_trim.is_empty() {
+                // Show fully qualified names (`<plugin>:<skill>`) so users
+                // can see which plugin owns each skill — bare-name listing
+                // becomes ambiguous quickly once two plugins coexist.
+                // `SkillRegistry::get`'s suffix-fallback still resolves
+                // `/skills <bare>` for unambiguous bare names, so users
+                // don't have to type the full prefix unless there's a
+                // collision.
+                let lines: Vec<String> = ctx
+                    .skill_registry
+                    .read()
+                    .ok()
+                    .map(|r| {
+                        let mut v: Vec<String> = r
+                            .user_invocable()
+                            .map(|s| format!("  /skills {:<48}  {}", s.name, s.description))
+                            .collect();
+                        v.sort();
+                        v
+                    })
+                    .unwrap_or_default();
+                if lines.is_empty() {
+                    renderer.render(UiLine::CommandOutput(
+                        "  No user-invocable skills loaded.\n".into(),
+                    ));
+                } else {
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  Available skills:\n{}\n",
+                        lines.join("\n")
+                    )));
+                }
+                renderer.flush();
+            } else {
+                let mut parts = arg_trim.splitn(2, char::is_whitespace);
+                let skill_name = parts.next().unwrap_or("");
+                let skill_args = parts.next().unwrap_or("").trim_start();
+                // Pass the bare name straight through — `SkillRegistry::get`
+                // falls back to a unique `:name` suffix match, which resolves
+                // both loose skills (`skills:foo`) and plugin-contributed
+                // skills (`<plugin>:foo`) without us needing to guess the
+                // prefix here. A user-typed qualified name (`foo:bar`) still
+                // works because exact match runs first.
+                if let Some(rendered) = expand_skill(ctx, skill_name, skill_args) {
+                    ctx.agent
+                        .cmd_tx
+                        .send(AgentCommand::SendMessage(rendered))
+                        .ok();
+                    state.on_submit();
+                } else {
+                    renderer.render(UiLine::Error(format!(
+                        "Unknown skill: {} (try /skills to list)",
+                        skill_name
+                    )));
+                    renderer.flush();
+                }
+            }
+        }
         other => {
-            renderer.render(UiLine::Error(format!("Unknown command: /{}", other)));
+            // Before reporting "unknown", check user-defined custom commands,
+            // then user-invocable skills (loaded from .claude/skills,
+            // .atomcode/skills, etc.). Both expand to a prompt and dispatch
+            // as a regular user message.
+            if let Some(rendered) = ctx.custom_commands.render(other, arg) {
+                ctx.agent
+                    .cmd_tx
+                    .send(AgentCommand::SendMessage(rendered))
+                    .ok();
+                state.on_submit();
+            } else if let Some(rendered) = expand_skill(ctx, other, arg) {
+                ctx.agent
+                    .cmd_tx
+                    .send(AgentCommand::SendMessage(rendered))
+                    .ok();
+                state.on_submit();
+            } else {
+                renderer.render(UiLine::Error(format!("Unknown command: /{}", other)));
+                renderer.flush();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Look up a user-invocable skill by name and expand it with the current
+/// session id. Returns the rendered prompt to send as a user message, or
+/// `None` if no matching skill exists.
+fn expand_skill(ctx: &LoopCtx, name: &str, arg: &str) -> Option<String> {
+    let reg = ctx.skill_registry.read().ok()?;
+    let skill = reg.get(name)?;
+    if !skill.user_invocable {
+        return None;
+    }
+    Some(skill.expand(arg, ctx.current_session.id.as_str()))
+}
+
+/// Handle `/plugin` subcommands: marketplace add/remove/update/list,
+/// install <plugin>@<marketplace>, uninstall <plugin>@<marketplace>, list.
+/// On success each mutating subcommand calls `super::reload_plugins(ctx)`
+/// so newly-installed skill/command assets are visible immediately.
+fn handle_plugin(arg: &str, ctx: &mut super::LoopCtx, renderer: &mut dyn Renderer) {
+    let rest = arg.trim();
+    let mut parts = rest.splitn(3, char::is_whitespace);
+    let sub = parts.next().unwrap_or("");
+
+    let ok = |renderer: &mut dyn Renderer, msg: String| {
+        renderer.render(UiLine::CommandOutput(format!("  {}\n", msg)));
+        renderer.flush();
+    };
+    let err = |renderer: &mut dyn Renderer, msg: String| {
+        renderer.render(UiLine::Error(msg));
+        renderer.flush();
+    };
+
+    match sub {
+        "marketplace" => {
+            let action = parts.next().unwrap_or("");
+            let arg = parts.next().unwrap_or("").trim();
+            match action {
+                "add" => {
+                    // Network-bound: git clone happens off the event loop so
+                    // the input thread keeps drawing. Result event is
+                    // consumed by handle_plugin_job_event and rendered there.
+                    let url = arg.to_string();
+                    let tx = ctx.plugin_job_tx.clone();
+                    ok(renderer, format!("cloning marketplace from {}…", url));
+                    tokio::task::spawn_blocking(move || {
+                        let ev = match atomcode_core::plugin::marketplace::add_marketplace(&url) {
+                            Ok(info) => atomcode_core::plugin::PluginJobEvent::MarketplaceAdded(info),
+                            Err(e) => atomcode_core::plugin::PluginJobEvent::Failed {
+                                op: "add marketplace".into(),
+                                msg: format!("{:#}", e),
+                            },
+                        };
+                        let _ = tx.send(ev);
+                    });
+                }
+                "remove" => match atomcode_core::plugin::marketplace::remove_marketplace(arg) {
+                    Ok(()) => {
+                        super::reload_plugins(ctx);
+                        ok(renderer, format!("marketplace `{}` removed", arg));
+                    }
+                    Err(e) => err(renderer, format!("remove marketplace: {}", e)),
+                },
+                "update" => {
+                    let name = arg.to_string();
+                    let tx = ctx.plugin_job_tx.clone();
+                    ok(renderer, format!("updating marketplace `{}`…", name));
+                    tokio::task::spawn_blocking(move || {
+                        let ev = match atomcode_core::plugin::marketplace::update_marketplace(&name) {
+                            Ok(info) => atomcode_core::plugin::PluginJobEvent::MarketplaceUpdated(info),
+                            Err(e) => atomcode_core::plugin::PluginJobEvent::Failed {
+                                op: "update marketplace".into(),
+                                msg: format!("{:#}", e),
+                            },
+                        };
+                        let _ = tx.send(ev);
+                    });
+                }
+                "list" => match atomcode_core::plugin::marketplace::list_marketplaces() {
+                    Ok(items) if items.is_empty() => {
+                        ok(renderer, "no marketplaces registered".into());
+                    }
+                    Ok(items) => {
+                        let mut lines = vec!["registered marketplaces:".to_string()];
+                        for m in items {
+                            lines.push(format!(
+                                "  {}  {}  {}  ({} plugins)",
+                                m.name,
+                                m.source,
+                                &m.git_commit[..7.min(m.git_commit.len())],
+                                m.plugins.len()
+                            ));
+                        }
+                        renderer.render(UiLine::CommandOutput(format!(
+                            "  {}\n",
+                            lines.join("\n  ")
+                        )));
+                        renderer.flush();
+                    }
+                    Err(e) => err(renderer, format!("list marketplaces: {}", e)),
+                },
+                _ => err(
+                    renderer,
+                    "usage: /plugin marketplace [add|remove|update|list] <args>".into(),
+                ),
+            }
+        }
+        "install" => match parse_plugin_at_marketplace(parts.next().unwrap_or("").trim()) {
+            Some((plugin, mp)) => {
+                // External-source plugins also clone, so dispatch async like
+                // the marketplace add path. Inline-source installs are fast
+                // (state-file edit only) but still go through the same
+                // codepath for consistency.
+                let tx = ctx.plugin_job_tx.clone();
+                ok(renderer, format!("installing `{}@{}`…", plugin, mp));
+                tokio::task::spawn_blocking(move || {
+                    let ev = match atomcode_core::plugin::installer::install(&plugin, &mp) {
+                        Ok(info) => atomcode_core::plugin::PluginJobEvent::PluginInstalled(info),
+                        Err(e) => atomcode_core::plugin::PluginJobEvent::Failed {
+                            op: "install".into(),
+                            msg: format!("{:#}", e),
+                        },
+                    };
+                    let _ = tx.send(ev);
+                });
+            }
+            None => err(renderer, "usage: /plugin install <plugin>@<marketplace>".into()),
+        },
+        "uninstall" => match parse_plugin_at_marketplace(parts.next().unwrap_or("").trim()) {
+            Some((plugin, mp)) => match atomcode_core::plugin::installer::uninstall(&plugin, &mp) {
+                Ok(()) => {
+                    super::reload_plugins(ctx);
+                    ok(renderer, format!("uninstalled `{}@{}`", plugin, mp));
+                }
+                Err(e) => err(renderer, format!("uninstall: {}", e)),
+            },
+            None => err(
+                renderer,
+                "usage: /plugin uninstall <plugin>@<marketplace>".into(),
+            ),
+        },
+        "list" => match atomcode_core::plugin::installer::list_installed() {
+            Ok(items) if items.is_empty() => {
+                ok(renderer, "no installed plugins".into());
+            }
+            Ok(items) => {
+                let mut lines = vec!["installed plugins:".to_string()];
+                for p in items {
+                    lines.push(format!("  {}@{}  {}", p.plugin, p.marketplace, p.plugin_dir));
+                }
+                renderer.render(UiLine::CommandOutput(format!(
+                    "  {}\n",
+                    lines.join("\n  ")
+                )));
+                renderer.flush();
+            }
+            Err(e) => err(renderer, format!("list plugins: {}", e)),
+        },
+        _ => err(
+            renderer,
+            "usage: /plugin [marketplace add|remove|update|list | install <p>@<m> | uninstall <p>@<m> | list]"
+                .into(),
+        ),
+    }
+}
+
+fn parse_plugin_at_marketplace(s: &str) -> Option<(String, String)> {
+    let (plugin, mp) = s.split_once('@')?;
+    if plugin.is_empty() || mp.is_empty() {
+        return None;
+    }
+    Some((plugin.to_string(), mp.to_string()))
+}
+
+/// Handle `/worktree` subcommands: create, list, done, cleanup.
+fn handle_worktree(arg: &str, ctx: &mut LoopCtx, renderer: &mut dyn Renderer) -> Result<()> {
+    use atomcode_core::git::worktree::WorktreeManager;
+
+    let parts: Vec<&str> = arg.split_whitespace().collect();
+    let sub = parts.first().map(|s| s.to_ascii_lowercase());
+
+    match sub.as_deref() {
+        Some("create") => {
+            let branch = match parts.get(1) {
+                Some(b) => *b,
+                None => {
+                    renderer.render(UiLine::CommandOutput(
+                        "  用法: /worktree create <branch> [base]\n  示例: /worktree create fix-bug main\n".into(),
+                    ));
+                    renderer.flush();
+                    return Ok(());
+                }
+            };
+            let base = parts
+                .get(2)
+                .map(|s| (*s).to_string())
+                .or_else(|| detect_current_branch(&ctx.working_dir))
+                .unwrap_or_else(|| "HEAD".to_string());
+            let mgr = match WorktreeManager::from_dir(ctx.working_dir.clone()) {
+                Ok(mgr) => mgr,
+                Err(e) => {
+                    renderer.render(UiLine::Error(format!("worktree create failed: {:#}", e)));
+                    renderer.flush();
+                    return Ok(());
+                }
+            };
+            match mgr.create(branch, &base) {
+                Ok(wt) => {
+                    // Save original dir before switching
+                    ctx.worktree_original_dir = Some(ctx.working_dir.clone());
+                    apply_cd(ctx, wt.path.clone());
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  \u{2713} 工作树已创建\n    分支: {} (基于 {})\n    路径: {}\n    工作目录已切换\n",
+                        wt.branch, wt.base_branch, wt.path.display(),
+                    )));
+                }
+                Err(e) => {
+                    renderer.render(UiLine::Error(format!("worktree create failed: {:#}", e)));
+                }
+            }
+            renderer.flush();
+        }
+        Some("list") => {
+            let mgr = match WorktreeManager::from_dir(ctx.working_dir.clone()) {
+                Ok(mgr) => mgr,
+                Err(e) => {
+                    renderer.render(UiLine::Error(format!("worktree list failed: {:#}", e)));
+                    renderer.flush();
+                    return Ok(());
+                }
+            };
+            match mgr.list() {
+                Ok(worktrees) => {
+                    if worktrees.is_empty() {
+                        renderer.render(UiLine::CommandOutput(
+                            "  没有活跃的工作树。\n".into(),
+                        ));
+                    } else {
+                        let mut txt = String::from("  活跃工作树:\n");
+                        for (branch, path, has_changes) in &worktrees {
+                            let is_current = path == &ctx.working_dir;
+                            let marker = if is_current { "\u{25cf}" } else { "\u{25cb}" };
+                            let change_label = if *has_changes { "(有变更)" } else { "(clean)" };
+                            let current_hint = if is_current { " \u{2190} 当前" } else { "" };
+                            txt.push_str(&format!(
+                                "    {} {:<16} {}  {}{}\n",
+                                marker,
+                                branch,
+                                path.display(),
+                                change_label,
+                                current_hint,
+                            ));
+                        }
+                        renderer.render(UiLine::CommandOutput(txt));
+                    }
+                }
+                Err(e) => {
+                    renderer.render(UiLine::Error(format!("worktree list failed: {:#}", e)));
+                }
+            }
+            renderer.flush();
+        }
+        Some("done") => {
+            if let Some(original) = ctx.worktree_original_dir.take() {
+                let current_branch = detect_current_branch(&ctx.working_dir);
+                apply_cd(ctx, original.clone());
+                renderer.render(UiLine::CommandOutput(format!(
+                    "  \u{2713} 工作目录已切回: {}\n",
+                    original.display(),
+                )));
+                if let Some(branch) = current_branch {
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  提示: 使用 'git merge {}' 或创建 PR 合入主分支\n",
+                        branch,
+                    )));
+                }
+            } else {
+                renderer.render(UiLine::CommandOutput(
+                    "  没有活跃的工作树会话。先使用 /worktree create 创建一个。\n".into(),
+                ));
+            }
+            renderer.flush();
+        }
+        Some("cleanup") => {
+            let branch = match parts.get(1) {
+                Some(b) => *b,
+                None => {
+                    renderer.render(UiLine::CommandOutput(
+                        "  用法: /worktree cleanup <branch> [--force]\n".into(),
+                    ));
+                    renderer.flush();
+                    return Ok(());
+                }
+            };
+            let force = parts
+                .get(2)
+                .map(|s| *s == "--force" || *s == "-f")
+                .unwrap_or(false);
+            let manager_dir = ctx
+                .worktree_original_dir
+                .as_ref()
+                .cloned()
+                .unwrap_or_else(|| ctx.working_dir.clone());
+            let mgr = match WorktreeManager::from_dir(manager_dir) {
+                Ok(mgr) => mgr,
+                Err(e) => {
+                    renderer.render(UiLine::Error(format!("worktree cleanup failed: {:#}", e)));
+                    renderer.flush();
+                    return Ok(());
+                }
+            };
+            let cleanup_path = mgr
+                .find_worktree_path(branch)
+                .unwrap_or_else(|_| None)
+                .unwrap_or_else(|| mgr.worktree_path(branch));
+            let removing_current = paths_same(&cleanup_path, &ctx.working_dir);
+            match mgr.remove(branch, force) {
+                Ok(()) => {
+                    let switched_to = if removing_current {
+                        let target = ctx
+                            .worktree_original_dir
+                            .take()
+                            .unwrap_or_else(|| mgr.repo_root().to_path_buf());
+                        apply_cd(ctx, target.clone());
+                        Some(target)
+                    } else {
+                        None
+                    };
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  \u{2713} 工作树 '{}' 已清理\n",
+                        branch,
+                    )));
+                    if let Some(target) = switched_to {
+                        renderer.render(UiLine::CommandOutput(format!(
+                            "  工作目录已切回: {}\n",
+                            target.display(),
+                        )));
+                    }
+                }
+                Err(e) => {
+                    let err_msg = format!("{:#}", e);
+                    if !force
+                        && (err_msg.contains("untracked")
+                            || err_msg.contains("modified")
+                            || err_msg.contains("changes"))
+                    {
+                        renderer.render(UiLine::CommandOutput(format!(
+                            "  \u{26a0} 工作树 '{}' 有未提交的变更。\n  使用 /worktree cleanup {} --force 强制清理\n",
+                            branch, branch,
+                        )));
+                    } else {
+                        renderer.render(UiLine::Error(format!(
+                            "worktree cleanup failed: {}",
+                            err_msg
+                        )));
+                    }
+                }
+            }
+            renderer.flush();
+        }
+        _ => {
+            renderer.render(UiLine::CommandOutput(
+                "  用法:\n    /worktree create <branch> [base]  创建工作树并切换\n    /worktree list                     列出所有工作树\n    /worktree done                     切回原始目录\n    /worktree cleanup <branch>         清理工作树\n".into(),
+            ));
             renderer.flush();
         }
     }
     Ok(())
+}
+
+/// Detect the current branch name in a directory.
+fn detect_current_branch(dir: &std::path::Path) -> Option<String> {
+    std::process::Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(dir)
+        .output()
+        .ok()
+        .and_then(|o| {
+            if o.status.success() {
+                Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+            } else {
+                None
+            }
+        })
+}
+
+fn paths_same(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// Build the `/context` report — horizontal bar + category breakdown,
@@ -1040,47 +1704,256 @@ fn resolve_cd(
     Ok(canon)
 }
 
-/// Drop out of raw mode, run the (blocking) OAuth login flow so the user
-/// can interact with the browser callback in a normal terminal, then
-/// re-enter raw mode and redraw the welcome screen. OAuth uses stdout
-/// prints + opens a browser — mixing that with our footer-managing
-/// raw-mode renderer would collide on stdin/stdout, so we suspend.
+/// Build the OAuth-prompt body shown in scrollback while waiting for
+/// the user to complete sign-in. Always includes the URL and ESC
+/// affordance; renders a QR code above the URL when the terminal can
+/// display it and the rendered block fits the current width.
+///
+/// Style selection (Unicode-capable terminals):
+/// * `ATOMCODE_QR_DENSE=1` → force `Dense1x2` half-block (≈ 45 cols).
+///   Override for users on terminals where braille mis-renders.
+/// * `ATOMCODE_QR_BRAILLE=1` → force braille (≈ 23 cols). Opt-in for
+///   users who know their terminal renders braille at single cell
+///   width and don't add line spacing.
+/// * JediTerm (Android Studio / IntelliJ / GoLand / any JetBrains IDE
+///   embedded terminal) → no QR. JediTerm renders rows with extra
+///   line spacing, vertically stretching every text-based QR beyond
+///   scanner aspect tolerance. URLs are clickable in JediTerm
+///   anyway, so URL-only is actually a better UX.
+/// * Otherwise → `Dense1x2`. Block elements (U+2580–U+259F) are
+///   Unicode-Neutral width and render at single cell on every
+///   terminal — universally scannable.
+///
+/// On terminals without Unicode block-glyph support
+/// (`TerminalCaps::unicode_symbols == false` — POSIX locale, dumb
+/// TERM, legacy Windows conhost) we likewise skip the QR: the only
+/// scannable ASCII form is ≈ 90 columns wide, which doesn't fit any
+/// realistic terminal window, and those environments are typically
+/// keyboard-driven anyway.
+fn compose_login_chrome(url: &str, unicode: bool) -> String {
+    let qr_block = pick_qr_style(unicode).and_then(|style| {
+        let s = crate::render::qr::render_login_qr(url, style)?;
+        let cols = crate::render::qr::block_cols(&s);
+        let term_cols = crossterm::terminal::size().map(|(c, _)| c).unwrap_or(80);
+        // Reserve 2 cols for the leading indent + 2 cols breathing room.
+        if (cols as u16).saturating_add(4) <= term_cols {
+            Some(
+                s.lines()
+                    .map(|l| format!("  {}", l))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        } else {
+            None
+        }
+    });
+
+    let mut out = String::new();
+    if let Some(block) = qr_block {
+        out.push_str("  Sign in to AtomGit — scan the QR code with your WeChat:\n\n");
+        out.push_str(&block);
+        out.push_str("\n\n  OR open the URL below in a browser:\n  ");
+        out.push_str(url);
+    } else {
+        out.push_str("  Open this URL in any browser to sign in to AtomGit:\n  ");
+        out.push_str(url);
+    }
+    out.push_str("\n\n  Press ESC to cancel\n");
+    out
+}
+
+/// Choose a QR rendering style for the current environment, or return
+/// `None` to skip the QR entirely (URL-only output).
+///
+/// Pure function — env vars / TERMINAL_EMULATOR are read once and
+/// passed through `decide_qr_style` so the decision logic stays unit
+/// testable.
+fn pick_qr_style(unicode: bool) -> Option<crate::render::qr::QrStyle> {
+    let env_flag = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .is_some()
+    };
+    let is_jediterm = std::env::var("TERMINAL_EMULATOR")
+        .map(|v| v == "JetBrains-JediTerm")
+        .unwrap_or(false);
+    decide_qr_style(
+        unicode,
+        env_flag("ATOMCODE_QR_DENSE"),
+        env_flag("ATOMCODE_QR_BRAILLE"),
+        is_jediterm,
+    )
+}
+
+/// Pure decision table for `pick_qr_style`. Explicit overrides win
+/// over auto-detection; auto-detection only suppresses the QR when
+/// no override is set.
+fn decide_qr_style(
+    unicode: bool,
+    force_dense: bool,
+    force_braille: bool,
+    is_jediterm: bool,
+) -> Option<crate::render::qr::QrStyle> {
+    use crate::render::qr::QrStyle;
+    if !unicode {
+        return None;
+    }
+    if force_dense {
+        return Some(QrStyle::Dense1x2);
+    }
+    if force_braille {
+        return Some(QrStyle::Braille);
+    }
+    if is_jediterm {
+        // JediTerm adds line spacing — every text-based QR vertically
+        // stretches past scanner tolerance. URL-only is the better UX.
+        return None;
+    }
+    Some(QrStyle::Dense1x2)
+}
+
+#[cfg(test)]
+mod qr_style_tests {
+    use super::*;
+    use crate::render::qr::QrStyle;
+
+    #[test]
+    fn no_unicode_means_no_qr() {
+        assert_eq!(decide_qr_style(false, false, false, false), None);
+        // overrides do not bring back QR when terminal can't render unicode
+        assert_eq!(decide_qr_style(false, true, false, false), None);
+        assert_eq!(decide_qr_style(false, false, true, false), None);
+    }
+
+    #[test]
+    fn jediterm_default_skips_qr() {
+        assert_eq!(decide_qr_style(true, false, false, true), None);
+    }
+
+    #[test]
+    fn jediterm_with_braille_override_renders_braille() {
+        assert_eq!(
+            decide_qr_style(true, false, true, true),
+            Some(QrStyle::Braille)
+        );
+    }
+
+    #[test]
+    fn jediterm_with_dense_override_renders_dense() {
+        assert_eq!(
+            decide_qr_style(true, true, false, true),
+            Some(QrStyle::Dense1x2)
+        );
+    }
+
+    #[test]
+    fn dense_override_wins_over_braille_override() {
+        assert_eq!(
+            decide_qr_style(true, true, true, false),
+            Some(QrStyle::Dense1x2)
+        );
+    }
+
+    #[test]
+    fn braille_override_picks_braille_outside_jediterm() {
+        assert_eq!(
+            decide_qr_style(true, false, true, false),
+            Some(QrStyle::Braille)
+        );
+    }
+
+    #[test]
+    fn default_is_dense1x2() {
+        assert_eq!(
+            decide_qr_style(true, false, false, false),
+            Some(QrStyle::Dense1x2)
+        );
+    }
+}
+
+/// Render the OAuth URL block + ESC affordance into scrollback, then
+/// drive the auth/check poll loop without leaving raw mode. ESC is read
+/// from `ctx.input_rx` (the same channel the main event loop uses) so
+/// no termios manipulation is needed and the input box stays visible
+/// alongside the URL — same UX as any other slash command.
+///
+/// Earlier revisions suspended `renderer` for the OAuth window and let
+/// `auth::login()` println straight to stdout. That collapsed the input
+/// box and (worse) wrote URL bytes on top of existing scrollback because
+/// the cursor was wherever the last paint left it. The renderer-driven
+/// path here avoids both problems.
+fn run_oauth_with_renderer(
+    renderer: &mut dyn Renderer,
+    ctx: &mut LoopCtx,
+) -> Result<atomcode_core::auth::AuthInfo> {
+    use crossterm::event::KeyCode;
+    use std::time::{Duration, Instant};
+    use tokio::sync::mpsc::error::TryRecvError;
+
+    let session = atomcode_core::auth::start_login()?;
+
+    // QR + URL + ESC affordance go through the body via UiLine::CommandOutput
+    // — same channel as `Auth saved to:` etc., so they sit in scrollback
+    // above the input box exactly like any other slash-command output. The
+    // QR is the primary CTA (scan with phone); the URL is the fallback for
+    // users who'd rather click into a desktop browser. Both render before
+    // the best-effort browser launch so the QR is on screen even when the
+    // browser opens instantly.
+    renderer.render(UiLine::CommandOutput(compose_login_chrome(
+        session.url(),
+        ctx.caps.unicode_symbols,
+    )));
+    renderer.flush();
+
+    session.open_browser_best_effort();
+
+    // Poll loop. We stay in raw mode and consume keyboard events from
+    // the existing reader thread via `input_rx`. The main event loop is
+    // blocked while we run, so non-ESC events queue harmlessly — we
+    // drain them here so they don't fire as stale input the moment
+    // we return.
+    loop {
+        match session.poll_once()? {
+            atomcode_core::auth::PollOutcome::Authorized => break,
+            atomcode_core::auth::PollOutcome::Pending => {}
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if Instant::now() >= deadline {
+                break;
+            }
+            match ctx.input_rx.try_recv() {
+                Ok(crate::input::InputEvent::Key(k)) if k.code == KeyCode::Esc => {
+                    anyhow::bail!("login cancelled by user");
+                }
+                Ok(_) => {
+                    // Non-ESC events during OAuth are silently dropped:
+                    // typing in the input box wouldn't render anyway
+                    // (main thread blocked) and processing them after
+                    // the loop would replay stale state.
+                    continue;
+                }
+                Err(TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    anyhow::bail!("input channel closed");
+                }
+            }
+        }
+    }
+
+    session.finish(Some(&ctx.telemetry))
+}
+
+/// Run the OAuth login flow with the URL rendered into scrollback and
+/// the input box preserved. ESC cancels via `ctx.input_rx`. See
+/// `run_oauth_with_renderer` for the rationale.
 pub(crate) fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> Result<()> {
-    // Pause the reader thread BEFORE disabling raw mode so it stops
-    // calling `event::poll` / `event::read`. Without this, the reader
-    // would keep consuming bytes from stdin in cooked mode (keystrokes
-    // the user made after the browser handoff, stray bytes from the
-    // callback handshake, FocusGained/Lost) and those events would
-    // either starve the OAuth child or land in `input_rx` as stale
-    // events that eat the first real keystroke after login.
-    //
-    // `pause_blocking` waits for ack so the reader is guaranteed idle
-    // before `suspend_for_external` flips raw mode.
-    if let Some(reader) = ctx.reader.as_ref() {
-        let _ = reader.pause_blocking();
-    }
-
-    // Suspend: disables bracketed paste (otherwise the callback URL
-    // paste would arrive wrapped in `\x1b[200~ ... \x1b[201~` and
-    // corrupt the CSRF state parameter) and raw mode, then flushes.
-    // The OAuth flow owns the terminal until it returns.
-    renderer.suspend_for_external();
-
-    let result = atomcode_core::auth::login(Some(&ctx.telemetry))
+    let result = run_oauth_with_renderer(renderer, ctx)
         .and_then(|auth| atomcode_core::auth::save_auth(&auth).map(|()| auth));
-
-    // Resume: re-enable raw + bracketed-paste AND reset cached state
-    // (the cooked-mode child wrote to stdout, so our cursor tracking
-    // is lying — next render must anchor against a fresh screen).
-    renderer.resume_from_external();
-
-    // Unpause the reader AFTER raw mode is back on. The reader skipped
-    // the entire OAuth window so `input_rx` has no stale events to
-    // drain — the first keystroke the user presses after login lands
-    // cleanly.
-    if let Some(reader) = ctx.reader.as_ref() {
-        reader.resume();
-    }
 
     match result {
         Ok(auth) => {
@@ -1132,27 +2005,32 @@ pub(crate) fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> 
 
 /// Run the full CodingPlan setup flow: login (if needed) → claim →
 /// fetch models + register providers → fetch status. Shares the
-/// orchestrator with `atomcode codingplan` (CLI). Suspends raw mode so
-/// the OAuth browser callback and any stdout from `auth::login()` don't
-/// collide with the footer-managing renderer.
+/// orchestrator with `atomcode codingplan` (CLI).
+///
+/// When the user isn't already logged in we pre-flight the OAuth via
+/// `run_oauth_with_renderer` so the URL/ESC UI integrates with the TUI
+/// (input box stays visible). The subsequent `coding_plan::run` call
+/// then sees `is_logged_in() == true` and skips its own `auth::login`
+/// path — that path prints to stdout and is reserved for CLI callers.
 pub(crate) fn run_codingplan_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> Result<()> {
-    // Same pause / suspend / resume / unpause choreography as /login —
-    // the orchestrator may call `auth::login()` which prints to stdout
-    // and spawns a browser; that needs cooked stdout + no reader racing
-    // for stdin. We suspend unconditionally here (even when already
-    // logged in) because the tiny cost of the raw-mode cycle is
-    // invisible to the user next to the HTTP round-trips that follow.
-    if let Some(reader) = ctx.reader.as_ref() {
-        let _ = reader.pause_blocking();
+    // Phase 1: pre-flight login if needed.
+    if !atomcode_core::auth::is_logged_in() {
+        if let Err(e) = run_oauth_with_renderer(renderer, ctx)
+            .and_then(|auth| atomcode_core::auth::save_auth(&auth).map(|_| auth))
+        {
+            // Login failed/cancelled. Surface as a top-level error;
+            // skip the rest of setup since claim/models/status all
+            // need a token.
+            renderer.render(UiLine::Error(format!("codingplan setup failed: {}", e)));
+            renderer.flush();
+            return Ok(());
+        }
     }
-    renderer.suspend_for_external();
 
+    // Phase 2: claim/models/status. Pure HTTP + config mutation — no
+    // stdin / stdout interaction, so we don't need to suspend the
+    // renderer. `step_login` short-circuits via `is_logged_in()`.
     let report = atomcode_core::coding_plan::run(&mut ctx.config, Some(&ctx.telemetry));
-
-    renderer.resume_from_external();
-    if let Some(reader) = ctx.reader.as_ref() {
-        reader.resume();
-    }
 
     match report {
         Ok(report) => {
@@ -1269,6 +2147,14 @@ mod tests {
         let (_tmp, cwd, _sub) = make_dirs();
         let got = resolve_cd("~", &cwd, None).expect("~ resolves");
         assert_eq!(got, canon_home);
+    }
+
+    #[test]
+    fn paths_same_accepts_canonical_equivalents() {
+        let (_tmp, cwd, sub) = make_dirs();
+        let via_parent = sub.join("..").join("sub");
+        assert!(paths_same(&sub, &via_parent));
+        assert!(!paths_same(&cwd, &sub));
     }
 
     #[test]
