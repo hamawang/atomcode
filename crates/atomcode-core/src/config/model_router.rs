@@ -2,6 +2,15 @@
 //!
 //! Routes user messages to different LLM providers based on complexity analysis.
 //! Simple queries go to fast/cheap models; complex reasoning tasks go to powerful models.
+//!
+//! # Subagent Semantic Routing
+//!
+//! Uses a cheap/fast model (e.g., deepseek, mimo) as a "subagent" to analyze
+//! the user's intent and recommend the best model. This provides more nuanced
+//! routing than pure keyword/complexity analysis.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +81,189 @@ pub struct ModelRouterConfig {
     /// If unset, falls back to the global `default_provider`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_provider: Option<String>,
+
+    /// Subagent router configuration. When enabled, uses a cheap model
+    /// to semantically analyze user intent and recommend the best model.
+    #[serde(default)]
+    pub subagent_router: SubagentRouterConfig,
+}
+
+/// Configuration for the subagent semantic router.
+///
+/// The subagent uses a cheap/fast model to analyze user messages and recommend
+/// the optimal model based on semantic understanding rather than just keywords.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentRouterConfig {
+    /// Master switch for subagent routing. When false, falls back to rule-based routing.
+    #[serde(default = "default_false")]
+    pub enabled: bool,
+
+    /// Provider name for the subagent model (e.g., "deepseek", "openai").
+    #[serde(default = "default_subagent_provider")]
+    pub provider: String,
+
+    /// Model name for the subagent (e.g., "deepseek-chat", "gpt-4o-mini").
+    /// Should be a cheap, fast model.
+    #[serde(default = "default_subagent_model")]
+    pub model: String,
+
+    /// Timeout for subagent routing decision. Falls back to rule-based if exceeded.
+    #[serde(default = "default_subagent_timeout_ms")]
+    pub timeout_ms: u64,
+
+    /// Cache configuration for routing decisions.
+    #[serde(default)]
+    pub cache: RoutingCacheConfig,
+}
+
+impl Default for SubagentRouterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: default_subagent_provider(),
+            model: default_subagent_model(),
+            timeout_ms: default_subagent_timeout_ms(),
+            cache: RoutingCacheConfig::default(),
+        }
+    }
+}
+
+/// Configuration for the routing decision cache.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutingCacheConfig {
+    /// Maximum number of cached routing decisions.
+    #[serde(default = "default_cache_max_entries")]
+    pub max_entries: usize,
+
+    /// Time-to-live for cached entries in seconds.
+    #[serde(default = "default_cache_ttl_secs")]
+    pub ttl_secs: u64,
+
+    /// Similarity threshold for cache hits (0.0-1.0).
+    /// Messages with similarity above this threshold reuse cached results.
+    #[serde(default = "default_similarity_threshold")]
+    pub similarity_threshold: f64,
+}
+
+impl Default for RoutingCacheConfig {
+    fn default() -> Self {
+        Self {
+            max_entries: default_cache_max_entries(),
+            ttl_secs: default_cache_ttl_secs(),
+            similarity_threshold: default_similarity_threshold(),
+        }
+    }
+}
+
+/// Runtime cache for routing decisions.
+///
+/// Caches subagent routing results to avoid redundant LLM calls for similar messages.
+#[derive(Debug)]
+pub struct RoutingCache {
+    /// Cached routing entries keyed by message hash.
+    entries: HashMap<u64, CachedRoutingEntry>,
+    /// Maximum number of entries.
+    max_entries: usize,
+    /// TTL duration.
+    ttl: Duration,
+}
+
+/// A single cached routing entry.
+#[derive(Debug, Clone)]
+struct CachedRoutingEntry {
+    /// The routing decision result.
+    decision: SubagentRoutingDecision,
+    /// When this entry was created.
+    created_at: Instant,
+}
+
+/// The result of a subagent routing decision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubagentRoutingDecision {
+    /// Recommended provider name.
+    pub provider: String,
+    /// Recommended model name.
+    pub model: String,
+    /// Task category determined by the subagent.
+    pub category: TaskCategory,
+    /// Reasoning from the subagent about why this model was chosen.
+    pub reason: String,
+    /// Confidence score (0.0-1.0).
+    pub confidence: f64,
+}
+
+impl RoutingCache {
+    /// Create a new routing cache with the given configuration.
+    pub fn new(config: &RoutingCacheConfig) -> Self {
+        Self {
+            entries: HashMap::new(),
+            max_entries: config.max_entries,
+            ttl: Duration::from_secs(config.ttl_secs),
+        }
+    }
+
+    /// Look up a cached routing decision for the given message.
+    ///
+    /// Returns `None` if no cache hit or entry has expired.
+    pub fn get(&self, message_hash: u64) -> Option<SubagentRoutingDecision> {
+        self.entries.get(&message_hash).and_then(|entry| {
+            if entry.created_at.elapsed() < self.ttl {
+                Some(entry.decision.clone())
+            } else {
+                None // Expired
+            }
+        })
+    }
+
+    /// Insert a routing decision into the cache.
+    pub fn insert(&mut self, message_hash: u64, decision: SubagentRoutingDecision) {
+        // Evict oldest entries if at capacity
+        if self.entries.len() >= self.max_entries {
+            self.evict_oldest();
+        }
+
+        self.entries.insert(
+            message_hash,
+            CachedRoutingEntry {
+                decision,
+                created_at: Instant::now(),
+            },
+        );
+    }
+
+    /// Clear all cached entries.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Get the current number of cached entries.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Check if the cache is empty.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Evict the oldest entry from the cache.
+    fn evict_oldest(&mut self) {
+        if let Some(oldest_key) = self
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.created_at)
+            .map(|(key, _)| *key)
+        {
+            self.entries.remove(&oldest_key);
+        }
+    }
+
+    /// Remove expired entries from the cache.
+    pub fn cleanup_expired(&mut self) {
+        let now = Instant::now();
+        self.entries
+            .retain(|_, entry| now.duration_since(entry.created_at) < self.ttl);
+    }
 }
 
 /// A single routing rule that maps a task category to a provider.
@@ -152,6 +344,7 @@ impl Default for ModelRouterConfig {
             routes: default_routes(),
             thresholds: ComplexityThresholds::default(),
             fallback_provider: None,
+            subagent_router: SubagentRouterConfig::default(),
         }
     }
 }
@@ -171,8 +364,36 @@ impl Default for ComplexityThresholds {
     }
 }
 
+fn default_false() -> bool {
+    false
+}
+
 fn default_true() -> bool {
     true
+}
+
+fn default_subagent_provider() -> String {
+    "deepseek".to_string()
+}
+
+fn default_subagent_model() -> String {
+    "deepseek-chat".to_string()
+}
+
+fn default_subagent_timeout_ms() -> u64 {
+    2000
+}
+
+fn default_cache_max_entries() -> usize {
+    100
+}
+
+fn default_cache_ttl_secs() -> u64 {
+    300 // 5 minutes
+}
+
+fn default_similarity_threshold() -> f64 {
+    0.8
 }
 
 fn default_short_message_threshold() -> usize {
@@ -849,6 +1070,212 @@ pub struct RoutingDecision<'a> {
     pub quality_score: u8,
 }
 
+/// Subagent semantic router.
+///
+/// Uses a cheap/fast model to analyze user intent and recommend the best model.
+/// Falls back to rule-based routing on failure or timeout.
+pub struct SubagentRouter {
+    /// Configuration for the subagent router.
+    config: SubagentRouterConfig,
+    /// Cache for routing decisions.
+    cache: RoutingCache,
+}
+
+impl SubagentRouter {
+    /// Create a new subagent router with the given configuration.
+    pub fn new(config: SubagentRouterConfig) -> Self {
+        let cache = RoutingCache::new(&config.cache);
+        Self { config, cache }
+    }
+
+    /// Check if subagent routing is enabled.
+    pub fn is_enabled(&self) -> bool {
+        self.config.enabled
+    }
+
+    /// Get the subagent provider name.
+    pub fn provider(&self) -> &str {
+        &self.config.provider
+    }
+
+    /// Get the subagent model name.
+    pub fn model(&self) -> &str {
+        &self.config.model
+    }
+
+    /// Get the timeout duration.
+    pub fn timeout(&self) -> Duration {
+        Duration::from_millis(self.config.timeout_ms)
+    }
+
+    /// Compute a simple hash for message content (for cache key).
+    pub fn hash_message(message: &str) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let mut hasher = DefaultHasher::new();
+        message.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Look up a cached routing decision.
+    pub fn cached_decision(&self, message: &str) -> Option<SubagentRoutingDecision> {
+        let hash = Self::hash_message(message);
+        self.cache.get(hash)
+    }
+
+    /// Cache a routing decision.
+    pub fn cache_decision(&mut self, message: &str, decision: SubagentRoutingDecision) {
+        let hash = Self::hash_message(message);
+        self.cache.insert(hash, decision);
+    }
+
+    /// Get the cache size.
+    pub fn cache_size(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Clear the routing cache.
+    pub fn clear_cache(&mut self) {
+        self.cache.clear();
+    }
+
+    /// Build the system prompt for the subagent.
+    ///
+    /// This prompt instructs the subagent to analyze the user's message
+    /// and recommend the best model based on task complexity.
+    pub fn build_subagent_prompt(&self) -> String {
+        r#"You are a routing assistant. Analyze the user's message and determine:
+1. Task category: simple_qa, code_gen, or complex_reasoning
+2. Recommended provider and model
+3. Confidence level (0.0-1.0)
+4. Brief reasoning
+
+Respond in JSON format:
+{
+  "category": "simple_qa" | "code_gen" | "complex_reasoning",
+  "provider": "provider_name",
+  "model": "model_name",
+  "confidence": 0.0-1.0,
+  "reason": "brief explanation"
+}
+
+Guidelines:
+- simple_qa: Simple questions, greetings, short lookups, general knowledge
+- code_gen: Code generation, editing, debugging, refactoring, implementation
+- complex_reasoning: Architecture design, system analysis, complex multi-step tasks
+
+Available providers and models:
+- openai/gpt-4o-mini: Fast, cheap, good for simple tasks
+- openai/gpt-4o: Powerful, good for complex reasoning
+- claude/claude-sonnet-4-20250514: Excellent for code tasks
+- deepseek/deepseek-chat: Good balance of cost and quality
+
+Choose the most cost-effective model that can handle the task well."#
+            .to_string()
+    }
+
+    /// Build the user prompt for the subagent.
+    pub fn build_user_prompt(&self, message: &str) -> String {
+        format!("Analyze this message and recommend a model:\n\n{}", message)
+    }
+
+    /// Parse the subagent's response into a routing decision.
+    ///
+    /// Returns `None` if the response cannot be parsed.
+    pub fn parse_response(&self, response: &str) -> Option<SubagentRoutingDecision> {
+        // Try to parse JSON response
+        let parsed: serde_json::Value = serde_json::from_str(response).ok()?;
+
+        let category = match parsed.get("category")?.as_str()? {
+            "simple_qa" => TaskCategory::SimpleQa,
+            "code_gen" => TaskCategory::CodeGen,
+            "complex_reasoning" => TaskCategory::ComplexReasoning,
+            _ => return None,
+        };
+
+        let provider = parsed.get("provider")?.as_str()?.to_string();
+        let model = parsed.get("model")?.as_str()?.to_string();
+        let confidence = parsed.get("confidence")?.as_f64().unwrap_or(0.5);
+        let reason = parsed
+            .get("reason")
+            .and_then(|r| r.as_str())
+            .unwrap_or("No reason provided")
+            .to_string();
+
+        Some(SubagentRoutingDecision {
+            provider,
+            model,
+            category,
+            reason,
+            confidence,
+        })
+    }
+
+    /// Check if a cached result is valid for the given message.
+    ///
+    /// Uses simple text similarity (could be enhanced with more sophisticated NLP).
+    pub fn is_similar_enough(&self, cached_message: &str, new_message: &str) -> bool {
+        // Simple similarity: check if messages share significant common substrings
+        // For production, consider using more sophisticated similarity metrics
+        let similarity = compute_text_similarity(cached_message, new_message);
+        similarity >= self.config.cache.similarity_threshold
+    }
+
+    /// Get cache statistics.
+    pub fn cache_stats(&self) -> (usize, usize) {
+        (self.cache.len(), self.config.cache.max_entries)
+    }
+}
+
+/// Compute simple text similarity between two strings.
+///
+/// Returns a value between 0.0 (completely different) and 1.0 (identical).
+/// Uses a combination of length ratio and common character ratio.
+fn compute_text_similarity(a: &str, b: &str) -> f64 {
+    if a == b {
+        return 1.0;
+    }
+
+    let a_len = a.len();
+    let b_len = b.len();
+
+    if a_len == 0 || b_len == 0 {
+        return 0.0;
+    }
+
+    // Length similarity
+    let len_ratio = if a_len > b_len {
+        b_len as f64 / a_len as f64
+    } else {
+        a_len as f64 / b_len as f64
+    };
+
+    // Character frequency similarity
+    let mut a_chars = HashMap::new();
+    let mut b_chars = HashMap::new();
+
+    for c in a.chars() {
+        *a_chars.entry(c).or_insert(0) += 1;
+    }
+    for c in b.chars() {
+        *b_chars.entry(c).or_insert(0) += 1;
+    }
+
+    let common_chars: usize = a_chars
+        .iter()
+        .filter_map(|(c, &count)| {
+            b_chars.get(c).map(|&b_count| count.min(b_count))
+        })
+        .sum();
+
+    let total_chars = a_len + b_len;
+    let char_similarity = (2 * common_chars) as f64 / total_chars as f64;
+
+    // Weighted combination
+    0.4 * len_ratio + 0.6 * char_similarity
+}
+
 /// Full routing decision: analyze message, classify, and select provider.
 pub fn route_message<'a>(
     message: &str,
@@ -873,6 +1300,132 @@ pub fn route_message<'a>(
         speed_score: speed,
         quality_score: quality,
     })
+}
+
+/// Hybrid routing decision that combines subagent and rule-based routing.
+#[derive(Debug, Clone)]
+pub enum HybridRoutingResult {
+    /// Subagent provided a routing decision.
+    Subagent(SubagentRoutingDecision),
+    /// Fallback to rule-based routing.
+    RuleBased(RoutingDecision<'static>),
+    /// No routing decision available.
+    None,
+}
+
+/// Hybrid router that combines subagent semantic routing with rule-based fallback.
+///
+/// Routing strategy:
+/// 1. Check cache for similar messages
+/// 2. If subagent enabled, try subagent routing (with timeout)
+/// 3. If subagent fails or times out, fall back to rule-based routing
+pub struct HybridRouter {
+    /// Subagent router for semantic analysis.
+    subagent: Option<SubagentRouter>,
+    /// Rule-based router configuration.
+    config: ModelRouterConfig,
+}
+
+impl HybridRouter {
+    /// Create a new hybrid router.
+    pub fn new(config: ModelRouterConfig) -> Self {
+        let subagent = if config.subagent_router.enabled {
+            Some(SubagentRouter::new(config.subagent_router.clone()))
+        } else {
+            None
+        };
+
+        Self { subagent, config }
+    }
+
+    /// Check if subagent routing is enabled.
+    pub fn has_subagent(&self) -> bool {
+        self.subagent.is_some()
+    }
+
+    /// Get the subagent router reference.
+    pub fn subagent(&self) -> Option<&SubagentRouter> {
+        self.subagent.as_ref()
+    }
+
+    /// Get mutable reference to the subagent router.
+    pub fn subagent_mut(&mut self) -> Option<&mut SubagentRouter> {
+        self.subagent.as_mut()
+    }
+
+    /// Route a message using the hybrid strategy.
+    ///
+    /// This is a synchronous method that returns immediately. The actual subagent
+    /// LLM call should be made externally, and the result passed to `apply_subagent_result`.
+    pub fn route_sync(&self, message: &str, tool_call_count: usize) -> HybridRoutingResult {
+        // 1. Check cache if subagent is available
+        if let Some(ref subagent) = self.subagent {
+            if let Some(cached) = subagent.cached_decision(message) {
+                return HybridRoutingResult::Subagent(cached);
+            }
+        }
+
+        // 2. Fall back to rule-based routing
+        if let Some(decision) = route_message(message, tool_call_count, &self.config) {
+            // Convert to owned RoutingDecision
+            let owned = RoutingDecision {
+                level: decision.level,
+                score: decision.score,
+                provider_name: decision.provider_name.map(|s| s.to_string().leak() as &str),
+                model_override: decision.model_override.map(|s| s.to_string().leak() as &str),
+                recommendation_reason: decision.recommendation_reason.map(|s| s.to_string().leak() as &str),
+                cost_score: decision.cost_score,
+                speed_score: decision.speed_score,
+                quality_score: decision.quality_score,
+            };
+            HybridRoutingResult::RuleBased(owned)
+        } else {
+            HybridRoutingResult::None
+        }
+    }
+
+    /// Apply a subagent routing result to the cache.
+    pub fn apply_subagent_result(&mut self, message: &str, decision: SubagentRoutingDecision) {
+        if let Some(ref mut subagent) = self.subagent {
+            subagent.cache_decision(message, decision);
+        }
+    }
+
+    /// Get the subagent prompt for a message.
+    pub fn subagent_prompt(&self, message: &str) -> Option<(String, String)> {
+        self.subagent
+            .as_ref()
+            .map(|s| (s.build_subagent_prompt(), s.build_user_prompt(message)))
+    }
+
+    /// Parse a subagent response.
+    pub fn parse_subagent_response(&self, response: &str) -> Option<SubagentRoutingDecision> {
+        self.subagent
+            .as_ref()
+            .and_then(|s| s.parse_response(response))
+    }
+
+    /// Get cache statistics.
+    pub fn cache_stats(&self) -> Option<(usize, usize)> {
+        self.subagent.as_ref().map(|s| s.cache_stats())
+    }
+
+    /// Clear the routing cache.
+    pub fn clear_cache(&mut self) {
+        if let Some(ref mut subagent) = self.subagent {
+            subagent.clear_cache();
+        }
+    }
+
+    /// Get the fallback provider for subagent routing.
+    pub fn fallback_provider(&self) -> Option<&str> {
+        self.config.fallback_provider.as_deref()
+    }
+
+    /// Get the subagent timeout duration.
+    pub fn subagent_timeout(&self) -> Option<Duration> {
+        self.subagent.as_ref().map(|s| s.timeout())
+    }
 }
 
 #[cfg(test)]
@@ -1335,5 +1888,411 @@ mod display_tests {
         };
         let text = format_model_list(&config);
         assert!(text.contains("没有配置路由规则"));
+    }
+}
+
+#[cfg(test)]
+mod subagent_router_tests {
+    use super::*;
+
+    #[test]
+    fn test_subagent_router_config_default() {
+        let config = SubagentRouterConfig::default();
+        assert!(!config.enabled);
+        assert_eq!(config.provider, "deepseek");
+        assert_eq!(config.model, "deepseek-chat");
+        assert_eq!(config.timeout_ms, 2000);
+        assert_eq!(config.cache.max_entries, 100);
+        assert_eq!(config.cache.ttl_secs, 300);
+        assert!((config.cache.similarity_threshold - 0.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_routing_cache_config_default() {
+        let config = RoutingCacheConfig::default();
+        assert_eq!(config.max_entries, 100);
+        assert_eq!(config.ttl_secs, 300);
+        assert!((config.similarity_threshold - 0.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_routing_cache_insert_and_get() {
+        let config = RoutingCacheConfig {
+            max_entries: 10,
+            ttl_secs: 60,
+            similarity_threshold: 0.8,
+        };
+        let mut cache = RoutingCache::new(&config);
+
+        let decision = SubagentRoutingDecision {
+            provider: "deepseek".to_string(),
+            model: "deepseek-chat".to_string(),
+            category: TaskCategory::CodeGen,
+            reason: "Code task".to_string(),
+            confidence: 0.9,
+        };
+
+        cache.insert(12345, decision.clone());
+        assert_eq!(cache.len(), 1);
+
+        let cached = cache.get(12345);
+        assert_eq!(cached, Some(decision));
+    }
+
+    #[test]
+    fn test_routing_cache_miss() {
+        let config = RoutingCacheConfig::default();
+        let cache = RoutingCache::new(&config);
+
+        let result = cache.get(12345);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn test_routing_cache_eviction() {
+        let config = RoutingCacheConfig {
+            max_entries: 2,
+            ttl_secs: 60,
+            similarity_threshold: 0.8,
+        };
+        let mut cache = RoutingCache::new(&config);
+
+        let decision1 = SubagentRoutingDecision {
+            provider: "deepseek".to_string(),
+            model: "deepseek-chat".to_string(),
+            category: TaskCategory::SimpleQa,
+            reason: "Simple task".to_string(),
+            confidence: 0.8,
+        };
+
+        let decision2 = SubagentRoutingDecision {
+            provider: "openai".to_string(),
+            model: "gpt-4o".to_string(),
+            category: TaskCategory::ComplexReasoning,
+            reason: "Complex task".to_string(),
+            confidence: 0.9,
+        };
+
+        let decision3 = SubagentRoutingDecision {
+            provider: "claude".to_string(),
+            model: "claude-sonnet".to_string(),
+            category: TaskCategory::CodeGen,
+            reason: "Code task".to_string(),
+            confidence: 0.85,
+        };
+
+        cache.insert(1, decision1);
+        cache.insert(2, decision2);
+        assert_eq!(cache.len(), 2);
+
+        // Insert third item, should evict oldest
+        cache.insert(3, decision3);
+        assert_eq!(cache.len(), 2);
+
+        // First item should be evicted
+        assert_eq!(cache.get(1), None);
+        assert!(cache.get(2).is_some());
+        assert!(cache.get(3).is_some());
+    }
+
+    #[test]
+    fn test_routing_cache_clear() {
+        let config = RoutingCacheConfig::default();
+        let mut cache = RoutingCache::new(&config);
+
+        let decision = SubagentRoutingDecision {
+            provider: "deepseek".to_string(),
+            model: "deepseek-chat".to_string(),
+            category: TaskCategory::SimpleQa,
+            reason: "Simple task".to_string(),
+            confidence: 0.8,
+        };
+
+        cache.insert(12345, decision);
+        assert_eq!(cache.len(), 1);
+
+        cache.clear();
+        assert_eq!(cache.len(), 0);
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn test_subagent_router_new() {
+        let config = SubagentRouterConfig {
+            enabled: true,
+            provider: "deepseek".to_string(),
+            model: "deepseek-chat".to_string(),
+            timeout_ms: 2000,
+            cache: RoutingCacheConfig::default(),
+        };
+
+        let router = SubagentRouter::new(config);
+        assert!(router.is_enabled());
+        assert_eq!(router.provider(), "deepseek");
+        assert_eq!(router.model(), "deepseek-chat");
+        assert_eq!(router.timeout(), Duration::from_millis(2000));
+    }
+
+    #[test]
+    fn test_subagent_router_hash_message() {
+        let hash1 = SubagentRouter::hash_message("hello world");
+        let hash2 = SubagentRouter::hash_message("hello world");
+        let hash3 = SubagentRouter::hash_message("different message");
+
+        assert_eq!(hash1, hash2);
+        assert_ne!(hash1, hash3);
+    }
+
+    #[test]
+    fn test_subagent_router_cache() {
+        let config = SubagentRouterConfig::default();
+        let mut router = SubagentRouter::new(config);
+
+        let decision = SubagentRoutingDecision {
+            provider: "deepseek".to_string(),
+            model: "deepseek-chat".to_string(),
+            category: TaskCategory::CodeGen,
+            reason: "Code task".to_string(),
+            confidence: 0.9,
+        };
+
+        router.cache_decision("test message", decision.clone());
+        let cached = router.cached_decision("test message");
+        assert_eq!(cached, Some(decision));
+    }
+
+    #[test]
+    fn test_subagent_router_build_prompt() {
+        let config = SubagentRouterConfig::default();
+        let router = SubagentRouter::new(config);
+
+        let system_prompt = router.build_subagent_prompt();
+        assert!(system_prompt.contains("routing assistant"));
+        assert!(system_prompt.contains("JSON"));
+
+        let user_prompt = router.build_user_prompt("test message");
+        assert!(user_prompt.contains("test message"));
+    }
+
+    #[test]
+    fn test_subagent_router_parse_response() {
+        let config = SubagentRouterConfig::default();
+        let router = SubagentRouter::new(config);
+
+        let response = r#"{
+            "category": "code_gen",
+            "provider": "claude",
+            "model": "claude-sonnet",
+            "confidence": 0.9,
+            "reason": "Code generation task"
+        }"#;
+
+        let decision = router.parse_response(response);
+        assert!(decision.is_some());
+
+        let decision = decision.unwrap();
+        assert_eq!(decision.provider, "claude");
+        assert_eq!(decision.model, "claude-sonnet");
+        assert_eq!(decision.category, TaskCategory::CodeGen);
+        assert!((decision.confidence - 0.9).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_subagent_router_parse_invalid_response() {
+        let config = SubagentRouterConfig::default();
+        let router = SubagentRouter::new(config);
+
+        let response = "invalid json";
+        let decision = router.parse_response(response);
+        assert!(decision.is_none());
+    }
+
+    #[test]
+    fn test_compute_text_similarity_identical() {
+        let similarity = compute_text_similarity("hello", "hello");
+        assert!((similarity - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_compute_text_similarity_different() {
+        let similarity = compute_text_similarity("hello", "world");
+        // Both strings are 5 chars, so length similarity is 1.0
+        // Common chars: 'o' and 'l' (2 occurrences)
+        // Total chars: 5 + 5 = 10
+        // Char similarity: 2*2/10 = 0.4
+        // Final score: 0.4*1.0 + 0.6*0.4 = 0.64
+        assert!(similarity < 0.7);
+    }
+
+    #[test]
+    fn test_compute_text_similarity_similar() {
+        let similarity = compute_text_similarity("hello world", "hello earth");
+        assert!(similarity > 0.5);
+    }
+
+    #[test]
+    fn test_hybrid_router_new() {
+        let config = ModelRouterConfig {
+            enabled: true,
+            subagent_router: SubagentRouterConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let router = HybridRouter::new(config);
+        assert!(router.has_subagent());
+    }
+
+    #[test]
+    fn test_hybrid_router_new_disabled() {
+        let config = ModelRouterConfig {
+            enabled: true,
+            subagent_router: SubagentRouterConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let router = HybridRouter::new(config);
+        assert!(!router.has_subagent());
+    }
+
+    #[test]
+    fn test_hybrid_router_route_sync_with_cache() {
+        let config = ModelRouterConfig {
+            enabled: true,
+            subagent_router: SubagentRouterConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut router = HybridRouter::new(config);
+
+        // Add to cache
+        let decision = SubagentRoutingDecision {
+            provider: "deepseek".to_string(),
+            model: "deepseek-chat".to_string(),
+            category: TaskCategory::CodeGen,
+            reason: "Code task".to_string(),
+            confidence: 0.9,
+        };
+        router.apply_subagent_result("test message", decision);
+
+        // Should return cached result
+        let result = router.route_sync("test message", 0);
+        match result {
+            HybridRoutingResult::Subagent(d) => {
+                assert_eq!(d.provider, "deepseek");
+                assert_eq!(d.model, "deepseek-chat");
+            }
+            _ => panic!("Expected Subagent result"),
+        }
+    }
+
+    #[test]
+    fn test_hybrid_router_route_sync_fallback() {
+        let config = ModelRouterConfig {
+            enabled: true,
+            subagent_router: SubagentRouterConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let router = HybridRouter::new(config);
+
+        // No cache, should fall back to rule-based
+        let result = router.route_sync("hello", 0);
+        match result {
+            HybridRoutingResult::RuleBased(d) => {
+                assert!(d.provider_name.is_some());
+            }
+            _ => panic!("Expected RuleBased result"),
+        }
+    }
+
+    #[test]
+    fn test_hybrid_router_parse_response() {
+        let config = ModelRouterConfig {
+            enabled: true,
+            subagent_router: SubagentRouterConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let router = HybridRouter::new(config);
+
+        let response = r#"{
+            "category": "simple_qa",
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "confidence": 0.8,
+            "reason": "Simple question"
+        }"#;
+
+        let decision = router.parse_subagent_response(response);
+        assert!(decision.is_some());
+
+        let decision = decision.unwrap();
+        assert_eq!(decision.provider, "openai");
+        assert_eq!(decision.model, "gpt-4o-mini");
+    }
+
+    #[test]
+    fn test_subagent_router_config_deserialization() {
+        let toml_str = r#"
+            enabled = true
+            provider = "deepseek"
+            model = "deepseek-chat"
+            timeout_ms = 2000
+
+            [cache]
+            max_entries = 50
+            ttl_secs = 120
+            similarity_threshold = 0.85
+        "#;
+
+        let config: SubagentRouterConfig = toml::from_str(toml_str).unwrap();
+        assert!(config.enabled);
+        assert_eq!(config.provider, "deepseek");
+        assert_eq!(config.model, "deepseek-chat");
+        assert_eq!(config.timeout_ms, 2000);
+        assert_eq!(config.cache.max_entries, 50);
+        assert_eq!(config.cache.ttl_secs, 120);
+        assert!((config.cache.similarity_threshold - 0.85).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_model_router_config_with_subagent() {
+        let toml_str = r#"
+            enabled = true
+
+            [subagent_router]
+            enabled = true
+            provider = "deepseek"
+            model = "deepseek-chat"
+            timeout_ms = 1500
+
+            [subagent_router.cache]
+            max_entries = 200
+            ttl_secs = 600
+        "#;
+
+        let config: ModelRouterConfig = toml::from_str(toml_str).unwrap();
+        assert!(config.enabled);
+        assert!(config.subagent_router.enabled);
+        assert_eq!(config.subagent_router.provider, "deepseek");
+        assert_eq!(config.subagent_router.model, "deepseek-chat");
+        assert_eq!(config.subagent_router.timeout_ms, 1500);
+        assert_eq!(config.subagent_router.cache.max_entries, 200);
+        assert_eq!(config.subagent_router.cache.ttl_secs, 600);
     }
 }

@@ -268,6 +268,9 @@ pub struct AgentLoop {
     pub config: Config,
     /// Runtime state for the model router (manual override, auto-routing toggle).
     pub model_router_state: model_router::ModelRouterState,
+    /// Hybrid router combining subagent semantic routing with rule-based fallback.
+    /// Uses Arc<RwLock> for concurrent access from background tasks.
+    pub hybrid_router: std::sync::Arc<tokio::sync::RwLock<model_router::HybridRouter>>,
     /// Context construction strategy for the active provider. Selected
     /// at construction via `ctx::for_provider` and rebuilt on
     /// `AgentCommand::ReloadConfig` when the provider changes.
@@ -572,6 +575,9 @@ impl AgentLoop {
         let env_snapshot = crate::ctx::EnvSnapshot::capture(&working_dir);
 
         let model_router_state = model_router::ModelRouterState::from_config(&config.model_router);
+        let hybrid_router = std::sync::Arc::new(tokio::sync::RwLock::new(
+            model_router::HybridRouter::new(config.model_router.clone()),
+        ));
 
         let agent = Self {
             conversation,
@@ -580,6 +586,7 @@ impl AgentLoop {
             permission_store,
             config,
             model_router_state,
+            hybrid_router,
             ctx,
             env_snapshot,
             phase: AgentPhase::Idle,
@@ -652,7 +659,12 @@ impl AgentLoop {
 
     /// Analyze the current message and determine the optimal provider.
     /// Returns None if routing is disabled, manual override is set, or no route matches.
-    fn route_for_current_message(&self) -> Option<(String, Option<String>)> {
+    ///
+    /// This async method checks:
+    /// 1. Manual override (highest priority)
+    /// 2. Subagent routing cache (if subagent enabled)
+    /// 3. Rule-based routing (fallback)
+    async fn route_for_current_message_async(&self) -> Option<(String, Option<String>)> {
         // Check if manual override is set — user explicitly switched model
         if let Some((provider, model)) = self.model_router_state.effective_provider() {
             let current_provider = &self.config.default_provider;
@@ -667,8 +679,27 @@ impl AgentLoop {
             return None;
         }
 
-        let router_config = &self.config.model_router;
         let message = self.last_user_message()?;
+
+        // 1. Check subagent routing cache first (async)
+        {
+            let router = self.hybrid_router.read().await;
+            if let Some(ref subagent) = router.subagent() {
+                if let Some(cached_decision) = subagent.cached_decision(message) {
+                    // Only switch if the routed provider is different from current
+                    let current_provider = &self.config.default_provider;
+                    if cached_decision.provider != *current_provider
+                        || !cached_decision.model.is_empty()
+                    {
+                        return Some((cached_decision.provider, Some(cached_decision.model)));
+                    }
+                    return None; // Already using the right provider
+                }
+            }
+        }
+
+        // 2. Fall back to rule-based routing
+        let router_config = &self.config.model_router;
         let decision = model_router::route_message(message, self.current_turn_tool_calls, router_config)?;
 
         let provider_name = decision.provider_name?;
@@ -685,7 +716,7 @@ impl AgentLoop {
     /// Apply model routing: switch provider if the routed provider differs from current.
     /// Returns true if provider was switched.
     async fn apply_model_routing(&mut self) -> bool {
-        if let Some((provider_name, model_override)) = self.route_for_current_message() {
+        if let Some((provider_name, model_override)) = self.route_for_current_message_async().await {
             // Find the provider config
             if let Some(provider_config) = self.config.providers.get(&provider_name) {
                 let mut pc = provider_config.clone();
@@ -1091,6 +1122,51 @@ impl AgentLoop {
         let _ = self
             .event_tx
             .send(AgentEvent::PhaseChange(AgentPhase::Thinking));
+
+        // Subagent semantic routing: check if we should use subagent routing
+        // and spawn background task to analyze message and cache the routing decision.
+        //
+        // NOTE: The actual LLM call for subagent routing is deferred to a background task.
+        // For now, we use rule-based routing as the primary method and cache results
+        // for future use when subagent routing is fully implemented.
+        {
+            let router = self.hybrid_router.read().await;
+            if router.has_subagent() && self.config.model_router.subagent_router.enabled {
+                let message = content.clone();
+
+                // Check if we already have a cached result
+                let has_cached = router
+                    .subagent()
+                    .map(|s| s.cached_decision(&message).is_some())
+                    .unwrap_or(false);
+
+                if !has_cached {
+                    // For now, use rule-based routing as fallback
+                    // In the future, this will spawn a background task to call the subagent LLM
+                    let router_config = &self.config.model_router;
+                    if let Some(decision) = model_router::route_message(&message, 0, router_config) {
+                        let category = match decision.level {
+                            model_router::ComplexityLevel::Simple => model_router::TaskCategory::SimpleQa,
+                            model_router::ComplexityLevel::Code => model_router::TaskCategory::CodeGen,
+                            model_router::ComplexityLevel::Complex => model_router::TaskCategory::ComplexReasoning,
+                        };
+
+                        let subagent_decision = model_router::SubagentRoutingDecision {
+                            provider: decision.provider_name.unwrap_or("unknown").to_string(),
+                            model: decision.model_override.unwrap_or("default").to_string(),
+                            category,
+                            reason: decision.recommendation_reason.unwrap_or("Rule-based routing").to_string(),
+                            confidence: 0.7, // Default confidence for rule-based routing
+                        };
+
+                        // Cache the decision
+                        drop(router); // Release read lock
+                        let mut router = self.hybrid_router.write().await;
+                        router.apply_subagent_result(&message, subagent_decision);
+                    }
+                }
+            }
+        }
 
         self.run_turn_loop().await;
     }
