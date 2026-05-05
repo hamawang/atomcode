@@ -276,18 +276,28 @@ pub(super) fn execute_slash_command(
                 // Show recommendation for current task context
                 let router_config = &ctx.config.model_router;
                 if !router_config.enabled {
-                    renderer.render(UiLine::CommandOutput(
-                        "  自动路由未启用。使用 /model auto 启用。\n  当前模型: {} / {}\n".into()
-                    ));
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  自动路由未启用。使用 /model auto 启用。\n  当前模型: {} / {}\n",
+                        ctx.config.default_provider, ctx.model_name
+                    )));
                     renderer.flush();
                     return Ok(());
                 }
-                // Show recommendation based on a sample analysis
-                let sample_message = "Hello, how are you?";
+                // Analyze user-provided text or last user message from conversation
+                let analysis_text: String = if !arg.trim().is_empty() {
+                    // User passed explicit text to analyze
+                    arg.trim().to_string()
+                } else {
+                    // Fall back to a generic prompt with instruction
+                    "  (未指定分析文本，显示配置示例)\n  用法: /model recommend <要分析的文本>\n".to_string()
+                };
                 if let Some(decision) = atomcode_core::config::model_router::route_message(
-                    sample_message, 0, router_config
+                    &analysis_text, 0, router_config
                 ) {
                     let mut txt = String::from("  模型推荐 (基于当前配置):\n\n");
+                    if !arg.trim().is_empty() {
+                        txt.push_str(&format!("  分析文本: {}\n\n", arg.trim()));
+                    }
                     txt.push_str(&atomcode_core::config::model_router::format_recommendation(&decision));
                     txt.push_str("\n  提示: 路由器会根据实际任务复杂度自动选择最优模型。\n");
                     renderer.render(UiLine::CommandOutput(txt));
@@ -340,12 +350,12 @@ pub(super) fn execute_slash_command(
                 renderer.render(UiLine::CommandOutput(
                     "  /model 子命令:\n\
                      \n\
-                     /model              显示当前模型状态\n\
-                     /model list         列出所有可用模型\n\
-                     /model switch <p>   手动切换模型\n\
-                     /model recommend    显示推荐模型\n\
-                     /model auto         启用/禁用自动路由\n\
-                     /model reset        重置为默认配置\n"
+                     /model                    显示当前模型状态\n\
+                     /model list               列出所有可用模型\n\
+                     /model switch <p> [m]     手动切换模型\n\
+                     /model recommend <text>   分析文本并推荐模型\n\
+                     /model auto               启用/禁用自动路由\n\
+                     /model reset              重置为默认配置\n"
                         .into()
                 ));
                 renderer.flush();

@@ -306,89 +306,370 @@ fn compute_tool_score(tool_calls: usize, thresholds: &ComplexityThresholds) -> f
 
 /// Code-related keywords that indicate a code generation task.
 ///
-/// Matching strategy: uses `str::contains` for intentional fuzzy matching.
-/// This provides good recall for mixed-language and informal input at the cost
-/// of occasional false positives (e.g. "classification" contains "class").
-/// The weighted scoring system ensures individual false positives have minimal
-/// impact on the overall routing decision.
-const CODE_KEYWORDS: &[&str] = &[
-    // English
-    "function", "fn ", "def ", "class ", "struct ", "enum ", "impl ",
-    "trait ", "interface ", "module ", "import ", "export ",
-    "const ", "let ", "var ", "mut ", "async ", "await ",
-    "return ", "if ", "else ", "for ", "while ", "match ",
-    "switch ", "case ", "break ", "continue ",
-    "public ", "private ", "protected ", "static ",
-    "void ", "int ", "string ", "bool ", "float ", "double ",
-    "error", "result", "option", "unwrap", "expect",
-    "test", "assert", "mock", "debug",
-    "cargo", "npm", "pip", "make", "cmake",
-    "git", "docker", "kubernetes", "k8s",
-    "api", "http", "json", "yaml", "toml",
-    "sql", "query", "database", "table",
-    "refactor", "implement", "fix", "bug", "compile",
-    "rust", "python", "javascript", "typescript", "golang",
-    // Chinese (代码相关)
-    "函数", "方法", "类", "结构体", "枚举", "接口", "模块",
-    "导入", "导出", "变量", "常量", "异步", "返回",
-    "循环", "条件", "判断", "匹配", "断言", "调试",
-    "编译", "构建", "部署", "运行", "测试", "修复",
-    "重构", "实现", "优化", "代码", "程序", "算法",
-    "数据库", "查询", "配置", "日志", "错误",
-    "依赖", "框架", "插件", "服务", "组件",
+/// Matching strategy:
+/// - Short English keywords (<=4 chars) and high-frequency generic words
+///   use word-boundary matching to avoid false positives like "latest"
+///   matching "test" or "prefix" matching "fix".
+/// - Longer / specific English keywords use plain `contains`.
+/// - Chinese keywords always use `contains` (no word boundaries in CJK).
+const CODE_KEYWORDS: &[CodeKeyword] = &[
+    // --- High-frequency generic words: boundary-aware matching ---
+    CodeKeyword::new("test", true),     // would match "latest", "contest", etc.
+    CodeKeyword::new("fix", true),      // would match "prefix", "fixture", etc.
+    CodeKeyword::new("error", true),    // would match "terrorise", "errored"
+    CodeKeyword::new("git", true),      // would match "digital", "digit"
+    CodeKeyword::new("api", true),      // would match "rapid", "typing"
+    CodeKeyword::new("config", true),   // would match "reconfiguration"
+    CodeKeyword::new("make", true),     // would match "maker", "remake"
+    CodeKeyword::new("mock", true),     // would match "mockery", "smock"
+    CodeKeyword::new("debug", true),    // would match "debugging"
+    CodeKeyword::new("result", true),   // would match "resulting"
+    CodeKeyword::new("option", true),   // would match "optional"
+    CodeKeyword::new("return", true),   // would match "returning"
+    CodeKeyword::new("query", true),    // would match "querying"
+    CodeKeyword::new("table", true),    // would match "tablet"
+    CodeKeyword::new("module", true),   // would match "module's"
+    CodeKeyword::new("break", true),    // would match "breaking"
+    CodeKeyword::new("match", true),    // would match "matched"
+    CodeKeyword::new("http", true),     // would match "https"
+    CodeKeyword::new("json", true),     // would match "jsonify"
+    CodeKeyword::new("yaml", true),     // boundary-aware
+    CodeKeyword::new("toml", true),     // boundary-aware
+
+    // --- Language keywords with trailing space: already boundary-safe ---
+    CodeKeyword::new("fn ", false),
+    CodeKeyword::new("def ", false),
+    CodeKeyword::new("class ", false),
+    CodeKeyword::new("struct ", false),
+    CodeKeyword::new("enum ", false),
+    CodeKeyword::new("impl ", false),
+    CodeKeyword::new("trait ", false),
+    CodeKeyword::new("interface ", false),
+    CodeKeyword::new("import ", false),
+    CodeKeyword::new("export ", false),
+    CodeKeyword::new("const ", false),
+    CodeKeyword::new("let ", false),
+    CodeKeyword::new("var ", false),
+    CodeKeyword::new("mut ", false),
+    CodeKeyword::new("async ", false),
+    CodeKeyword::new("await ", false),
+    CodeKeyword::new("if ", false),
+    CodeKeyword::new("else ", false),
+    CodeKeyword::new("for ", false),
+    CodeKeyword::new("while ", false),
+    CodeKeyword::new("switch ", false),
+    CodeKeyword::new("case ", false),
+    CodeKeyword::new("continue ", false),
+    CodeKeyword::new("public ", false),
+    CodeKeyword::new("private ", false),
+    CodeKeyword::new("protected ", false),
+    CodeKeyword::new("static ", false),
+    CodeKeyword::new("void ", false),
+    CodeKeyword::new("int ", false),
+    CodeKeyword::new("string ", false),
+    CodeKeyword::new("bool ", false),
+    CodeKeyword::new("float ", false),
+    CodeKeyword::new("double ", false),
+
+    // --- Longer English keywords: plain contains is safe ---
+    CodeKeyword::new("function", false),
+    CodeKeyword::new("unwrap", false),
+    CodeKeyword::new("expect", false),
+    CodeKeyword::new("assert", false),
+    CodeKeyword::new("cargo", false),
+    CodeKeyword::new("npm", false),
+    CodeKeyword::new("pip", false),
+    CodeKeyword::new("cmake", false),
+    CodeKeyword::new("docker", false),
+    CodeKeyword::new("kubernetes", false),
+    CodeKeyword::new("k8s", false),
+    CodeKeyword::new("sql", false),
+    CodeKeyword::new("database", false),
+    CodeKeyword::new("implement", false),
+    CodeKeyword::new("bug", false),
+    CodeKeyword::new("compile", false),
+    CodeKeyword::new("rust", false),
+    CodeKeyword::new("python", false),
+    CodeKeyword::new("javascript", false),
+    CodeKeyword::new("typescript", false),
+    CodeKeyword::new("golang", false),
+
+    // --- Chinese keywords: always plain contains ---
+    CodeKeyword::new("函数", false),
+    CodeKeyword::new("方法", false),
+    CodeKeyword::new("类", false),
+    CodeKeyword::new("结构体", false),
+    CodeKeyword::new("枚举", false),
+    CodeKeyword::new("接口", false),
+    CodeKeyword::new("模块", false),
+    CodeKeyword::new("导入", false),
+    CodeKeyword::new("导出", false),
+    CodeKeyword::new("变量", false),
+    CodeKeyword::new("常量", false),
+    CodeKeyword::new("异步", false),
+    CodeKeyword::new("返回", false),
+    CodeKeyword::new("循环", false),
+    CodeKeyword::new("条件", false),
+    CodeKeyword::new("判断", false),
+    CodeKeyword::new("匹配", false),
+    CodeKeyword::new("断言", false),
+    CodeKeyword::new("调试", false),
+    CodeKeyword::new("编译", false),
+    CodeKeyword::new("构建", false),
+    CodeKeyword::new("部署", false),
+    CodeKeyword::new("运行", false),
+    CodeKeyword::new("测试", false),
+    CodeKeyword::new("修复", false),
+    CodeKeyword::new("实现", false),
+    CodeKeyword::new("代码", false),
+    CodeKeyword::new("程序", false),
+    CodeKeyword::new("算法", false),
+    CodeKeyword::new("数据库", false),
+    CodeKeyword::new("查询", false),
+    CodeKeyword::new("配置", false),
+    CodeKeyword::new("日志", false),
+    CodeKeyword::new("错误", false),
+    CodeKeyword::new("依赖", false),
+    CodeKeyword::new("框架", false),
+    CodeKeyword::new("插件", false),
+    CodeKeyword::new("服务", false),
+    CodeKeyword::new("组件", false),
 ];
 
+/// A keyword entry with optional boundary-aware matching.
+#[derive(Debug, Clone, Copy)]
+struct CodeKeyword {
+    text: &'static str,
+    /// When true, only match at word boundaries (avoids substring false positives).
+    boundary: bool,
+}
+
+impl CodeKeyword {
+    const fn new(text: &'static str, boundary: bool) -> Self {
+        Self { text, boundary }
+    }
+}
+
 /// General / conversational keywords that indicate a simple QA task.
-const SIMPLE_KEYWORDS: &[&str] = &[
-    // English
-    "hello", "hi", "hey", "thanks", "thank", "please",
-    "what is", "who is", "how to", "can you",
-    "explain", "tell me", "help", "meaning",
-    "weather", "time", "date", "joke",
+const SIMPLE_KEYWORDS: &[CodeKeyword] = &[
+    // English — multi-word phrases are already boundary-safe
+    CodeKeyword::new("hello", false),
+    CodeKeyword::new("hi", true),     // short, boundary-aware
+    CodeKeyword::new("hey", false),
+    CodeKeyword::new("thanks", false),
+    CodeKeyword::new("thank", false),
+    CodeKeyword::new("please", false),
+    CodeKeyword::new("what is", false),
+    CodeKeyword::new("who is", false),
+    CodeKeyword::new("how to", false),
+    CodeKeyword::new("can you", false),
+    CodeKeyword::new("explain", false),
+    CodeKeyword::new("tell me", false),
+    CodeKeyword::new("help", false),
+    CodeKeyword::new("meaning", false),
+    CodeKeyword::new("weather", false),
+    CodeKeyword::new("time", true),   // boundary-aware: "timeout" is not conversational
+    CodeKeyword::new("date", false),
+    CodeKeyword::new("joke", false),
     // Chinese (简单对话)
-    "你好", "嗨", "谢谢", "请问", "帮忙",
-    "是什么", "是谁", "怎么做", "能不能",
-    "解释", "告诉我", "帮助", "含义",
-    "天气", "时间", "日期", "笑话",
+    CodeKeyword::new("你好", false),
+    CodeKeyword::new("嗨", false),
+    CodeKeyword::new("谢谢", false),
+    CodeKeyword::new("请问", false),
+    CodeKeyword::new("帮忙", false),
+    CodeKeyword::new("是什么", false),
+    CodeKeyword::new("是谁", false),
+    CodeKeyword::new("怎么做", false),
+    CodeKeyword::new("能不能", false),
+    CodeKeyword::new("解释", false),
+    CodeKeyword::new("告诉我", false),
+    CodeKeyword::new("帮助", false),
+    CodeKeyword::new("含义", false),
+    CodeKeyword::new("天气", false),
+    CodeKeyword::new("时间", false),
+    CodeKeyword::new("日期", false),
+    CodeKeyword::new("笑话", false),
 ];
 
 /// Complex reasoning keywords.
-const COMPLEX_KEYWORDS: &[&str] = &[
-    // English
-    "architecture", "design", "strategy", "trade-off", "tradeoff",
-    "compare", "evaluate", "analyze", "optimize", "performance",
-    "security", "scalability", "reliability", "availability",
-    "migration", "refactor", "system", "distributed",
-    "algorithm", "data structure", "complexity",
-    "proof", "theorem", "mathematical",
-    // Chinese (复杂推理)
-    "架构", "设计", "策略", "权衡", "对比",
-    "评估", "分析", "优化", "性能", "效率",
-    "安全", "可扩展", "可靠性", "可用性",
-    "迁移", "重构", "分布式", "系统",
-    "算法", "数据结构", "复杂度",
-    "证明", "数学", "推理",
+const COMPLEX_KEYWORDS: &[CodeKeyword] = &[
+    // English — removed duplicates with CODE_KEYWORDS:
+    //   "refactor" (was in both), "optimize" (was in both),
+    //   "performance" (was in both), "algorithm" (was in both)
+    CodeKeyword::new("architecture", false),
+    CodeKeyword::new("design", false),
+    CodeKeyword::new("strategy", false),
+    CodeKeyword::new("trade-off", false),
+    CodeKeyword::new("tradeoff", false),
+    CodeKeyword::new("compare", false),
+    CodeKeyword::new("evaluate", false),
+    CodeKeyword::new("analyze", false),
+    CodeKeyword::new("security", false),
+    CodeKeyword::new("scalability", false),
+    CodeKeyword::new("reliability", false),
+    CodeKeyword::new("availability", false),
+    CodeKeyword::new("migration", false),
+    CodeKeyword::new("system", false),
+    CodeKeyword::new("distributed", false),
+    CodeKeyword::new("data structure", false),
+    CodeKeyword::new("complexity", false),
+    CodeKeyword::new("proof", false),
+    CodeKeyword::new("theorem", false),
+    CodeKeyword::new("mathematical", false),
+    // Chinese (复杂推理) — removed duplicates with CODE_KEYWORDS:
+    //   "重构" (was in both), "优化" (was in both),
+    //   "性能" (was in both), "算法" (was in both)
+    CodeKeyword::new("架构", false),
+    CodeKeyword::new("设计", false),
+    CodeKeyword::new("策略", false),
+    CodeKeyword::new("权衡", false),
+    CodeKeyword::new("对比", false),
+    CodeKeyword::new("评估", false),
+    CodeKeyword::new("分析", false),
+    CodeKeyword::new("效率", false),
+    CodeKeyword::new("安全", false),
+    CodeKeyword::new("可扩展", false),
+    CodeKeyword::new("可靠性", false),
+    CodeKeyword::new("可用性", false),
+    CodeKeyword::new("迁移", false),
+    CodeKeyword::new("分布式", false),
+    CodeKeyword::new("系统", false),
+    CodeKeyword::new("数据结构", false),
+    CodeKeyword::new("复杂度", false),
+    CodeKeyword::new("证明", false),
+    CodeKeyword::new("数学", false),
+    CodeKeyword::new("推理", false),
 ];
 
-/// Compute a 0.0-1.0 score based on keyword analysis.
+/// Check if a keyword match occurs at a word boundary.
+///
+/// A word boundary means the character immediately before and after the match
+/// is NOT an ASCII alphanumeric or underscore. This prevents "test" from
+/// matching inside "latest" or "contest".
+fn is_word_boundary(message: &str, keyword: &str) -> bool {
+    if let Some(start) = message.find(keyword) {
+        let end = start + keyword.len();
+        let before_ok = start == 0
+            || !message.as_bytes()[start - 1].is_ascii_alphanumeric()
+                && message.as_bytes()[start - 1] != b'_';
+        let after_ok = end >= message.len()
+            || !message.as_bytes()[end].is_ascii_alphanumeric()
+                && message.as_bytes()[end] != b'_';
+        before_ok && after_ok
+    } else {
+        false
+    }
+}
+
+/// Check if a keyword is present in the message, respecting boundary rules.
+fn keyword_matches(message: &str, kw: &CodeKeyword) -> bool {
+    if kw.boundary {
+        is_word_boundary(message, kw.text)
+    } else {
+        message.contains(kw.text)
+    }
+}
+
+/// Detect structural features that indicate code-related content.
+///
+/// Looks for:
+/// - Fenced code blocks (``` ... ```)
+/// - Inline code (`...`)
+/// - File paths (e.g., src/main.rs, /usr/bin/foo, ~/config.toml)
+/// - Command-line snippets (e.g., $ command, # command, cargo build)
+/// - Variable assignments with types (e.g., `let x: Type`)
+fn detect_structural_code_features(message: &str) -> f64 {
+    let mut score: f64 = 0.0;
+
+    // Fenced code blocks (triple backtick)
+    if message.contains("```") {
+        score += 0.3;
+    }
+
+    // Inline code (single backtick pairs)
+    let backtick_count = message.chars().filter(|&c| c == '`').count();
+    if backtick_count >= 2 {
+        score += 0.15;
+    }
+
+    // File path patterns: ends with common code extensions
+    let code_extensions = [
+        ".rs", ".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".java", ".c", ".cpp",
+        ".h", ".hpp", ".cs", ".rb", ".php", ".swift", ".kt", ".scala", ".sh",
+        ".toml", ".yaml", ".yml", ".json", ".xml", ".html", ".css", ".sql",
+        ".vue", ".svelte", ".dart", ".lua", ".r", ".m",
+    ];
+    for ext in &code_extensions {
+        if message.contains(ext) {
+            score += 0.15;
+            break; // only count once
+        }
+    }
+
+    // Unix/Windows path patterns
+    let has_path = message.contains("/src/")
+        || message.contains("/usr/")
+        || message.contains("/home/")
+        || message.contains("/etc/")
+        || message.contains("~/")
+        || message.contains("\\src\\")
+        || message.contains("\\Users\\");
+    if has_path {
+        score += 0.1;
+    }
+
+    // Command-line patterns: lines starting with $ or #, or common CLI tools
+    let has_cli = message.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with("$ ")
+            || trimmed.starts_with("# ")
+            || trimmed.starts_with(">>> ")
+    });
+    if has_cli {
+        score += 0.15;
+    }
+
+    // Type annotations (Rust/TypeScript style `: Type`)
+    let has_type_annot = message.contains(": &str")
+        || message.contains(": String")
+        || message.contains(": usize")
+        || message.contains(": i32")
+        || message.contains(": bool")
+        || message.contains(": Option<")
+        || message.contains(": Result<")
+        || message.contains(": Vec<");
+    if has_type_annot {
+        score += 0.1;
+    }
+
+    score.min(0.4) // cap structural bonus at 0.4
+}
+
+/// Compute a 0.0-1.0 score based on keyword analysis and structural features.
 /// Returns higher scores for code-related content.
 fn compute_keyword_score(message: &str) -> f64 {
     let lower = message.to_lowercase();
 
-    let code_hits = CODE_KEYWORDS.iter().filter(|kw| lower.contains(**kw)).count();
-    let simple_hits = SIMPLE_KEYWORDS.iter().filter(|kw| lower.contains(**kw)).count();
-    let complex_hits = COMPLEX_KEYWORDS.iter().filter(|kw| lower.contains(**kw)).count();
+    let code_hits = CODE_KEYWORDS.iter().filter(|kw| keyword_matches(&lower, kw)).count();
+    let simple_hits = SIMPLE_KEYWORDS.iter().filter(|kw| keyword_matches(&lower, kw)).count();
+    let complex_hits = COMPLEX_KEYWORDS.iter().filter(|kw| keyword_matches(&lower, kw)).count();
 
     let total_hits = code_hits + simple_hits + complex_hits;
+
+    // Structural features bonus (code blocks, paths, CLI patterns)
+    let structural_bonus = detect_structural_code_features(message);
+
     if total_hits == 0 {
-        return 0.5; // neutral when no keywords match
+        // No keyword hits — rely on structural features alone
+        return (0.5 + structural_bonus).clamp(0.0, 1.0);
     }
 
     // Weighted average: code=0.7, complex=0.9, simple=0.2
-    let weighted = (code_hits as f64 * 0.7 + complex_hits as f64 * 0.9 + simple_hits as f64 * 0.2)
+    let keyword_score = (code_hits as f64 * 0.7 + complex_hits as f64 * 0.9 + simple_hits as f64 * 0.2)
         / total_hits as f64;
 
-    weighted.clamp(0.0, 1.0)
+    // Blend keyword score with structural bonus
+    (keyword_score + structural_bonus).clamp(0.0, 1.0)
 }
 
 /// Classify a message into a complexity level based on the computed score.

@@ -293,6 +293,10 @@ pub struct AgentLoop {
 
     // Per-turn counters
     tool_call_count: usize,
+    /// Tool call count for the current LLM turn (reset at each turn start).
+    /// Unlike `tool_call_count` which accumulates across all turns in a task,
+    /// this tracks only the current turn's tool calls for routing decisions.
+    current_turn_tool_calls: usize,
     /// LLM round-trip count (standard "turn" metric).
     /// Each iteration of run_turn_loop = 1 turn, regardless of how many
     /// tools were called in that iteration.
@@ -583,6 +587,7 @@ impl AgentLoop {
             total_tokens: 0,
             turn_start: None,
             tool_call_count: 0,
+            current_turn_tool_calls: 0,
             turn_count: 0,
             max_turns: None,
             retry_count: 0,
@@ -664,7 +669,7 @@ impl AgentLoop {
 
         let router_config = &self.config.model_router;
         let message = self.last_user_message()?;
-        let decision = model_router::route_message(message, self.tool_call_count, router_config)?;
+        let decision = model_router::route_message(message, self.current_turn_tool_calls, router_config)?;
 
         let provider_name = decision.provider_name?;
 
@@ -699,11 +704,11 @@ impl AgentLoop {
                     }
                     Err(e) => {
                         // Log error but continue with current provider
-                        eprintln!("[model-router] Failed to create routed provider '{}': {}", provider_name, e);
+                        log::error!("[model-router] Failed to create routed provider '{}': {}", provider_name, e);
                     }
                 }
             } else {
-                eprintln!("[model-router] Routed provider '{}' not found in config", provider_name);
+                log::error!("[model-router] Routed provider '{}' not found in config", provider_name);
             }
         }
         false
@@ -1011,6 +1016,7 @@ impl AgentLoop {
         self.conversation.add_user_message(&clean);
         self.turn_tokens = 0;
         self.tool_call_count = 0;
+        self.current_turn_tool_calls = 0;
         // Reset the reflection marker so the next cadence checkpoint is
         // measured from the start of this new task chain, not from the
         // tool count accumulated in the previous task.
@@ -1109,6 +1115,8 @@ impl AgentLoop {
                 return;
             }
             self.turn_count += 1;
+            // Reset per-turn tool call counter (task-level counter accumulates across turns).
+            self.current_turn_tool_calls = 0;
 
             // Decrement diagnosis read-only counter each turn.
             if self.diagnosis_read_only_turns > 0 {
@@ -1672,6 +1680,7 @@ impl AgentLoop {
                     self.turn_tokens += tokens;
                     self.total_tokens += tokens;
                     self.tool_call_count += tool_count;
+                    self.current_turn_tool_calls += tool_count;
                     // Track silent rounds: model used tools without explaining anything.
                     let had_text = text.as_ref().map(|t| !t.trim().is_empty()).unwrap_or(false);
                     if had_text {

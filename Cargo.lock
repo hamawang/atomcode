@@ -161,6 +161,7 @@ dependencies = [
  "futures",
  "ignore",
  "libc",
+ "log",
  "regex",
  "reqwest",
  "serde",
