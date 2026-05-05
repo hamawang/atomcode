@@ -657,6 +657,40 @@ impl AgentLoop {
             })
     }
 
+    /// Collect the full text response from a subagent LLM call.
+    ///
+    /// Sends the messages to the provider's streaming API and accumulates
+    /// all `Delta` events into a single string. Returns an error if the
+    /// stream fails or yields no content.
+    async fn collect_subagent_response(
+        provider: &dyn LlmProvider,
+        messages: &[crate::conversation::message::Message],
+    ) -> anyhow::Result<String> {
+        use futures::StreamExt;
+
+        let mut stream = provider.chat_stream(messages, None)?;
+        let mut response = String::new();
+
+        while let Some(event) = stream.next().await {
+            match event? {
+                crate::stream::StreamEvent::Delta(text) => {
+                    response.push_str(&text);
+                }
+                crate::stream::StreamEvent::Done { .. } => break,
+                crate::stream::StreamEvent::Error(e) => {
+                    anyhow::bail!("Subagent stream error: {}", e);
+                }
+                _ => {} // Ignore Usage, Reasoning, ToolCall events
+            }
+        }
+
+        if response.is_empty() {
+            anyhow::bail!("Subagent returned empty response");
+        }
+
+        Ok(response)
+    }
+
     /// Analyze the current message and determine the optimal provider.
     /// Returns None if routing is disabled, manual override is set, or no route matches.
     ///
@@ -682,9 +716,10 @@ impl AgentLoop {
         let message = self.last_user_message()?;
 
         // 1. Check subagent routing cache first (async)
+        // Uses write lock because cached_decision triggers opportunistic cleanup_expired.
         {
-            let router = self.hybrid_router.read().await;
-            if let Some(ref subagent) = router.subagent() {
+            let mut router = self.hybrid_router.write().await;
+            if let Some(subagent) = router.subagent_mut() {
                 if let Some(cached_decision) = subagent.cached_decision(message) {
                     // Only switch if the routed provider is different from current
                     let current_provider = &self.config.default_provider;
@@ -1123,46 +1158,120 @@ impl AgentLoop {
             .event_tx
             .send(AgentEvent::PhaseChange(AgentPhase::Thinking));
 
-        // Subagent semantic routing: check if we should use subagent routing
-        // and spawn background task to analyze message and cache the routing decision.
-        //
-        // NOTE: The actual LLM call for subagent routing is deferred to a background task.
-        // For now, we use rule-based routing as the primary method and cache results
-        // for future use when subagent routing is fully implemented.
+        // Subagent semantic routing: uses a cheap/fast LLM to analyze user intent
+        // and recommend the best model. Falls back to rule-based routing on failure.
         {
-            let router = self.hybrid_router.read().await;
-            if router.has_subagent() && self.config.model_router.subagent_router.enabled {
-                let message = content.clone();
+            let message = content.clone();
 
-                // Check if we already have a cached result
-                let has_cached = router
-                    .subagent()
-                    .map(|s| s.cached_decision(&message).is_some())
-                    .unwrap_or(false);
+            // Pre-clone config values we need (avoids borrow issues with self.config)
+            let subagent_cfg = self.config.model_router.subagent_router.clone();
+            let subagent_enabled = subagent_cfg.enabled;
+            let subagent_provider_name = subagent_cfg.provider.clone();
+            let subagent_model_name = subagent_cfg.model.clone();
+            let subagent_timeout = Duration::from_millis(subagent_cfg.timeout_ms);
+            let has_subagent = {
+                let router = self.hybrid_router.read().await;
+                router.has_subagent()
+            };
 
-                if !has_cached {
-                    // For now, use rule-based routing as fallback
-                    // In the future, this will spawn a background task to call the subagent LLM
-                    let router_config = &self.config.model_router;
-                    if let Some(decision) = model_router::route_message(&message, 0, router_config) {
-                        let category = match decision.level {
-                            model_router::ComplexityLevel::Simple => model_router::TaskCategory::SimpleQa,
-                            model_router::ComplexityLevel::Code => model_router::TaskCategory::CodeGen,
-                            model_router::ComplexityLevel::Complex => model_router::TaskCategory::ComplexReasoning,
-                        };
+            if has_subagent && subagent_enabled {
+                // Acquire write lock — covers cache check, LLM call, and cache insert
+                let mut router = self.hybrid_router.write().await;
 
-                        let subagent_decision = model_router::SubagentRoutingDecision {
-                            provider: decision.provider_name.unwrap_or("unknown").to_string(),
-                            model: decision.model_override.unwrap_or("default").to_string(),
-                            category,
-                            reason: decision.recommendation_reason.unwrap_or("Rule-based routing").to_string(),
-                            confidence: 0.7, // Default confidence for rule-based routing
-                        };
+                // Re-check cache under write lock (another task may have populated it)
+                let already_cached = router
+                    .subagent_mut()
+                    .and_then(|s| s.cached_decision(&message))
+                    .is_some();
 
-                        // Cache the decision
-                        drop(router); // Release read lock
-                        let mut router = self.hybrid_router.write().await;
-                        router.apply_subagent_result(&message, subagent_decision);
+                if !already_cached {
+                    // Try to create a provider for the subagent model
+                    let subagent_decision = if let Some(provider_config) =
+                        self.config.providers.get(&subagent_provider_name)
+                    {
+                        let mut pc = provider_config.clone();
+                        pc.model = subagent_model_name.clone();
+
+                        match crate::provider::create_provider(&pc) {
+                            Ok(subagent_provider) => {
+                                // Build prompts for the subagent
+                                let system_prompt = router
+                                    .subagent()
+                                    .map(|s| s.build_subagent_prompt())
+                                    .unwrap_or_default();
+                                let user_prompt = router
+                                    .subagent()
+                                    .map(|s| s.build_user_prompt(&message))
+                                    .unwrap_or_else(|| message.clone());
+
+                                let messages = vec![
+                                    crate::conversation::message::Message::new(
+                                        crate::conversation::message::Role::System,
+                                        system_prompt,
+                                    ),
+                                    crate::conversation::message::Message::new(
+                                        crate::conversation::message::Role::User,
+                                        user_prompt,
+                                    ),
+                                ];
+
+                                // Call subagent LLM with timeout
+                                let llm_result = tokio::time::timeout(
+                                    subagent_timeout,
+                                    Self::collect_subagent_response(&*subagent_provider, &messages),
+                                )
+                                .await;
+
+                                match llm_result {
+                                    Ok(Ok(response_text)) => {
+                                        // Parse the subagent's JSON response
+                                        router.subagent().and_then(|s| s.parse_response(&response_text)).or_else(|| {
+                                            log::warn!("[subagent] Failed to parse response, falling back to rule-based");
+                                            None
+                                        })
+                                    }
+                                    Ok(Err(e)) => {
+                                        log::warn!("[subagent] LLM call failed: {}, falling back to rule-based", e);
+                                        None
+                                    }
+                                    Err(_) => {
+                                        log::warn!("[subagent] LLM call timed out after {:?}, falling back to rule-based", subagent_timeout);
+                                        None
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                log::warn!("[subagent] Failed to create provider '{}': {}", subagent_provider_name, e);
+                                None
+                            }
+                        }
+                    } else {
+                        log::warn!("[subagent] Provider '{}' not found in config", subagent_provider_name);
+                        None
+                    };
+
+                    // If subagent LLM failed, fall back to rule-based routing
+                    let final_decision = subagent_decision.or_else(|| {
+                        let router_config = &self.config.model_router;
+                        model_router::route_message(&message, 0, router_config).map(|decision| {
+                            let category = match decision.level {
+                                model_router::ComplexityLevel::Simple => model_router::TaskCategory::SimpleQa,
+                                model_router::ComplexityLevel::Code => model_router::TaskCategory::CodeGen,
+                                model_router::ComplexityLevel::Complex => model_router::TaskCategory::ComplexReasoning,
+                            };
+                            model_router::SubagentRoutingDecision {
+                                provider: decision.provider_name.unwrap_or("unknown").to_string(),
+                                model: decision.model_override.unwrap_or("default").to_string(),
+                                category,
+                                reason: decision.recommendation_reason.unwrap_or("Rule-based fallback").to_string(),
+                                confidence: 0.7,
+                            }
+                        })
+                    });
+
+                    // Cache the decision
+                    if let Some(decision) = final_decision {
+                        router.apply_subagent_result(&message, decision);
                     }
                 }
             }

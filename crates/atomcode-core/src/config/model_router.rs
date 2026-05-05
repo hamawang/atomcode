@@ -205,7 +205,11 @@ impl RoutingCache {
     /// Look up a cached routing decision for the given message.
     ///
     /// Returns `None` if no cache hit or entry has expired.
-    pub fn get(&self, message_hash: u64) -> Option<SubagentRoutingDecision> {
+    /// Also performs opportunistic cleanup of expired entries on each access.
+    pub fn get(&mut self, message_hash: u64) -> Option<SubagentRoutingDecision> {
+        // Opportunistic cleanup: remove expired entries on every access
+        self.cleanup_expired();
+
         self.entries.get(&message_hash).and_then(|entry| {
             if entry.created_at.elapsed() < self.ttl {
                 Some(entry.decision.clone())
@@ -767,19 +771,39 @@ const COMPLEX_KEYWORDS: &[CodeKeyword] = &[
 /// A word boundary means the character immediately before and after the match
 /// is NOT an ASCII alphanumeric or underscore. This prevents "test" from
 /// matching inside "latest" or "contest".
+///
+/// Scans ALL occurrences of `keyword` in `message` — returns `true` if any
+/// occurrence is at a word boundary.
 fn is_word_boundary(message: &str, keyword: &str) -> bool {
-    if let Some(start) = message.find(keyword) {
-        let end = start + keyword.len();
-        let before_ok = start == 0
-            || !message.as_bytes()[start - 1].is_ascii_alphanumeric()
-                && message.as_bytes()[start - 1] != b'_';
-        let after_ok = end >= message.len()
-            || !message.as_bytes()[end].is_ascii_alphanumeric()
-                && message.as_bytes()[end] != b'_';
-        before_ok && after_ok
-    } else {
-        false
+    let msg_bytes = message.as_bytes();
+    let kw_len = keyword.len();
+
+    if kw_len == 0 || kw_len > message.len() {
+        return false;
     }
+
+    let mut start = 0;
+    while start <= message.len() - kw_len {
+        // Find the next occurrence of keyword starting at `start`
+        let found = match message[start..].find(keyword) {
+            Some(offset) => start + offset,
+            None => break,
+        };
+
+        let end = found + kw_len;
+        let before_ok = found == 0
+            || (!msg_bytes[found - 1].is_ascii_alphanumeric() && msg_bytes[found - 1] != b'_');
+        let after_ok = end >= message.len()
+            || (!msg_bytes[end].is_ascii_alphanumeric() && msg_bytes[end] != b'_');
+
+        if before_ok && after_ok {
+            return true;
+        }
+
+        start = found + 1;
+    }
+
+    false
 }
 
 /// Check if a keyword is present in the message, respecting boundary rules.
@@ -1070,6 +1094,44 @@ pub struct RoutingDecision<'a> {
     pub quality_score: u8,
 }
 
+/// Owned version of `RoutingDecision` — strings are heap-allocated, no lifetime needed.
+///
+/// Used by `HybridRoutingResult::RuleBased` to avoid `String::leak()` memory leaks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnedRoutingDecision {
+    /// Classified complexity level.
+    pub level: ComplexityLevel,
+    /// Raw complexity score (0.0-1.0).
+    pub score: f64,
+    /// Resolved provider name, or None if no route matched and no fallback.
+    pub provider_name: Option<String>,
+    /// Optional model override from the matched route.
+    pub model_override: Option<String>,
+    /// Why this model was recommended.
+    pub recommendation_reason: Option<String>,
+    /// Cost score (1=cheapest, 10=most expensive).
+    pub cost_score: u8,
+    /// Speed score (1=slowest, 10=fastest).
+    pub speed_score: u8,
+    /// Quality score (1=lowest, 10=highest).
+    pub quality_score: u8,
+}
+
+impl<'a> From<RoutingDecision<'a>> for OwnedRoutingDecision {
+    fn from(d: RoutingDecision<'a>) -> Self {
+        Self {
+            level: d.level,
+            score: d.score,
+            provider_name: d.provider_name.map(|s| s.to_string()),
+            model_override: d.model_override.map(|s| s.to_string()),
+            recommendation_reason: d.recommendation_reason.map(|s| s.to_string()),
+            cost_score: d.cost_score,
+            speed_score: d.speed_score,
+            quality_score: d.quality_score,
+        }
+    }
+}
+
 /// Subagent semantic router.
 ///
 /// Uses a cheap/fast model to analyze user intent and recommend the best model.
@@ -1108,18 +1170,35 @@ impl SubagentRouter {
         Duration::from_millis(self.config.timeout_ms)
     }
 
-    /// Compute a simple hash for message content (for cache key).
+    /// Normalize a message for cache key generation.
+    ///
+    /// Strips leading/trailing whitespace, collapses internal whitespace to single spaces,
+    /// and lowercases the text. This ensures similar messages produce the same cache key.
+    fn normalize_for_cache(message: &str) -> String {
+        message
+            .trim()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    }
+
+    /// Compute a hash for message content (for cache key).
+    ///
+    /// Normalizes the message first (lowercase, collapse whitespace) so that
+    /// similar messages (different casing, extra spaces) hit the same cache entry.
     pub fn hash_message(message: &str) -> u64 {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
 
+        let normalized = Self::normalize_for_cache(message);
         let mut hasher = DefaultHasher::new();
-        message.hash(&mut hasher);
+        normalized.hash(&mut hasher);
         hasher.finish()
     }
 
     /// Look up a cached routing decision.
-    pub fn cached_decision(&self, message: &str) -> Option<SubagentRoutingDecision> {
+    pub fn cached_decision(&mut self, message: &str) -> Option<SubagentRoutingDecision> {
         let hash = Self::hash_message(message);
         self.cache.get(hash)
     }
@@ -1307,8 +1386,8 @@ pub fn route_message<'a>(
 pub enum HybridRoutingResult {
     /// Subagent provided a routing decision.
     Subagent(SubagentRoutingDecision),
-    /// Fallback to rule-based routing.
-    RuleBased(RoutingDecision<'static>),
+    /// Fallback to rule-based routing (owned strings, no memory leak).
+    RuleBased(OwnedRoutingDecision),
     /// No routing decision available.
     None,
 }
@@ -1357,9 +1436,9 @@ impl HybridRouter {
     ///
     /// This is a synchronous method that returns immediately. The actual subagent
     /// LLM call should be made externally, and the result passed to `apply_subagent_result`.
-    pub fn route_sync(&self, message: &str, tool_call_count: usize) -> HybridRoutingResult {
+    pub fn route_sync(&mut self, message: &str, tool_call_count: usize) -> HybridRoutingResult {
         // 1. Check cache if subagent is available
-        if let Some(ref subagent) = self.subagent {
+        if let Some(ref mut subagent) = self.subagent {
             if let Some(cached) = subagent.cached_decision(message) {
                 return HybridRoutingResult::Subagent(cached);
             }
@@ -1367,18 +1446,8 @@ impl HybridRouter {
 
         // 2. Fall back to rule-based routing
         if let Some(decision) = route_message(message, tool_call_count, &self.config) {
-            // Convert to owned RoutingDecision
-            let owned = RoutingDecision {
-                level: decision.level,
-                score: decision.score,
-                provider_name: decision.provider_name.map(|s| s.to_string().leak() as &str),
-                model_override: decision.model_override.map(|s| s.to_string().leak() as &str),
-                recommendation_reason: decision.recommendation_reason.map(|s| s.to_string().leak() as &str),
-                cost_score: decision.cost_score,
-                speed_score: decision.speed_score,
-                quality_score: decision.quality_score,
-            };
-            HybridRoutingResult::RuleBased(owned)
+            // Convert to owned RoutingDecision (no String::leak — strings are properly owned)
+            HybridRoutingResult::RuleBased(OwnedRoutingDecision::from(decision))
         } else {
             HybridRoutingResult::None
         }
@@ -1942,7 +2011,7 @@ mod subagent_router_tests {
     #[test]
     fn test_routing_cache_miss() {
         let config = RoutingCacheConfig::default();
-        let cache = RoutingCache::new(&config);
+        let mut cache = RoutingCache::new(&config);
 
         let result = cache.get(12345);
         assert_eq!(result, None);
@@ -2205,7 +2274,7 @@ mod subagent_router_tests {
             ..Default::default()
         };
 
-        let router = HybridRouter::new(config);
+        let mut router = HybridRouter::new(config);
 
         // No cache, should fall back to rule-based
         let result = router.route_sync("hello", 0);
