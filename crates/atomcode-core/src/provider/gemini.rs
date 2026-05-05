@@ -96,10 +96,9 @@ impl GeminiProvider {
                         continue;
                     }
                     let role = match msg.role {
-                        Role::System => {
-                            system_parts.push(s.clone());
-                            continue;
-                        }
+                        // System messages are handled by build_system_parts() via systemInstruction field.
+                        // Skip them here to avoid duplication.
+                        Role::System => continue,
                         Role::User => "user",
                         Role::Assistant => "model",
                         Role::Tool => "user",
@@ -192,6 +191,8 @@ impl GeminiProvider {
                         }]
                     }));
                 }
+            }
+        }
 
         contents
     }
@@ -548,6 +549,10 @@ impl LlmProvider for GeminiProvider {
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
