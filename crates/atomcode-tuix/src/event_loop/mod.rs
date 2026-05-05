@@ -148,6 +148,8 @@ pub struct LoopCtx {
     pub telemetry: std::sync::Arc<atomcode_telemetry::Telemetry>,
     /// Original working dir before `/worktree create`, for `/worktree done`.
     pub worktree_original_dir: Option<PathBuf>,
+    /// Runtime state for the model router (manual override, auto-routing toggle).
+    pub model_router_state: atomcode_core::config::model_router::ModelRouterState,
     /// Snapshot of the terminal's rendering capabilities. Probed once at
     /// startup in `lib.rs`; threaded into `App::new` so `UiState` knows
     /// whether to use Unicode or ASCII fallbacks for the spinner glyph

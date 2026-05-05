@@ -325,6 +325,8 @@ pub async fn run(
         dirs
     };
 
+    let model_router_state = atomcode_core::config::model_router::ModelRouterState::from_config(&config.model_router);
+
     let ctx = LoopCtx {
         config,
         model_name,
@@ -357,6 +359,7 @@ pub async fn run(
         mcp_reload: None,
         telemetry,
         worktree_original_dir: None,
+        model_router_state,
         caps,
     };
 

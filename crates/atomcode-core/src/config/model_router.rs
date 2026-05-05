@@ -5,6 +5,54 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Runtime state for the model router (not persisted to config).
+#[derive(Debug, Clone, Default)]
+pub struct ModelRouterState {
+    /// Whether auto-routing is currently enabled.
+    /// Can be toggled by `/model auto` command.
+    pub auto_routing_enabled: bool,
+    /// Manual override: user explicitly switched to this provider.
+    /// When set, auto-routing is bypassed until cleared.
+    pub manual_override: Option<String>,
+    /// Manual override model name.
+    pub manual_override_model: Option<String>,
+}
+
+impl ModelRouterState {
+    /// Create a new state from config defaults.
+    pub fn from_config(config: &ModelRouterConfig) -> Self {
+        Self {
+            auto_routing_enabled: config.enabled,
+            manual_override: None,
+            manual_override_model: None,
+        }
+    }
+
+    /// Set manual override (user switched model).
+    pub fn set_manual_override(&mut self, provider: String, model: Option<String>) {
+        self.manual_override = Some(provider);
+        self.manual_override_model = model;
+    }
+
+    /// Clear manual override and restore auto-routing.
+    pub fn clear_manual_override(&mut self) {
+        self.manual_override = None;
+        self.manual_override_model = None;
+    }
+
+    /// Check if auto-routing should be applied.
+    pub fn should_auto_route(&self) -> bool {
+        self.auto_routing_enabled && self.manual_override.is_none()
+    }
+
+    /// Get the effective provider (manual override takes precedence).
+    pub fn effective_provider(&self) -> Option<(&str, Option<&str>)> {
+        self.manual_override.as_deref().map(|p| {
+            (p, self.manual_override_model.as_deref())
+        })
+    }
+}
+
 /// Configuration for the multi-model router.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelRouterConfig {
@@ -38,6 +86,22 @@ pub struct RouteRule {
     /// Optional model override (uses provider's default model if unset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Cost score (1=cheapest, 10=most expensive). Default 5.
+    #[serde(default = "default_score")]
+    pub cost_score: u8,
+    /// Speed score (1=slowest, 10=fastest). Default 5.
+    #[serde(default = "default_score")]
+    pub speed_score: u8,
+    /// Quality score (1=lowest, 10=highest). Default 5.
+    #[serde(default = "default_score")]
+    pub quality_score: u8,
+    /// Reason why this model is recommended for this category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation_reason: Option<String>,
+}
+
+fn default_score() -> u8 {
+    5
 }
 
 /// Task categories for routing decisions.
@@ -150,18 +214,30 @@ fn default_routes() -> Vec<RouteRule> {
             category: TaskCategory::SimpleQa,
             provider: "openai".to_string(),
             model: Some("gpt-4o-mini".to_string()),
+            cost_score: 2,
+            speed_score: 9,
+            quality_score: 6,
+            recommendation_reason: Some("简单问答任务，使用高性价比的轻量模型，响应速度快".to_string()),
         },
         RouteRule {
             name: "code_gen".to_string(),
             category: TaskCategory::CodeGen,
             provider: "claude".to_string(),
             model: Some("claude-sonnet-4-20250514".to_string()),
+            cost_score: 6,
+            speed_score: 6,
+            quality_score: 9,
+            recommendation_reason: Some("代码生成任务，Claude 在代码理解和生成方面表现优秀".to_string()),
         },
         RouteRule {
             name: "complex_reasoning".to_string(),
             category: TaskCategory::ComplexReasoning,
             provider: "openai".to_string(),
             model: Some("gpt-4o".to_string()),
+            cost_score: 8,
+            speed_score: 4,
+            quality_score: 9,
+            recommendation_reason: Some("复杂推理任务，需要强大的逻辑分析和多步骤推理能力".to_string()),
         },
     ]
 }
@@ -345,6 +421,132 @@ pub fn resolve_provider<'a>(
         .or_else(|| fallback.map(|f| (f, None)))
 }
 
+/// Resolve the provider with full details (scores, reason).
+fn resolve_provider_full<'a>(
+    level: ComplexityLevel,
+    routes: &'a [RouteRule],
+    fallback: Option<&'a str>,
+) -> Option<(&'a str, Option<&'a str>, u8, u8, u8, Option<&'a str>)> {
+    let category = match level {
+        ComplexityLevel::Simple => TaskCategory::SimpleQa,
+        ComplexityLevel::Code => TaskCategory::CodeGen,
+        ComplexityLevel::Complex => TaskCategory::ComplexReasoning,
+    };
+
+    routes
+        .iter()
+        .find(|r| r.category == category && !r.provider.is_empty())
+        .map(|r| (
+            r.provider.as_str(),
+            r.model.as_deref(),
+            r.cost_score,
+            r.speed_score,
+            r.quality_score,
+            r.recommendation_reason.as_deref(),
+        ))
+        .or_else(|| fallback.map(|f| (f, None, 5, 5, 5, None)))
+}
+
+/// Summary information about a model for display.
+#[derive(Debug, Clone)]
+pub struct ModelInfo {
+    /// Rule name.
+    pub name: String,
+    /// Task category.
+    pub category: TaskCategory,
+    /// Provider name.
+    pub provider: String,
+    /// Model name.
+    pub model: String,
+    /// Cost score (1=cheapest, 10=most expensive).
+    pub cost_score: u8,
+    /// Speed score (1=slowest, 10=fastest).
+    pub speed_score: u8,
+    /// Quality score (1=lowest, 10=highest).
+    pub quality_score: u8,
+    /// Recommendation reason.
+    pub reason: Option<String>,
+}
+
+/// List all configured models with their scores.
+pub fn list_models(config: &ModelRouterConfig) -> Vec<ModelInfo> {
+    config.routes.iter().map(|r| ModelInfo {
+        name: r.name.clone(),
+        category: r.category,
+        provider: r.provider.clone(),
+        model: r.model.clone().unwrap_or_else(|| "(default)".to_string()),
+        cost_score: r.cost_score,
+        speed_score: r.speed_score,
+        quality_score: r.quality_score,
+        reason: r.recommendation_reason.clone(),
+    }).collect()
+}
+
+/// Format a score bar for display (e.g., "###-----" for 3/10).
+fn format_score_bar(score: u8, width: usize) -> String {
+    let filled = (score as usize * width) / 10;
+    let empty = width - filled;
+    format!("{}{}", "#".repeat(filled), "-".repeat(empty))
+}
+
+/// Format model recommendation for display.
+pub fn format_recommendation(decision: &RoutingDecision) -> String {
+    let mut out = String::new();
+
+    let level_str = match decision.level {
+        ComplexityLevel::Simple => "简单问答",
+        ComplexityLevel::Code => "代码生成",
+        ComplexityLevel::Complex => "复杂推理",
+    };
+
+    out.push_str(&format!("  任务类型: {} (复杂度: {:.2})\n", level_str, decision.score));
+
+    if let Some(provider) = decision.provider_name {
+        let model = decision.model_override.unwrap_or("(default)");
+        out.push_str(&format!("  推荐模型: {} / {}\n", provider, model));
+    }
+
+    out.push_str(&format!("  成本: {} ({}/10)\n", format_score_bar(decision.cost_score, 10), decision.cost_score));
+    out.push_str(&format!("  速度: {} ({}/10)\n", format_score_bar(decision.speed_score, 10), decision.speed_score));
+    out.push_str(&format!("  质量: {} ({}/10)\n", format_score_bar(decision.quality_score, 10), decision.quality_score));
+
+    if let Some(reason) = decision.recommendation_reason {
+        out.push_str(&format!("  理由: {}\n", reason));
+    }
+
+    out
+}
+
+/// Format all models for display.
+pub fn format_model_list(config: &ModelRouterConfig) -> String {
+    let models = list_models(config);
+    if models.is_empty() {
+        return "  没有配置路由规则。\n".to_string();
+    }
+
+    let mut out = String::from("  可用模型路由:\n\n");
+    for m in &models {
+        let category_str = match m.category {
+            TaskCategory::SimpleQa => "简单问答",
+            TaskCategory::CodeGen => "代码生成",
+            TaskCategory::ComplexReasoning => "复杂推理",
+        };
+        out.push_str(&format!("  [{}] {} / {}\n", category_str, m.provider, m.model));
+        out.push_str(&format!("    成本: {} 速度: {} 质量: {}\n",
+            format_score_bar(m.cost_score, 6),
+            format_score_bar(m.speed_score, 6),
+            format_score_bar(m.quality_score, 6),
+        ));
+        if let Some(reason) = &m.reason {
+            out.push_str(&format!("    {}\n", reason));
+        }
+        out.push('\n');
+    }
+
+    out.push_str(&format!("  自动路由: {}\n", if config.enabled { "已启用" } else { "已禁用" }));
+    out
+}
+
 /// The result of a routing decision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoutingDecision<'a> {
@@ -356,6 +558,14 @@ pub struct RoutingDecision<'a> {
     pub provider_name: Option<&'a str>,
     /// Optional model override from the matched route.
     pub model_override: Option<&'a str>,
+    /// Why this model was recommended.
+    pub recommendation_reason: Option<&'a str>,
+    /// Cost score (1=cheapest, 10=most expensive).
+    pub cost_score: u8,
+    /// Speed score (1=slowest, 10=fastest).
+    pub speed_score: u8,
+    /// Quality score (1=lowest, 10=highest).
+    pub quality_score: u8,
 }
 
 /// Full routing decision: analyze message, classify, and select provider.
@@ -370,13 +580,17 @@ pub fn route_message<'a>(
 
     let score = analyze_complexity(message, tool_call_count, &config.thresholds);
     let level = classify_complexity(score, &config.thresholds);
-    let provider = resolve_provider(level, &config.routes, config.fallback_provider.as_deref());
+    let provider = resolve_provider_full(level, &config.routes, config.fallback_provider.as_deref());
 
-    Some(RoutingDecision {
+    provider.map(|(name, model, cost, speed, quality, reason)| RoutingDecision {
         level,
         score,
-        provider_name: provider.map(|(name, _)| name),
-        model_override: provider.and_then(|(_, model)| model),
+        provider_name: Some(name),
+        model_override: model,
+        recommendation_reason: reason,
+        cost_score: cost,
+        speed_score: speed,
+        quality_score: quality,
     })
 }
 
@@ -520,12 +734,20 @@ mod tests {
                 category: TaskCategory::SimpleQa,
                 provider: "ollama".to_string(),
                 model: Some("llama3".to_string()),
+                cost_score: 2,
+                speed_score: 8,
+                quality_score: 6,
+                recommendation_reason: Some("test reason".to_string()),
             },
             RouteRule {
                 name: "code_gen".to_string(),
                 category: TaskCategory::CodeGen,
                 provider: "claude".to_string(),
                 model: None,
+                cost_score: 6,
+                speed_score: 6,
+                quality_score: 9,
+                recommendation_reason: None,
             },
         ];
         let result = resolve_provider(ComplexityLevel::Simple, &routes, None);
@@ -546,6 +768,10 @@ mod tests {
             category: TaskCategory::SimpleQa,
             provider: String::new(),
             model: None,
+            cost_score: 5,
+            speed_score: 5,
+            quality_score: 5,
+            recommendation_reason: None,
         }];
         let result = resolve_provider(ComplexityLevel::Simple, &routes, Some("fallback"));
         assert_eq!(result, Some(("fallback", None)));
@@ -571,6 +797,10 @@ mod tests {
                     category: TaskCategory::SimpleQa,
                     provider: "ollama".to_string(),
                     model: None,
+                    cost_score: 2,
+                    speed_score: 9,
+                    quality_score: 5,
+                    recommendation_reason: None,
                 },
             ],
             fallback_provider: Some("openai".to_string()),
@@ -594,6 +824,10 @@ mod tests {
                     category: TaskCategory::SimpleQa,
                     provider: "ollama".to_string(),
                     model: Some("llama3".to_string()),
+                    cost_score: 2,
+                    speed_score: 9,
+                    quality_score: 5,
+                    recommendation_reason: Some("fast model".to_string()),
                 },
             ],
             fallback_provider: Some("openai".to_string()),
@@ -603,6 +837,10 @@ mod tests {
         assert_eq!(decision.level, ComplexityLevel::Simple);
         assert_eq!(decision.provider_name, Some("ollama"));
         assert_eq!(decision.model_override, Some("llama3"));
+        assert_eq!(decision.recommendation_reason, Some("fast model"));
+        assert_eq!(decision.cost_score, 2);
+        assert_eq!(decision.speed_score, 9);
+        assert_eq!(decision.quality_score, 5);
     }
 
     #[test]
@@ -655,5 +893,166 @@ mod tests {
         assert_eq!(config.thresholds.short_message_threshold, 50);
         assert_eq!(config.thresholds.simple_threshold, 0.25);
         assert_eq!(config.fallback_provider.as_deref(), Some("openai"));
+        // New fields should have default scores
+        assert_eq!(config.routes[0].cost_score, 5);
+        assert_eq!(config.routes[0].speed_score, 5);
+        assert_eq!(config.routes[0].quality_score, 5);
+    }
+
+    #[test]
+    fn test_config_deserialization_with_scores() {
+        let toml_str = r#"
+            enabled = true
+
+            [[routes]]
+            name = "simple_qa"
+            category = "simple_qa"
+            provider = "ollama"
+            model = "llama3"
+            cost_score = 2
+            speed_score = 9
+            quality_score = 6
+            recommendation_reason = "Fast and cheap"
+
+            [thresholds]
+        "#;
+        let config: ModelRouterConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.routes[0].cost_score, 2);
+        assert_eq!(config.routes[0].speed_score, 9);
+        assert_eq!(config.routes[0].quality_score, 6);
+        assert_eq!(config.routes[0].recommendation_reason.as_deref(), Some("Fast and cheap"));
+    }
+}
+
+#[cfg(test)]
+mod router_state_tests {
+    use super::*;
+
+    #[test]
+    fn test_state_from_config() {
+        let config = ModelRouterConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let state = ModelRouterState::from_config(&config);
+        assert!(state.auto_routing_enabled);
+        assert!(state.manual_override.is_none());
+    }
+
+    #[test]
+    fn test_state_manual_override() {
+        let config = ModelRouterConfig::default();
+        let mut state = ModelRouterState::from_config(&config);
+
+        state.set_manual_override("claude".to_string(), Some("claude-sonnet".to_string()));
+        assert_eq!(state.manual_override.as_deref(), Some("claude"));
+        assert_eq!(state.manual_override_model.as_deref(), Some("claude-sonnet"));
+        assert!(!state.should_auto_route());
+
+        let (provider, model) = state.effective_provider().unwrap();
+        assert_eq!(provider, "claude");
+        assert_eq!(model, Some("claude-sonnet"));
+    }
+
+    #[test]
+    fn test_state_clear_override() {
+        let config = ModelRouterConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut state = ModelRouterState::from_config(&config);
+
+        state.set_manual_override("claude".to_string(), None);
+        assert!(!state.should_auto_route());
+
+        state.clear_manual_override();
+        assert!(state.should_auto_route());
+        assert!(state.effective_provider().is_none());
+    }
+
+    #[test]
+    fn test_state_auto_routing_disabled() {
+        let config = ModelRouterConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let state = ModelRouterState::from_config(&config);
+        assert!(!state.auto_routing_enabled);
+        assert!(!state.should_auto_route());
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    #[test]
+    fn test_list_models() {
+        let config = ModelRouterConfig::default();
+        let models = list_models(&config);
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0].name, "simple_qa");
+        assert_eq!(models[0].provider, "openai");
+        assert_eq!(models[0].cost_score, 2);
+    }
+
+    #[test]
+    fn test_list_models_empty() {
+        let config = ModelRouterConfig {
+            routes: vec![],
+            ..Default::default()
+        };
+        let models = list_models(&config);
+        assert!(models.is_empty());
+    }
+
+    #[test]
+    fn test_format_score_bar() {
+        assert_eq!(format_score_bar(0, 10), "----------");
+        assert_eq!(format_score_bar(10, 10), "##########");
+        assert_eq!(format_score_bar(5, 10), "#####-----");
+        // 3/10 * 6 = 1.8, truncated to 1
+        assert_eq!(format_score_bar(3, 6), "#-----");
+        assert_eq!(format_score_bar(8, 6), "####--");
+    }
+
+    #[test]
+    fn test_format_recommendation() {
+        let decision = RoutingDecision {
+            level: ComplexityLevel::Code,
+            score: 0.55,
+            provider_name: Some("claude"),
+            model_override: Some("claude-sonnet"),
+            recommendation_reason: Some("Good for code"),
+            cost_score: 6,
+            speed_score: 7,
+            quality_score: 9,
+        };
+        let text = format_recommendation(&decision);
+        assert!(text.contains("代码生成"));
+        assert!(text.contains("0.55"));
+        assert!(text.contains("claude / claude-sonnet"));
+        assert!(text.contains("Good for code"));
+        assert!(text.contains("6/10"));
+    }
+
+    #[test]
+    fn test_format_model_list() {
+        let config = ModelRouterConfig::default();
+        let text = format_model_list(&config);
+        assert!(text.contains("简单问答"));
+        assert!(text.contains("代码生成"));
+        assert!(text.contains("复杂推理"));
+        assert!(text.contains("已禁用")); // default is disabled
+    }
+
+    #[test]
+    fn test_format_model_list_empty() {
+        let config = ModelRouterConfig {
+            routes: vec![],
+            ..Default::default()
+        };
+        let text = format_model_list(&config);
+        assert!(text.contains("没有配置路由规则"));
     }
 }

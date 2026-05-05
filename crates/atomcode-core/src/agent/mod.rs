@@ -74,6 +74,8 @@ pub enum AgentCommand {
     RefreshContextStats,
     /// Shutdown the agent.
     Shutdown,
+    /// Update model router state (manual override, auto-routing toggle).
+    UpdateRouterState(crate::config::model_router::ModelRouterState),
 }
 
 /// Reason the agent's turn loop stopped. Carried on TurnComplete so downstream
@@ -264,6 +266,8 @@ pub struct AgentLoop {
     pub turn_runner: TurnRunner,
     pub permission_store: std::sync::Arc<std::sync::RwLock<PermissionStore>>,
     pub config: Config,
+    /// Runtime state for the model router (manual override, auto-routing toggle).
+    pub model_router_state: model_router::ModelRouterState,
     /// Context construction strategy for the active provider. Selected
     /// at construction via `ctx::for_provider` and rebuilt on
     /// `AgentCommand::ReloadConfig` when the provider changes.
@@ -563,12 +567,15 @@ impl AgentLoop {
         // before the first turn's system prompt is assembled.
         let env_snapshot = crate::ctx::EnvSnapshot::capture(&working_dir);
 
+        let model_router_state = model_router::ModelRouterState::from_config(&config.model_router);
+
         let agent = Self {
             conversation,
             tool_registry: shared_tools.clone(),
             turn_runner,
             permission_store,
             config,
+            model_router_state,
             ctx,
             env_snapshot,
             phase: AgentPhase::Idle,
@@ -639,13 +646,23 @@ impl AgentLoop {
     }
 
     /// Analyze the current message and determine the optimal provider.
-    /// Returns None if routing is disabled or no route matches.
+    /// Returns None if routing is disabled, manual override is set, or no route matches.
     fn route_for_current_message(&self) -> Option<(String, Option<String>)> {
-        let router_config = &self.config.model_router;
-        if !router_config.enabled {
+        // Check if manual override is set — user explicitly switched model
+        if let Some((provider, model)) = self.model_router_state.effective_provider() {
+            let current_provider = &self.config.default_provider;
+            if provider == current_provider && model.is_none() {
+                return None; // Already using the overridden provider
+            }
+            return Some((provider.to_string(), model.map(|s| s.to_string())));
+        }
+
+        // Check if auto-routing is enabled
+        if !self.model_router_state.should_auto_route() {
             return None;
         }
 
+        let router_config = &self.config.model_router;
         let message = self.last_user_message()?;
         let decision = model_router::route_message(message, self.tool_call_count, router_config)?;
 
@@ -880,6 +897,9 @@ impl AgentLoop {
                         .ctx
                         .build_messages(&self.conversation, &system_prompt, "");
                     self.emit_rich_context_stats(&self.conversation, &msgs).await;
+                }
+                AgentCommand::UpdateRouterState(new_state) => {
+                    self.model_router_state = new_state;
                 }
                 AgentCommand::Shutdown => break,
             }

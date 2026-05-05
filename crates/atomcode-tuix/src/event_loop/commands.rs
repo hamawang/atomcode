@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 
 use super::{save_and_reload, LoopCtx};
-use crate::modals::{DirPicker, IssueWizard, Modal, ModelPicker, ProviderWizard, SessionPicker};
+use crate::modals::{DirPicker, IssueWizard, Modal, ProviderWizard, SessionPicker};
 use crate::render::{Renderer, UiLine};
 use crate::state::UiState;
 use anyhow::Result;
@@ -203,11 +203,152 @@ pub(super) fn execute_slash_command(
             renderer.flush();
         }
         "model" => {
-            if ctx.config.providers.is_empty() {
-                renderer.render(UiLine::CommandOutput("  No providers configured.\n".into()));
+            let sub = arg.trim().to_ascii_lowercase();
+            if sub.is_empty() {
+                // Show current model status
+                let router_state = &ctx.model_router_state;
+                let mut txt = format!(
+                    "  当前模型: {} / {}\n",
+                    ctx.config.default_provider, ctx.model_name
+                );
+                if let Some((ov_provider, ov_model)) = router_state.effective_provider() {
+                    let model_str = ov_model.unwrap_or("(default)");
+                    txt.push_str(&format!("  手动覆盖: {} / {}\n", ov_provider, model_str));
+                }
+                txt.push_str(&format!("  自动路由: {}\n",
+                    if router_state.should_auto_route() { "已启用" } else { "已禁用" }
+                ));
+                renderer.render(UiLine::CommandOutput(txt));
+                renderer.flush();
+            } else if sub == "list" {
+                // List all available models from config
+                if ctx.config.providers.is_empty() {
+                    renderer.render(UiLine::CommandOutput("  没有配置任何 provider。\n".into()));
+                } else {
+                    let mut txt = String::from("  可用 Provider:\n\n");
+                    for (name, provider) in &ctx.config.providers {
+                        let is_default = name == &ctx.config.default_provider;
+                        let marker = if is_default { " *" } else { "" };
+                        txt.push_str(&format!("    {} / {}{}\n", name, provider.model, marker));
+                    }
+                    txt.push_str("\n  路由规则:\n\n");
+                    txt.push_str(&atomcode_core::config::model_router::format_model_list(&ctx.config.model_router));
+                    renderer.render(UiLine::CommandOutput(txt));
+                }
+                renderer.flush();
+            } else if sub.starts_with("switch") {
+                // /model switch <provider> [model]
+                let parts: Vec<&str> = arg.trim().splitn(3, |c: char| c.is_whitespace()).collect();
+                if parts.len() < 2 {
+                    renderer.render(UiLine::CommandOutput(
+                        "  用法: /model switch <provider> [model]\n  示例: /model switch claude claude-sonnet-4-20250514\n".into()
+                    ));
+                    renderer.flush();
+                    return Ok(());
+                }
+                let provider_name = parts[1];
+                let model_name = parts.get(2).map(|s| s.to_string());
+
+                // Check if provider exists
+                if let Some(provider_config) = ctx.config.providers.get(provider_name) {
+                    let model_display = model_name.as_deref().unwrap_or(&provider_config.model);
+                    ctx.model_name = model_display.to_string();
+                    ctx.model_router_state.set_manual_override(
+                        provider_name.to_string(),
+                        model_name.clone(),
+                    );
+                    // Sync state to agent
+                    ctx.agent.cmd_tx.send(AgentCommand::UpdateRouterState(
+                        ctx.model_router_state.clone()
+                    )).ok();
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "  已切换到: {} / {}\n  提示: 使用 /model auto 恢复自动路由\n",
+                        provider_name, model_display
+                    )));
+                } else {
+                    renderer.render(UiLine::Error(format!(
+                        "  Provider '{}' 不存在。使用 /model list 查看可用列表。\n",
+                        provider_name
+                    )));
+                }
+                renderer.flush();
+            } else if sub == "recommend" {
+                // Show recommendation for current task context
+                let router_config = &ctx.config.model_router;
+                if !router_config.enabled {
+                    renderer.render(UiLine::CommandOutput(
+                        "  自动路由未启用。使用 /model auto 启用。\n  当前模型: {} / {}\n".into()
+                    ));
+                    renderer.flush();
+                    return Ok(());
+                }
+                // Show recommendation based on a sample analysis
+                let sample_message = "Hello, how are you?";
+                if let Some(decision) = atomcode_core::config::model_router::route_message(
+                    sample_message, 0, router_config
+                ) {
+                    let mut txt = String::from("  模型推荐 (基于当前配置):\n\n");
+                    txt.push_str(&atomcode_core::config::model_router::format_recommendation(&decision));
+                    txt.push_str("\n  提示: 路由器会根据实际任务复杂度自动选择最优模型。\n");
+                    renderer.render(UiLine::CommandOutput(txt));
+                } else {
+                    renderer.render(UiLine::CommandOutput(
+                        "  无法生成推荐。请检查路由配置。\n".into()
+                    ));
+                }
+                renderer.flush();
+            } else if sub == "auto" {
+                // Toggle auto-routing
+                let new_state = !ctx.model_router_state.auto_routing_enabled;
+                ctx.model_router_state.auto_routing_enabled = new_state;
+                if new_state {
+                    ctx.model_router_state.clear_manual_override();
+                }
+                // Sync state to agent
+                ctx.agent.cmd_tx.send(AgentCommand::UpdateRouterState(
+                    ctx.model_router_state.clone()
+                )).ok();
+                if new_state {
+                    renderer.render(UiLine::CommandOutput(
+                        "  自动路由已启用。\n  路由器将根据任务复杂度自动选择模型。\n".into()
+                    ));
+                } else {
+                    renderer.render(UiLine::CommandOutput(
+                        "  自动路由已禁用。\n  将使用当前默认模型。\n".into()
+                    ));
+                }
+                renderer.flush();
+            } else if sub == "reset" {
+                // Reset to default (clear manual override, enable auto)
+                ctx.model_router_state.clear_manual_override();
+                ctx.model_router_state.auto_routing_enabled = ctx.config.model_router.enabled;
+                // Restore default model name
+                if let Some(provider) = ctx.config.providers.get(&ctx.config.default_provider) {
+                    ctx.model_name = provider.model.clone();
+                }
+                // Sync state to agent
+                ctx.agent.cmd_tx.send(AgentCommand::UpdateRouterState(
+                    ctx.model_router_state.clone()
+                )).ok();
+                renderer.render(UiLine::CommandOutput(format!(
+                    "  已重置为默认配置: {} / {}\n",
+                    ctx.config.default_provider, ctx.model_name
+                )));
                 renderer.flush();
             } else {
-                *active_modal = Some(Box::new(ModelPicker::open(&ctx.config)));
+                // Unknown subcommand — show help
+                renderer.render(UiLine::CommandOutput(
+                    "  /model 子命令:\n\
+                     \n\
+                     /model              显示当前模型状态\n\
+                     /model list         列出所有可用模型\n\
+                     /model switch <p>   手动切换模型\n\
+                     /model recommend    显示推荐模型\n\
+                     /model auto         启用/禁用自动路由\n\
+                     /model reset        重置为默认配置\n"
+                        .into()
+                ));
+                renderer.flush();
             }
         }
         "resume" => match ctx.session_manager.list() {
