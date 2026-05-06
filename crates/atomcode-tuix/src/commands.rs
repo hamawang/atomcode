@@ -71,6 +71,7 @@ const BUILTIN_COMMANDS: &[Command] = &[
     Command { name: "codingplan", desc: "Claim CodingPlan + set up models from the plan's model list", needs_args: false },
     Command { name: "resume",  desc: "Resume a previous session", needs_args: false },
     Command { name: "branch",  desc: "Fork conversation at a turn point", needs_args: false },
+    Command { name: "rewind", desc: "Rewind conversation and/or code to a previous turn", needs_args: false },
     Command { name: "login",   desc: "Sign in with AtomGit OAuth", needs_args: false },
     Command { name: "logout",  desc: "Sign out of AtomGit", needs_args: false },
     Command { name: "whoami",  desc: "Show current logged-in user", needs_args: false },

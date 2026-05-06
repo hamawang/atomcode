@@ -1359,6 +1359,9 @@ async fn run_headless(
             AgentEvent::SessionBranched { session_id, turn_count } => {
                 eprintln!("[branch id={} turns={}]", &session_id[..8.min(session_id.len())], turn_count);
             }
+            AgentEvent::Rewound { turn_index, scope } => {
+                eprintln!("[rewind scope={} turn={}]", scope, turn_index + 1);
+            }
         }
     }
 
