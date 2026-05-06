@@ -800,10 +800,10 @@ impl AgentLoop {
                     // 1. Truncate conversation
                     let msg_count = self.conversation.truncate_to_turn(turn_index);
 
-                    // 1b. Revert code to HEAD at the target turn (hard reset)
-                    if let Some(sha) = self.checkpoint_map.get(&turn_index) {
+                    // 1b. Revert code using file-level checkpoint
+                    if let Some(ref mgr) = self.checkpoint_mgr {
                         let wd = self.turn_runner.context.working_dir.read().await.clone();
-                        if let Err(e) = git_checkpoint::reset_to_commit(&wd, sha) {
+                        if let Err(e) = mgr.restore_files(turn_index, &wd) {
                             let _ = self.event_tx.send(AgentEvent::Error(format!(
                                 "Warning: could not revert code changes: {}", e
                             )));
@@ -849,9 +849,9 @@ impl AgentLoop {
                 }
                 AgentCommand::RewindCode { turn_index } => {
                     // Code-only rewind: revert code to checkpoint, keep conversation intact.
-                    if let Some(sha) = self.checkpoint_map.get(&turn_index) {
+                    if let Some(ref mgr) = self.checkpoint_mgr {
                         let wd = self.turn_runner.context.working_dir.read().await.clone();
-                        match git_checkpoint::reset_to_commit(&wd, sha) {
+                        match mgr.restore_files(turn_index, &wd) {
                             Ok(()) => {
                                 let _ = self.event_tx.send(AgentEvent::Rewound {
                                     turn_index,
