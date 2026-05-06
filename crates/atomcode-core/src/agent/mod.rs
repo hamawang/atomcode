@@ -931,8 +931,7 @@ impl AgentLoop {
         self.discipline_state.is_negative_feedback =
             content.chars().count() < 80 && negative_keywords.iter().any(|kw| lower.contains(kw));
 
-        // Record git HEAD commit at turn start for rollback.
-        // This captures committed changes too (unlike stash which only captures uncommitted).
+        // Auto-commit dirty state so rewind can revert everything.
         let wd = self
             .turn_runner
             .context
@@ -940,6 +939,7 @@ impl AgentLoop {
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
+        let _ = git_checkpoint::auto_commit_snapshot(&wd, self.turn_counter);
         if let Some(head) = git_checkpoint::get_head_commit(&wd) {
             self.checkpoint_map.insert(self.turn_counter, head);
         }
