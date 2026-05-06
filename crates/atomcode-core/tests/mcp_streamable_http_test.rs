@@ -69,3 +69,23 @@ async fn test_sse_response_multiline_data() {
     let result = client.initialize().await.expect("multiline SSE should parse");
     assert_eq!(result.server_info.name, "multi");
 }
+
+#[tokio::test]
+async fn test_sse_response_with_notifications() {
+    // Server sends 2 notifications then the response. Notifications must be ignored.
+    let sse_body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"step\":1}}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/log\",\"params\":{\"msg\":\"warming up\"}}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"serverInfo\":{\"name\":\"notify\",\"version\":\"0.1\"}}}\n\n";
+    let server = MockMcpServer::start(MockResponse::Sse(sse_body.to_string())).await;
+
+    let mut client = HttpClient::new(
+        "notify".to_string(),
+        server.url.clone(),
+        BTreeMap::new(),
+        Some(5_000),
+    );
+
+    let result = client
+        .initialize()
+        .await
+        .expect("response after notifications should be found");
+    assert_eq!(result.server_info.name, "notify");
+}
