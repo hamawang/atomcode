@@ -55,4 +55,12 @@ mod tests {
         assert_eq!(evt.id, None);
         assert!(events.next().await.is_none(), "stream should be exhausted");
     }
+
+    #[tokio::test]
+    async fn parse_multiline_data() {
+        let input = b"data: line1\ndata: line2\ndata: line3\n\n";
+        let mut events = Box::pin(parse_sse_stream(bytes_stream(input)));
+        let evt = events.next().await.unwrap().unwrap();
+        assert_eq!(evt.data, "line1\nline2\nline3");
+    }
 }
