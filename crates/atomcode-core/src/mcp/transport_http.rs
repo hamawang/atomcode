@@ -29,6 +29,9 @@ pub struct HttpClient {
     status: Arc<Mutex<ServerStatus>>,
     next_id: AtomicU64,
     client: reqwest::Client,
+    /// Server-assigned `Mcp-Session-Id`, captured from the first response that
+    /// carries it and replayed in subsequent requests. None until first reply.
+    session_id: Arc<Mutex<Option<String>>>,
 }
 
 impl HttpClient {
@@ -54,6 +57,7 @@ impl HttpClient {
             status: Arc::new(Mutex::new(ServerStatus::Disconnected)),
             next_id: AtomicU64::new(1),
             client,
+            session_id: Arc::new(Mutex::new(None)),
         }
     }
 
