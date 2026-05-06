@@ -88,4 +88,13 @@ mod tests {
         let evt = events.next().await.unwrap().unwrap();
         assert_eq!(evt.data, "你好");
     }
+
+    #[tokio::test]
+    async fn parse_unknown_field_ignored() {
+        let input = b": this is a comment\nfoo: bar\nevent: ping\ndata: ok\n\n";
+        let mut events = Box::pin(parse_sse_stream(bytes_stream(input)));
+        let evt = events.next().await.unwrap().unwrap();
+        assert_eq!(evt.event, "ping");
+        assert_eq!(evt.data, "ok");
+    }
 }
