@@ -73,6 +73,8 @@ pub enum AgentCommand {
     RefreshContextStats,
     /// Shutdown the agent.
     Shutdown,
+    /// Fork the current session at the given turn index.
+    BranchSession { name: String, turn_index: usize },
 }
 
 /// Reason the agent's turn loop stopped. Carried on TurnComplete so downstream
@@ -205,6 +207,8 @@ pub enum AgentEvent {
         /// `handle_send_message` fills this.
         system_prompt: String,
     },
+    /// Session branched successfully.
+    SessionBranched { session_id: String, turn_count: usize },
 }
 
 /// The current phase of the agent (for UI display).
@@ -386,6 +390,10 @@ pub struct AgentLoop {
     // Channels
     cmd_rx: mpsc::UnboundedReceiver<AgentCommand>,
     event_tx: mpsc::UnboundedSender<AgentEvent>,
+
+    // Session persistence
+    session_manager: crate::session::SessionManager,
+    current_session: crate::session::Session,
 }
 
 /// Handle for the UI to communicate with the agent.
@@ -605,6 +613,8 @@ impl AgentLoop {
             datalog,
             cmd_rx,
             event_tx,
+            session_manager: crate::session::SessionManager::new(&working_dir),
+            current_session: crate::session::Session::new(working_dir),
         };
 
         let handle = AgentHandle {
@@ -764,6 +774,47 @@ impl AgentLoop {
                     // Clear the conversation history in the agent loop.
                     self.conversation = Conversation::new();
                     self.datalog.clear();
+                }
+                AgentCommand::BranchSession { name, turn_index } => {
+                    // 1. Truncate conversation
+                    let msg_count = self.conversation.truncate_to_turn(turn_index);
+
+                    // 2. Create new session
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs();
+                    let session_name = if name.is_empty() {
+                        format!("branch-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"))
+                    } else {
+                        name
+                    };
+                    let wd = self.turn_runner.context.working_dir.read().await.clone();
+                    let new_session = crate::session::Session {
+                        id: crate::session::SessionId::new(),
+                        name: session_name,
+                        working_dir: wd,
+                        created_at: now,
+                        updated_at: now,
+                        messages: self.conversation.messages.clone(),
+                    };
+
+                    // 3. Save to disk
+                    if let Err(e) = self.session_manager.save(&new_session) {
+                        let _ = self.event_tx.send(AgentEvent::Error(format!(
+                            "Failed to save branched session: {}", e
+                        )));
+                        continue;
+                    }
+
+                    // 4. Update current session reference
+                    self.current_session = new_session.clone();
+
+                    // 5. Notify TUI
+                    let _ = self.event_tx.send(AgentEvent::SessionBranched {
+                        session_id: new_session.id.to_string(),
+                        turn_count: msg_count,
+                    });
                 }
                 AgentCommand::SetMessages(messages) => {
                     // Set messages from a resumed session.
