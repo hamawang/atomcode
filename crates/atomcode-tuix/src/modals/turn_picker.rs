@@ -71,10 +71,11 @@ fn extract_preview(msg: &Message) -> String {
         MessageContent::ToolResult(r) => r.output.clone(),
         MessageContent::ToolResultRef(r) => r.summary.clone(),
     };
-    if text.len() <= 40 {
+    if text.chars().count() <= 40 {
         text
     } else {
-        format!("{}...", &text[..40])
+        let truncated: String = text.chars().take(40).collect();
+        format!("{}...", truncated)
     }
 }
 

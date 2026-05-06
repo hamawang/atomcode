@@ -75,14 +75,11 @@ impl Modal for RewindModal {
                 Ok(ModalAction::Continue)
             }
             KeyCode::Enter => {
-                // Full rewind: both conversation and code.
+                // Full rewind: both conversation and code (in-place).
                 let turn_index = self.chosen_turn_index();
                 ctx.agent
                     .cmd_tx
-                    .send(AgentCommand::BranchSession {
-                        name: String::new(),
-                        turn_index,
-                    })
+                    .send(AgentCommand::RewindBoth { turn_index })
                     .ok();
                 Ok(ModalAction::Close)
             }
@@ -197,7 +194,7 @@ mod tests {
     fn build_turns_reuses_turn_picker() {
         // Verify that the build_turns import from turn_picker works correctly.
         let msgs = vec![user_msg("hello"), assistant_msg("hi"), user_msg("world"), assistant_msg("there")];
-        let turns = super::turn_picker::build_turns(&msgs);
+        let turns = crate::modals::turn_picker::build_turns(&msgs);
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].preview, "hello");
         assert_eq!(turns[1].preview, "world");
