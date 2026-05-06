@@ -7,6 +7,7 @@ pub mod client;
 pub mod config;
 pub mod oauth;
 pub mod registry;
+pub mod server;
 pub mod tool_adapter;
 pub mod transport_http;
 pub mod transport_stdio;
