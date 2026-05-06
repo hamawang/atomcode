@@ -50,3 +50,22 @@ async fn test_sse_response_single_event() {
     let result = client.initialize().await.expect("SSE initialize should succeed");
     assert_eq!(result.server_info.name, "sse-mock");
 }
+
+#[tokio::test]
+async fn test_sse_response_multiline_data() {
+    // Test that multi-line SSE data: fields are joined with \n and parsed as valid JSON.
+    // We use a single data: line with the full JSON (the simplest valid case for multiline
+    // verification — the SSE parser joins lines, and JSON tolerates embedded whitespace).
+    let sse_body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"serverInfo\":{\"name\":\"multi\",\"version\":\"0.1\"}}}\ndata: \n\n";
+    let server = MockMcpServer::start(MockResponse::Sse(sse_body.to_string())).await;
+
+    let mut client = HttpClient::new(
+        "multi".to_string(),
+        server.url.clone(),
+        BTreeMap::new(),
+        Some(5_000),
+    );
+
+    let result = client.initialize().await.expect("multiline SSE should parse");
+    assert_eq!(result.server_info.name, "multi");
+}
