@@ -1356,6 +1356,9 @@ async fn run_headless(
                     eprintln!("[background files={}]", files_edited.join(","));
                 }
             }
+            AgentEvent::SessionBranched { session_id, turn_count } => {
+                eprintln!("[branch id={} turns={}]", &session_id[..8.min(session_id.len())], turn_count);
+            }
         }
     }
 

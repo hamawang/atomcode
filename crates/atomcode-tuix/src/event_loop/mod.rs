@@ -2670,6 +2670,14 @@ fn handle_agent_event(
             }
             renderer.flush();
         }
+        AgentEvent::SessionBranched { session_id, turn_count } => {
+            renderer.render(UiLine::CommandOutput(format!(
+                "  Session branched (id: {}, turns: {})\n",
+                &session_id[..8.min(session_id.len())],
+                turn_count,
+            )));
+            renderer.flush();
+        }
     }
 }
 
