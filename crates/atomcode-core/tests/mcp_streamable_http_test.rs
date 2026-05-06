@@ -1,0 +1,36 @@
+//! Integration tests for the Streamable HTTP MCP transport (PR-1).
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use atomcode_core::mcp::client::McpClient;
+use atomcode_core::mcp::transport_http::HttpClient;
+
+use common::mock_mcp_server::{MockMcpServer, MockResponse};
+
+#[tokio::test]
+async fn test_json_response() {
+    // Mock server returns plain JSON-RPC initialize response.
+    let body = r#"{
+        "jsonrpc":"2.0",
+        "id":1,
+        "result":{
+            "protocolVersion":"2024-11-05",
+            "capabilities":{"tools":{}},
+            "serverInfo":{"name":"mock","version":"0.1"}
+        }
+    }"#;
+    let server = MockMcpServer::start(MockResponse::Json(body.to_string())).await;
+
+    let mut client = HttpClient::new(
+        "test".to_string(),
+        server.url.clone(),
+        BTreeMap::new(),
+        Some(5_000),
+    );
+
+    let result = client.initialize().await.expect("initialize should succeed");
+    assert_eq!(result.protocol_version, "2024-11-05");
+    assert_eq!(result.server_info.name, "mock");
+}
