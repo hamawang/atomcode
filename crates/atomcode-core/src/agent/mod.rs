@@ -3,6 +3,7 @@
 //! via channels. Decoupled from any TUI concerns.
 
 pub mod background;
+pub mod checkpoint;
 pub mod git_checkpoint;
 pub mod sub_agent;
 pub mod subtask_driver;
@@ -400,6 +401,9 @@ pub struct AgentLoop {
     // Session persistence
     session_manager: crate::session::SessionManager,
     current_session: crate::session::Session,
+
+    /// File-level checkpoint manager for session rewind.
+    checkpoint_mgr: Option<checkpoint::CheckpointManager>,
 }
 
 /// Handle for the UI to communicate with the agent.
@@ -622,7 +626,10 @@ impl AgentLoop {
             cmd_rx,
             event_tx,
             session_manager: crate::session::SessionManager::new(&working_dir),
-            current_session: crate::session::Session::new(working_dir),
+            current_session: crate::session::Session::new(working_dir.clone()),
+            checkpoint_mgr: Some(checkpoint::CheckpointManager::new(
+                working_dir.join(".atomcode").join("checkpoints"),
+            )),
         };
 
         let handle = AgentHandle {
@@ -931,7 +938,7 @@ impl AgentLoop {
         self.discipline_state.is_negative_feedback =
             content.chars().count() < 80 && negative_keywords.iter().any(|kw| lower.contains(kw));
 
-        // Auto-commit dirty state so rewind can revert everything.
+        // Create file-level checkpoint for rewind
         let wd = self
             .turn_runner
             .context
@@ -939,9 +946,11 @@ impl AgentLoop {
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
-        let _ = git_checkpoint::auto_commit_snapshot(&wd, self.turn_counter);
-        if let Some(head) = git_checkpoint::get_head_commit(&wd) {
-            self.checkpoint_map.insert(self.turn_counter, head);
+        if let Some(ref mgr) = self.checkpoint_mgr {
+            if let Err(e) = mgr.create(self.turn_counter, &wd) {
+                // Log error but don't fail the turn
+                eprintln!("[checkpoint] Failed to create checkpoint: {}", e);
+            }
         }
         self.turn_counter += 1;
 
