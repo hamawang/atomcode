@@ -152,3 +152,35 @@ async fn test_session_id_roundtrip() {
         "second request must replay Mcp-Session-Id"
     );
 }
+
+#[tokio::test]
+async fn test_unknown_content_type() {
+    let server = MockMcpServer::start(MockResponse::Custom {
+        status: axum::http::StatusCode::OK,
+        content_type: "text/plain",
+        body: "hello".to_string(),
+    })
+    .await;
+
+    let mut client = HttpClient::new(
+        "weird".to_string(),
+        server.url.clone(),
+        BTreeMap::new(),
+        Some(5_000),
+    );
+
+    let err = client
+        .initialize()
+        .await
+        .expect_err("should reject unknown Content-Type");
+    let msg = format!("{:#}", err);
+    assert!(
+        msg.contains("unexpected Content-Type"),
+        "expected 'unexpected Content-Type' in error, got: {}",
+        msg
+    );
+    assert!(
+        msg.contains("text/plain"),
+        "error should mention received Content-Type"
+    );
+}
