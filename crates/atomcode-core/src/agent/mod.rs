@@ -342,6 +342,12 @@ pub struct AgentLoop {
     /// Last git checkpoint ref (SHA) for /undo rollback.
     pub last_checkpoint: Option<String>,
 
+    /// Checkpoint SHAs for each turn (turn_index -> git stash SHA).
+    /// Used by `/branch` to revert code changes when switching to a previous turn.
+    checkpoint_map: std::collections::HashMap<usize, String>,
+    /// Counter incremented on each user message start, used as key into `checkpoint_map`.
+    turn_counter: usize,
+
     /// Most recently edited file (absolute path). Injected as full content in system prompt
     /// so the model doesn't need to re-read it next turn. Capped at ~6K tokens.
     active_file: Option<PathBuf>,
@@ -598,6 +604,8 @@ impl AgentLoop {
             current_task: String::new(),
             current_tool_name: String::new(),
             last_checkpoint: None,
+            checkpoint_map: std::collections::HashMap::new(),
+            turn_counter: 0,
             active_file: None,
             pending_input: None,
             planning_phase: false,
@@ -779,6 +787,16 @@ impl AgentLoop {
                     // 1. Truncate conversation
                     let msg_count = self.conversation.truncate_to_turn(turn_index);
 
+                    // 1b. Restore git checkpoint for the target turn
+                    if let Some(sha) = self.checkpoint_map.get(&turn_index) {
+                        let wd = self.turn_runner.context.working_dir.read().await.clone();
+                        if let Err(e) = git_checkpoint::restore_checkpoint(&wd, sha) {
+                            let _ = self.event_tx.send(AgentEvent::Error(format!(
+                                "Warning: could not revert code changes: {}", e
+                            )));
+                        }
+                    }
+
                     // 2. Create new session
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -922,6 +940,10 @@ impl AgentLoop {
             .map(|g| g.clone())
             .unwrap_or_default();
         self.last_checkpoint = git_checkpoint::create_checkpoint(&wd);
+        if let Some(ref sha) = self.last_checkpoint {
+            self.checkpoint_map.insert(self.turn_counter, sha.clone());
+        }
+        self.turn_counter += 1;
 
         // Reset ctx_budget_hint to full window at start of each user message.
         // Without this, the first tool call in a new turn reads the stale budget
