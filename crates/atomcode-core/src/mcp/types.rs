@@ -107,6 +107,38 @@ pub struct CallToolResult {
     pub is_error: bool,
 }
 
+// ─── Server-side (inbound) JSON-RPC types ──────────────────────────────────
+
+/// Incoming JSON-RPC request received by the MCP server.
+#[derive(Debug, Deserialize)]
+pub struct IncomingJsonRpcRequest {
+    pub jsonrpc: String,
+    pub id: Option<serde_json::Value>,
+    pub method: String,
+    #[serde(default)]
+    pub params: Option<serde_json::Value>,
+}
+
+/// Outgoing JSON-RPC response sent by the MCP server.
+#[derive(Debug, Serialize)]
+pub struct OutgoingJsonRpcResponse {
+    pub jsonrpc: &'static str,
+    pub id: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<OutgoingError>,
+}
+
+/// JSON-RPC error payload for outgoing responses.
+#[derive(Debug, Serialize)]
+pub struct OutgoingError {
+    pub code: i32,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
+}
+
 /// Server status for display.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServerStatus {
