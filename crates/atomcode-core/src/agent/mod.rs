@@ -787,10 +787,10 @@ impl AgentLoop {
                     // 1. Truncate conversation
                     let msg_count = self.conversation.truncate_to_turn(turn_index);
 
-                    // 1b. Restore git checkpoint for the target turn
+                    // 1b. Revert code to HEAD at the target turn (hard reset)
                     if let Some(sha) = self.checkpoint_map.get(&turn_index) {
                         let wd = self.turn_runner.context.working_dir.read().await.clone();
-                        if let Err(e) = git_checkpoint::restore_checkpoint(&wd, sha) {
+                        if let Err(e) = git_checkpoint::reset_to_commit(&wd, sha) {
                             let _ = self.event_tx.send(AgentEvent::Error(format!(
                                 "Warning: could not revert code changes: {}", e
                             )));
@@ -931,7 +931,8 @@ impl AgentLoop {
         self.discipline_state.is_negative_feedback =
             content.chars().count() < 80 && negative_keywords.iter().any(|kw| lower.contains(kw));
 
-        // Git checkpoint: snapshot working tree before agent starts editing.
+        // Record git HEAD commit at turn start for rollback.
+        // This captures committed changes too (unlike stash which only captures uncommitted).
         let wd = self
             .turn_runner
             .context
@@ -939,9 +940,8 @@ impl AgentLoop {
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
-        self.last_checkpoint = git_checkpoint::create_checkpoint(&wd);
-        if let Some(ref sha) = self.last_checkpoint {
-            self.checkpoint_map.insert(self.turn_counter, sha.clone());
+        if let Some(head) = git_checkpoint::get_head_commit(&wd) {
+            self.checkpoint_map.insert(self.turn_counter, head);
         }
         self.turn_counter += 1;
 
