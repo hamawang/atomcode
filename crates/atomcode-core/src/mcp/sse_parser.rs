@@ -63,4 +63,29 @@ mod tests {
         let evt = events.next().await.unwrap().unwrap();
         assert_eq!(evt.data, "line1\nline2\nline3");
     }
+
+    #[tokio::test]
+    async fn parse_chunked_split_mid_line() {
+        let chunks: Vec<Result<Bytes, std::io::Error>> = vec![
+            Ok(Bytes::from_static(b"data: hel")),
+            Ok(Bytes::from_static(b"lo wor")),
+            Ok(Bytes::from_static(b"ld\n\n")),
+        ];
+        let stream = stream::iter(chunks);
+        let mut events = Box::pin(parse_sse_stream(stream));
+        let evt = events.next().await.unwrap().unwrap();
+        assert_eq!(evt.data, "hello world");
+    }
+
+    #[tokio::test]
+    async fn parse_chunked_split_mid_utf8() {
+        let chunks: Vec<Result<Bytes, std::io::Error>> = vec![
+            Ok(Bytes::from_static(b"data: \xe4\xbd")),
+            Ok(Bytes::from_static(b"\xa0\xe5\xa5\xbd\n\n")),
+        ];
+        let stream = stream::iter(chunks);
+        let mut events = Box::pin(parse_sse_stream(stream));
+        let evt = events.next().await.unwrap().unwrap();
+        assert_eq!(evt.data, "你好");
+    }
 }
