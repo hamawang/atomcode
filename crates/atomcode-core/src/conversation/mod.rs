@@ -338,6 +338,64 @@ impl Conversation {
 
         self.turn_tracker.turns = surviving_turns;
     }
+
+    /// Truncate conversation to end at the specified turn (inclusive).
+    /// Returns the number of messages in the truncated conversation.
+    pub fn truncate_to_turn(&mut self, turn_index: usize) -> usize {
+        let turns = &self.turn_tracker.turns;
+        if turn_index >= turns.len() {
+            return self.messages.len();
+        }
+
+        let turn = &turns[turn_index];
+        let end_idx = turn.start_idx + turn.msg_count;
+
+        // Truncate messages
+        self.messages.truncate(end_idx);
+
+        // Clean up orphan tool calls at the boundary
+        self.clean_orphan_tool_calls();
+
+        self.messages.len()
+    }
+
+    /// Remove the last assistant message if it has unfulfilled tool calls
+    /// (tool calls without matching tool results after them).
+    fn clean_orphan_tool_calls(&mut self) {
+        use std::collections::HashSet;
+
+        if let Some(last) = self.messages.last() {
+            if let crate::conversation::message::MessageContent::AssistantWithToolCalls {
+                tool_calls, ..
+            } = &last.content
+            {
+                if tool_calls.is_empty() {
+                    return;
+                }
+
+                let call_ids: HashSet<&str> =
+                    tool_calls.iter().map(|tc| tc.id.as_str()).collect();
+
+                // Check if any message after the last assistant message contains tool results
+                let mut has_results = false;
+                for msg in self.messages.iter().rev().skip(1) {
+                    match &msg.content {
+                        crate::conversation::message::MessageContent::ToolResult(tr) => {
+                            if call_ids.contains(tr.call_id.as_str()) {
+                                has_results = true;
+                                break;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+
+                if !has_results {
+                    self.messages.pop();
+                }
+            }
+        }
+    }
 }
 
 /// Strip trailing duplicate content from model output.
