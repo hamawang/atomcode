@@ -76,6 +76,10 @@ pub enum AgentCommand {
     Shutdown,
     /// Fork the current session at the given turn index.
     BranchSession { name: String, turn_index: usize },
+    /// Rewind only code changes to a checkpoint (keeps conversation).
+    RewindCode { turn_index: usize },
+    /// Rewind only conversation to a turn (keeps code).
+    RewindDialog { turn_index: usize },
 }
 
 /// Reason the agent's turn loop stopped. Carried on TurnComplete so downstream
@@ -210,6 +214,8 @@ pub enum AgentEvent {
     },
     /// Session branched successfully.
     SessionBranched { session_id: String, turn_count: usize },
+    /// Rewind completed.
+    Rewound { turn_index: usize, scope: String },
 }
 
 /// The current phase of the agent (for UI display).
@@ -840,6 +846,40 @@ impl AgentLoop {
                         session_id: new_session.id.to_string(),
                         turn_count: msg_count,
                     });
+                }
+                AgentCommand::RewindCode { turn_index } => {
+                    // Code-only rewind: revert code to checkpoint, keep conversation intact.
+                    if let Some(sha) = self.checkpoint_map.get(&turn_index) {
+                        let wd = self.turn_runner.context.working_dir.read().await.clone();
+                        match git_checkpoint::reset_to_commit(&wd, sha) {
+                            Ok(()) => {
+                                let _ = self.event_tx.send(AgentEvent::Rewound {
+                                    turn_index,
+                                    scope: "code".to_string(),
+                                });
+                            }
+                            Err(e) => {
+                                let _ = self.event_tx.send(AgentEvent::Error(format!(
+                                    "Code rewind failed: {}", e
+                                )));
+                            }
+                        }
+                    } else {
+                        let _ = self.event_tx.send(AgentEvent::Error(format!(
+                            "No checkpoint found for turn {}", turn_index
+                        )));
+                    }
+                }
+                AgentCommand::RewindDialog { turn_index } => {
+                    // Dialog-only rewind: truncate conversation, keep code as-is.
+                    let msg_count = self.conversation.truncate_to_turn(turn_index);
+                    let _ = self.event_tx.send(AgentEvent::Rewound {
+                        turn_index,
+                        scope: "dialog".to_string(),
+                    });
+                    // Also update session messages so TUI state stays consistent.
+                    self.current_session.messages = self.conversation.messages.clone();
+                    let _ = msg_count;
                 }
                 AgentCommand::SetMessages(messages) => {
                     // Set messages from a resumed session.

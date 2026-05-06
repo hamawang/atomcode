@@ -2678,6 +2678,14 @@ fn handle_agent_event(
             )));
             renderer.flush();
         }
+        AgentEvent::Rewound { turn_index, scope } => {
+            renderer.render(UiLine::CommandOutput(format!(
+                "  Rewound {} to turn {}.\n",
+                scope,
+                turn_index + 1,
+            )));
+            renderer.flush();
+        }
     }
 }
 
