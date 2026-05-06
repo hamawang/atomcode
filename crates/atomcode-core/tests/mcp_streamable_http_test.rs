@@ -114,3 +114,41 @@ async fn test_sse_stream_closed_no_response() {
         msg
     );
 }
+
+#[tokio::test]
+async fn test_session_id_roundtrip() {
+    // First response carries Mcp-Session-Id; second request must include it.
+    let body = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"sid","version":"0.1"}}}"#;
+    let server = MockMcpServer::start_with(
+        MockResponse::Json(body.to_string()),
+        Some("test-session-abc"),
+    )
+    .await;
+
+    let mut client = HttpClient::new(
+        "sid".to_string(),
+        server.url.clone(),
+        BTreeMap::new(),
+        Some(5_000),
+    );
+
+    // First call: client receives session id.
+    client.initialize().await.expect("init ok");
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    // Second call: list_tools — mock body won't parse correctly for list_tools,
+    // but headers are captured before response parsing, so assertion is valid.
+    let _ = client.list_tools().await;
+
+    let headers = server
+        .last_request_headers()
+        .expect("at least one request observed");
+    let sid = headers
+        .get("Mcp-Session-Id")
+        .map(|v| v.to_str().unwrap_or("").to_string());
+    assert_eq!(
+        sid.as_deref(),
+        Some("test-session-abc"),
+        "second request must replay Mcp-Session-Id"
+    );
+}
