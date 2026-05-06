@@ -854,6 +854,12 @@ impl TurnRunner {
             context_window,
         );
 
+        // Clear per-region read counts at the end of each turn.
+        // The guard is designed to catch loops *within a single turn* —
+        // carrying counts across turns would falsely block legitimate reads
+        // in subsequent turns.
+        self.file_read_counts.clear();
+
         tel_return!(
             TurnResult::UsedTools {
                 text: if text_buf.is_empty() {
