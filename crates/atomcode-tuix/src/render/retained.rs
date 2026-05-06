@@ -34,11 +34,26 @@ use crossterm::style::Color;
 
 const PAD_COL: usize = 2;
 
-fn format_token_count(n: usize) -> String {
-    if n < 1000 {
-        format!("{} tokens", n)
+/// Render context usage as `12.3k / 131k tok` when both used and window
+/// are known, or `12.3k tok` when only the used count is known (provider
+/// hasn't reported its window yet, e.g. pre-config or fallback).
+fn format_ctx_usage(used: usize, window: usize) -> String {
+    let used_label = if used < 1000 {
+        format!("{}", used)
     } else {
-        format!("{:.1}k tokens", (n as f64) / 1000.0)
+        format!("{:.1}k", (used as f64) / 1000.0)
+    };
+    if window == 0 {
+        format!("{} tok", used_label)
+    } else {
+        let window_label = if window < 1000 {
+            format!("{}", window)
+        } else if window % 1000 == 0 {
+            format!("{}k", window / 1000)
+        } else {
+            format!("{:.0}k", (window as f64) / 1000.0)
+        };
+        format!("{}/{} tok", used_label, window_label)
     }
 }
 
@@ -279,8 +294,8 @@ pub struct RetainedRenderer<W: Write + Send> {
     /// Cleared by `ToolCallCommit`, which freezes the row to a static
     /// `▸` icon (no longer live) so the next push_body_row appends
     /// cleanly below it and the spinner can resume on the next tick.
-    /// (name, detail).
-    inflight_tool: Option<(String, String)>,
+    /// (call_id, name, detail).
+    inflight_tool: Option<(String, String, String)>,
 }
 
 impl RetainedRenderer<BufWriter<Stdout>> {
@@ -396,7 +411,8 @@ impl<W: Write + Send> RetainedRenderer<W> {
         } else {
             format!("{}({})", safe_name, safe_detail)
         };
-        push_str_cells(&mut row, &" ".repeat(PAD_COL), &pad);
+        // No left padding - tool call rows sit flush-left at col 0
+        // to align with the input-box chevron and approval prompts.
         push_str_cells(&mut row, icon, &muted);
         push_str_cells(&mut row, " ", &pad);
         push_str_cells(&mut row, &body_str, &tool_name_style);
@@ -515,6 +531,20 @@ impl<W: Write + Send> RetainedRenderer<W> {
         // body content on dark presets — see screenshot regression).
         let secondary = self.style_faint(Role::Secondary);
         let error = self.style_for(Role::Error);
+        let brand = self.style_for(Role::Brand);
+
+        // Mode indicator first — non-default modes (Plan today) prepend
+        // a brand-colored badge so the user sees at a glance that file
+        // edits / shell are gated. Build (default) is None and adds
+        // nothing.
+        let mode_badge: Option<String> = status
+            .mode_indicator
+            .as_ref()
+            .map(|s| scrub_controls(s));
+        let mode_badge_w = mode_badge
+            .as_ref()
+            .map(|s| crate::width::display_width(s) + 1) // +1 for the trailing space separator
+            .unwrap_or(0);
 
         let mut parts: Vec<String> = Vec::with_capacity(3);
         if !status.model.is_empty() {
@@ -523,11 +553,25 @@ impl<W: Write + Send> RetainedRenderer<W> {
         if !status.cwd.is_empty() {
             parts.push(scrub_controls(&status.cwd));
         }
-        if status.total_tokens > 0 {
-            parts.push(format_token_count(status.total_tokens));
+        if status.ctx_used > 0 {
+            parts.push(format_ctx_usage(status.ctx_used, status.ctx_window));
         }
         let left = parts.join(" · ");
+        // Hint right-alignment math must reserve space for the mode badge
+        // so the badge never collides with the right-aligned hint when the
+        // status row is wide.
         let max = rule_width.max(1);
+        let left_max = max.saturating_sub(mode_badge_w);
+
+        // Helper: emit the badge (with trailing space) then the rest, so
+        // the mode indicator is always at column 0 (after PAD_COL) and
+        // both hint / no-hint branches share the same prefix.
+        let push_badge = |row: &mut Vec<Cell>| {
+            if let Some(badge) = &mode_badge {
+                push_str_cells(row, badge, &brand);
+                push_str_cells(row, " ", &pad);
+            }
+        };
 
         if let Some((raw_hint, severity)) = status.hint.as_ref() {
             let hint = scrub_controls(raw_hint);
@@ -536,20 +580,23 @@ impl<W: Write + Send> RetainedRenderer<W> {
                 crate::render::HintSeverity::Warning => error,
                 crate::render::HintSeverity::Info => secondary.clone(),
             };
-            if hint_w + 1 < max {
-                let left_budget = max - hint_w - 1;
+            if hint_w + 1 < left_max {
+                let left_budget = left_max - hint_w - 1;
                 let left_truncated = crate::width::truncate_to_width(&left, left_budget);
                 let left_w = crate::width::display_width(&left_truncated);
-                let pad_w = max - left_w - hint_w;
+                let pad_w = max - mode_badge_w - left_w - hint_w;
+                push_badge(&mut row);
                 push_str_cells(&mut row, &left_truncated, &secondary);
                 push_str_cells(&mut row, &" ".repeat(pad_w), &pad);
                 push_str_cells(&mut row, &hint, &hint_style);
             } else {
-                let truncated = crate::width::truncate_to_width(&left, max);
+                let truncated = crate::width::truncate_to_width(&left, left_max);
+                push_badge(&mut row);
                 push_str_cells(&mut row, &truncated, &secondary);
             }
         } else {
-            let truncated = crate::width::truncate_to_width(&left, max);
+            let truncated = crate::width::truncate_to_width(&left, left_max);
+            push_badge(&mut row);
             push_str_cells(&mut row, &truncated, &secondary);
         }
         row
@@ -1058,6 +1105,56 @@ impl<W: Write + Send> RetainedRenderer<W> {
         // visually undo our hide on a 5ms cadence.
     }
 
+    /// Copy the visible body tail into the host terminal's native
+    /// scrollback before we wipe the viewport on exit. Retained mode
+    /// keeps the newest body rows pinned on screen behind a fixed
+    /// footer; those rows have not naturally scrolled off yet, so a
+    /// plain viewport clear would make the bottom of the transcript
+    /// disappear after `/quit`.
+    fn promote_visible_body_to_scrollback(&mut self) {
+        let bottom = self.body_bottom_row() as usize;
+        if bottom == 0 || self.body_lines.is_empty() {
+            return;
+        }
+
+        let screen_w = self.screen.width() as usize;
+        let screen_h = self.screen.height() as usize;
+        let n = self.body_lines.len().min(bottom);
+        if n == 1 && screen_h < 2 {
+            return;
+        }
+        let start = self.body_lines.len() - n;
+        let rows: Vec<Vec<Cell>> = self.body_lines[start..]
+            .iter()
+            .map(|row| clip_cells_to_width(row, screen_w))
+            .collect();
+
+        // Repaint the visible transcript tail at the top of a temporary
+        // top-anchored scroll region, then LF each row out of that
+        // region. Top-anchored DECSTBM is the path terminals promote
+        // into native scrollback; absolute repainting itself has no
+        // scrollback side effect.
+        let region_bottom = if n == 1 { 2 } else { n } as u16;
+        let seq = format!("\x1b[1;{}r", region_bottom);
+        let _ = self.out.write_all(seq.as_bytes());
+        for (i, row) in rows.iter().enumerate() {
+            let seq = format!("\x1b[{};1H\x1b[K", i + 1);
+            let _ = self.out.write_all(seq.as_bytes());
+            let bytes = serialize_row(row);
+            let _ = self.out.write_all(&bytes);
+        }
+        if region_bottom as usize > n {
+            let seq = format!("\x1b[{};1H\x1b[K", region_bottom);
+            let _ = self.out.write_all(seq.as_bytes());
+        }
+        let seq = format!("\x1b[{};1H", region_bottom);
+        let _ = self.out.write_all(seq.as_bytes());
+        for _ in 0..n {
+            let _ = self.out.write_all(b"\n");
+        }
+        self.scroll_region_bottom = Some(region_bottom);
+    }
+
     /// Wrap `text` to content width and push each wrapped chunk as
     /// its own body row with a PAD_COL prefix. Used by variants
     /// whose content is plain (assistant text, command output).
@@ -1483,7 +1580,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 // When a tool call is in flight, the live row instead
                 // carries the tool-call shape (`<frame> Bash(cmd)`),
                 // so the same animation cadence drives the tool icon.
-                let cells = if let Some((name, detail)) = self.inflight_tool.clone() {
+                let cells = if let Some((_id, name, detail)) = self.inflight_tool.clone() {
                     self.build_inflight_tool_row(frame, &name, &detail)
                 } else {
                     self.build_spinner_body_row(frame, &label)
@@ -1491,7 +1588,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 self.push_or_update_live_spinner(cells);
             }
             UiLine::Spinner { frame, label } => {
-                let cells = if let Some((name, detail)) = self.inflight_tool.clone() {
+                let cells = if let Some((_id, name, detail)) = self.inflight_tool.clone() {
                     self.build_inflight_tool_row(frame, &name, &detail)
                 } else {
                     self.build_spinner_body_row(frame, &label)
@@ -1566,6 +1663,13 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 self.assistant_line_buf.push_str(&scrub_controls(&text));
                 self.flush_assistant_lines();
             }
+            UiLine::ReasoningText(text) => {
+                // Display reasoning in gray/dimmed style with word wrapping
+                let text = scrub_controls(&text);
+                // Use ANSI dim/gray escape codes
+                let dimmed = format!("\x1b[2m{}\x1b[0m", text);
+                self.push_body_text(&dimmed, &CellStyle::default());
+            }
             UiLine::AssistantLineBreak => {
                 self.flush_assistant_remainder();
             }
@@ -1576,7 +1680,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 // protocol bug) would otherwise leave inflight_tool
                 // set and the next user turn's spinner would mistake
                 // the stale tool detail for the in-flight payload.
-                if let Some((name, detail)) = self.inflight_tool.take() {
+                if let Some((_id, name, detail)) = self.inflight_tool.take() {
                     let frozen = self.build_inflight_tool_row("\u{25b8}", &name, &detail);
                     self.push_or_update_live_spinner(frozen);
                     self.live_spinner_active = false;
@@ -1584,7 +1688,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
             }
             UiLine::TurnCancelled => {
                 self.flush_assistant_remainder();
-                if let Some((name, detail)) = self.inflight_tool.take() {
+                if let Some((_id, name, detail)) = self.inflight_tool.take() {
                     let frozen = self.build_inflight_tool_row("\u{25b8}", &name, &detail);
                     self.push_or_update_live_spinner(frozen);
                     self.live_spinner_active = false;
@@ -1596,7 +1700,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
             }
 
             // ── body: tools & diffs ──
-            UiLine::ToolCallInFlight { name, detail } => {
+            UiLine::ToolCallInFlight { id, name, detail } => {
                 self.flush_assistant_remainder();
                 // Parallel tool calls are rare but not impossible. If
                 // one is already animating, freeze it before starting
@@ -1604,7 +1708,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 // simplification (see field doc).
                 if self.inflight_tool.is_some() {
                     let prev = std::mem::take(&mut self.inflight_tool).unwrap();
-                    let frozen = self.build_inflight_tool_row("\u{25b8}", &prev.0, &prev.1);
+                    let frozen = self.build_inflight_tool_row("\u{25b8}", &prev.1, &prev.2);
                     self.push_or_update_live_spinner(frozen);
                     self.live_spinner_active = false;
                 }
@@ -1612,20 +1716,33 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 // the next Spinner / StreamingBox tick (within ~80ms)
                 // overwrites with the real frame, picking up the
                 // animation seamlessly.
-                let initial = if self.caps.unicode_symbols { "\u{2819}" } else { "*" };
+                let initial = if self.caps.unicode_symbols {
+                    "\u{2819}"
+                } else {
+                    "*"
+                };
                 let row = self.build_inflight_tool_row(initial, &name, &detail);
-                self.inflight_tool = Some((name, detail));
+                self.inflight_tool = Some((id, name, detail));
                 self.push_or_update_live_spinner(row);
             }
-            UiLine::ToolCallCommit => {
-                if let Some((name, detail)) = self.inflight_tool.take() {
-                    let frozen = self.build_inflight_tool_row("\u{25b8}", &name, &detail);
-                    self.push_or_update_live_spinner(frozen);
-                    // Drop the live flag so the next push_body_row
-                    // appends BELOW this frozen row instead of popping
-                    // it — the in-flight indicator becomes a permanent
-                    // historical paragraph header.
-                    self.live_spinner_active = false;
+            UiLine::ToolCallCommit { call_id } => {
+                // Only commit if the inflight_tool matches the expected call_id,
+                // or if no call_id was provided (legacy behavior).
+                let should_commit = match (call_id, &self.inflight_tool) {
+                    (Some(expected_id), Some((actual_id, _, _))) => &expected_id == actual_id,
+                    (None, Some(_)) => true,
+                    _ => false,
+                };
+                if should_commit {
+                    if let Some((_id, name, detail)) = self.inflight_tool.take() {
+                        let frozen = self.build_inflight_tool_row("\u{25b8}", &name, &detail);
+                        self.push_or_update_live_spinner(frozen);
+                        // Drop the live flag so the next push_body_row
+                        // appends BELOW this frozen row instead of popping
+                        // it — the in-flight indicator becomes a permanent
+                        // historical paragraph header.
+                        self.live_spinner_active = false;
+                    }
                 }
             }
             UiLine::ToolCall { name, detail } => {
@@ -1658,7 +1775,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
                 // merge collapse), freeze the in-flight row now so
                 // the upcoming `⎿ ...` body push doesn't itself become
                 // the next animation target on the next spinner tick.
-                if let Some((name, detail)) = self.inflight_tool.take() {
+                if let Some((_id, name, detail)) = self.inflight_tool.take() {
                     let frozen = self.build_inflight_tool_row("\u{25b8}", &name, &detail);
                     self.push_or_update_live_spinner(frozen);
                     self.live_spinner_active = false;
@@ -1771,22 +1888,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
 
             // ── body: approval / errors / command output ──
             UiLine::ApprovalPrompt { tool, detail } => {
-                // The preceding ToolCall body row already shows
-                // `▸ name(detail)`, so this row is a pure action prompt
-                // with colour-chip key hints (legacy-tuix style).
-                //
-                // Header was Role::Warning (SGR 93 / yellow) — invisible
-                // on light themes (#fce94f-class pastels on white). It's
-                // semantically a blocking state ("must act before
-                // continuing"), so Error red + bold is more appropriate
-                // and reads on every theme. The ▶ glyph keeps it
-                // visually distinct from regular Error rows.
-                let _ = (tool, detail);
-                // "Waiting for approval" is a pending action, not a
-                // failure — using Role::Error (red) made it read as a
-                // tool failure and collide with real Error rows nearby.
-                // Warning (yellow) restores the pending/attention-needed
-                // semantic and keeps red reserved for actual errors.
+                let _ = (tool, detail); // ToolCall row already shows the command
                 let warn = self.style_bold(Role::Warning);
                 let plain = CellStyle::default();
                 let chip = |c: Color| CellStyle {
@@ -1876,6 +1978,7 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
             let _ = self.out.write_all(&bytes);
             self.dirty = false;
         }
+        self.promote_visible_body_to_scrollback();
         // Be defensive: re-enable autowrap, release any DECSTBM, then
         // wipe the visible viewport and home the cursor. Without the
         // wipe, the welcome banner + input box survive as garbage that
@@ -1951,10 +2054,30 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
     }
 
     fn suspend_for_external(&mut self) {
-        // Release any DECSTBM we set, disable bracketed paste + raw
-        // mode for the child process.
-        let _ = self.out.write_all(b"\x1b[r\x1b[?7h\r\n");
+        // Position cursor at the top of where the footer (input box +
+        // status + menu) used to be, then clear from there to end of
+        // screen. Without this, cursor stays wherever the last paint
+        // left it — usually inside the footer area — and the child's
+        // first stdout write lands ON TOP of footer rows, with later
+        // writes scrolling existing body content up through the
+        // overlap. Symptom: `/login`'s OAuth URL printed at row 1
+        // overlapping prior scrollback ("Press ESC to cancelh lines?"
+        // — our line glued onto an old conversation row).
+        //
+        // Sequence: release DECSTBM, CUP to (body_bottom+1, col 1),
+        // ED 0 (cursor → end of screen), enable autowrap. After this
+        // the child writes into a clean rectangle below the body,
+        // and as it produces more lines the terminal scrolls naturally
+        // (no scroll region active, autowrap on) — which is exactly
+        // the cooked-mode shell experience users expect.
+        let body_bottom = self.body_bottom_row();
+        let position_row = body_bottom.saturating_add(1);
+        let seq = format!("\x1b[r\x1b[{};1H\x1b[J\x1b[?7h", position_row);
+        let _ = self.out.write_all(seq.as_bytes());
         self.scroll_region_bottom = None;
+        // Footer is wiped — record that so the next paint after
+        // resume doesn't try to diff against stale footer state.
+        self.last_painted_footer_rows = 0;
         let _ = self.out.flush();
         // Pop Kitty keyboard enhancement flags if they were pushed at
         // startup. Without this, the child (OAuth browser output, a
@@ -2224,6 +2347,39 @@ mod tests {
         Arc, Mutex,
     };
 
+    #[test]
+    fn ctx_usage_with_known_window_shows_ratio() {
+        // The user's actual ask: "10.4k tokens" alone is uninformative —
+        // they want to see how close to the limit the context is. With a
+        // window, render `used/window tok` so saturation is visible.
+        assert_eq!(format_ctx_usage(10_400, 131_000), "10.4k/131k tok");
+    }
+
+    #[test]
+    fn ctx_usage_keeps_round_window_clean() {
+        // 128k window is the common default — render as `128k`, not `128.0k`.
+        assert_eq!(format_ctx_usage(50_000, 128_000), "50.0k/128k tok");
+    }
+
+    #[test]
+    fn ctx_usage_without_window_shows_used_only() {
+        // Pre-first-turn / unknown-provider fallback — window unknown.
+        // Better to show the count alone than a misleading "/0".
+        assert_eq!(format_ctx_usage(10_400, 0), "10.4k tok");
+    }
+
+    #[test]
+    fn ctx_usage_under_one_thousand_keeps_raw_count() {
+        assert_eq!(format_ctx_usage(523, 131_000), "523/131k tok");
+        assert_eq!(format_ctx_usage(523, 0), "523 tok");
+    }
+
+    #[test]
+    fn ctx_usage_non_round_window_rounds_to_nearest_k() {
+        // GLM-5.1 endpoint ships a 131_072 window; we display 131k, not 131.072k.
+        assert_eq!(format_ctx_usage(50_000, 131_072), "50.0k/131k tok");
+    }
+
     fn caps_with_color() -> TerminalCaps {
         TerminalCaps::from_env(EnvView {
             is_stdout_tty: true,
@@ -2321,9 +2477,64 @@ mod tests {
         StatusLine {
             model: "glm-5".into(),
             cwd: "~/project/atomcode".into(),
-            total_tokens: 0,
+            ctx_used: 0,
+                ctx_window: 0,
             hint: None,
+            mode_indicator: None,
         }
+    }
+
+    /// Mode indicator (Plan badge) renders BEFORE the model · cwd · tokens
+    /// run. Default Build mode (`mode_indicator = None`) keeps the row
+    /// unchanged so existing layout / byte-budget tests stay valid.
+    #[test]
+    fn build_status_row_renders_mode_badge_before_left_run() {
+        let (mut r, _counter) = new_counting(80, 24);
+        // Force unicode + colors so the brand SGR is reachable; without
+        // this the test target (CI sometimes) drops the SGR and we can't
+        // distinguish badge cells from body cells.
+        r.caps.colors = true;
+        r.caps.unicode_symbols = true;
+        let status = StatusLine {
+            model: "glm-5".into(),
+            cwd: "~/proj".into(),
+            ctx_used: 0,
+                ctx_window: 0,
+            hint: None,
+            mode_indicator: Some("PLAN".into()),
+        };
+        let row = r.build_status_row(&status, 60);
+        // Concatenate visible chars from the cells. `PAD_COL` of leading
+        // spaces, then the badge, then a separator space, then the body.
+        let visible: String = row.iter().map(|c| c.ch).collect();
+        let trimmed = visible.trim_start();
+        assert!(
+            trimmed.starts_with("PLAN "),
+            "badge must precede the model run; got: {:?}",
+            visible
+        );
+        assert!(
+            visible.contains("glm-5"),
+            "model name must still appear in the row; got: {:?}",
+            visible
+        );
+    }
+
+    /// Default Build mode produces no badge — row is identical to the
+    /// pre-mode-indicator layout. Guards against accidental "PLAN" leak
+    /// when no mode is active.
+    #[test]
+    fn build_status_row_default_mode_emits_no_badge() {
+        let (mut r, _counter) = new_counting(80, 24);
+        r.caps.colors = true;
+        r.caps.unicode_symbols = true;
+        let row = r.build_status_row(&status_basic(), 60);
+        let visible: String = row.iter().map(|c| c.ch).collect();
+        assert!(
+            !visible.contains("PLAN"),
+            "no mode indicator should produce no PLAN badge; got: {:?}",
+            visible
+        );
     }
 
     /// Keystroke steady-state: only the middle row's last cell
@@ -4636,6 +4847,50 @@ mod tests {
             "footer growth pushed {} extra rows into scrollback; \
              repaint must use absolute positioning, not LF-scroll",
             vterm.scrollback_len() - sb_before
+        );
+    }
+
+    /// Regression for user report: after `/quit`, the newest answer
+    /// rows that were still visible above the fixed footer vanished
+    /// from host-terminal history. They had never naturally scrolled
+    /// into native scrollback, and shutdown wiped the viewport.
+    #[test]
+    fn retained_shutdown_promotes_visible_body_tail_to_scrollback() {
+        let (mut r, buf) = new_capturing(80, 12);
+        let mut vterm = crate::test_term::VirtualTerminal::new(80, 12);
+        let status = status_basic();
+
+        r.render(UiLine::User("show config routes".into()));
+        r.render(UiLine::CommandOutput(
+            "GET /config\nPOST /config/reload\nvisible-bottom-answer\n".into(),
+        ));
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status,
+        });
+        r.flush_deferred();
+        drain_into_vterm(&buf, &mut vterm);
+
+        assert!(
+            !vterm
+                .scrollback_texts()
+                .iter()
+                .any(|row| row.contains("visible-bottom-answer")),
+            "baseline should keep the newest visible answer out of scrollback until shutdown"
+        );
+
+        r.shutdown();
+        drain_into_vterm(&buf, &mut vterm);
+
+        assert!(
+            vterm
+                .scrollback_texts()
+                .iter()
+                .any(|row| row.contains("visible-bottom-answer")),
+            "shutdown must preserve the visible body tail in scrollback:\n{}",
+            vterm.scrollback_texts().join("\n")
         );
     }
 

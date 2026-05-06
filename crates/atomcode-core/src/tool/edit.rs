@@ -89,6 +89,7 @@ async fn validate_write_check(
     new_string: &str,
     original_content: &str,
     result: ToolResult,
+    ctx: &ToolContext,
 ) -> Result<(ToolResult, String)> {
     if !result.success {
         return Ok((result, content.to_string()));
@@ -114,6 +115,10 @@ async fn validate_write_check(
     }
 
     atomic_write(file_path, &validated.fixed_content).await?;
+
+    // Notify LSP that file changed (if LSP is enabled).
+    let path = std::path::Path::new(file_path);
+    ctx.notify_lsp_file_changed(path, &validated.fixed_content).await;
 
     // 4. Post-write syntax check (needs file on disk)
     let syntax_warn = auto_fix::post_edit_syntax_check(file_path).await;
@@ -237,7 +242,58 @@ impl Tool for EditFileTool {
         }
     }
 
-    fn approval(&self, _args: &str) -> ApprovalRequirement {
+    fn validate_args(&self, args: &str) -> std::result::Result<(), String> {
+        let parsed: EditFileArgs = serde_json::from_str(args).map_err(|e| {
+            format!(
+                "{} (could not parse edit_file arguments; `file_path` is required and at least one edit mode must be present)",
+                e
+            )
+        })?;
+        // Semantic gate: edit_file is a multi-mode tool — accepts
+        // (old_string + new_string) OR (start_line + end_line +
+        // new_string) OR (edits array) OR (symbol + new_string). A call
+        // with only `file_path` is a truncated/half-formed payload that
+        // would deterministically fail in execute(); reject it here so
+        // the model gets a structured retry hint without an approval
+        // round-trip.
+        let has_string_mode = parsed.old_string.is_some() || parsed.new_string.is_some();
+        let has_line_mode = parsed.start_line.is_some() || parsed.end_line.is_some();
+        let has_edits = parsed.edits.is_some();
+        let has_symbol = parsed.symbol.is_some();
+        if !has_string_mode && !has_line_mode && !has_edits && !has_symbol {
+            return Err(
+                "edit_file arguments missing edit content. Provide `old_string`+`new_string`, \
+                 `start_line`+`end_line`+`new_string`, an `edits` array, or `symbol`+`new_string`."
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    fn approval(&self, args: &str) -> ApprovalRequirement {
+        // The runner's `validate_args` gate already rejects unparseable
+        // payloads upstream — when we get here, args are valid JSON
+        // matching the schema. Sensitive-path detection still runs as
+        // a separate concern: even valid args can target a path that
+        // requires explicit user approval.
+        let parsed = match serde_json::from_str::<EditFileArgs>(args) {
+            Ok(p) => p,
+            Err(_) => {
+                // Defense in depth: if validate_args was somehow bypassed
+                // (e.g. tool invoked from a path that doesn't run the
+                // gate), fall back to the original fail-closed behaviour.
+                return ApprovalRequirement::RequireApproval(
+                    "Could not parse edit_file arguments for safety check.".to_string(),
+                );
+            }
+        };
+
+        if super::is_sensitive_input_path(&parsed.file_path) {
+            return ApprovalRequirement::RequireApproval(
+                format!("Editing sensitive system path: {}", parsed.file_path),
+            );
+        }
+
         ApprovalRequirement::AutoApprove
     }
 
@@ -299,7 +355,7 @@ impl Tool for EditFileTool {
                 });
             }
             return self
-                .execute_multi_edit(&file_path_str, &content, edits)
+                .execute_multi_edit(&file_path_str, &content, edits, ctx)
                 .await;
         }
 
@@ -437,6 +493,7 @@ impl Tool for EditFileTool {
                 &new_string,
                 &content,
                 result,
+                ctx,
             )
             .await?;
             return Ok(result);
@@ -524,6 +581,7 @@ impl Tool for EditFileTool {
                     &new_string,
                     &content,
                     result,
+                    ctx,
                 )
                 .await?;
                 // Invalidate AST cache for this file
@@ -579,6 +637,7 @@ impl Tool for EditFileTool {
                     &new_string,
                     &content,
                     result,
+                    ctx,
                 )
                 .await?;
                 return Ok(result);
@@ -674,6 +733,7 @@ impl Tool for EditFileTool {
                 &new_string,
                 &content,
                 result,
+                ctx,
             )
             .await?;
             Ok(result)
@@ -721,6 +781,7 @@ impl Tool for EditFileTool {
                             &new_string,
                             &content,
                             result,
+                            ctx,
                         )
                         .await?;
                         return Ok(result);
@@ -757,6 +818,7 @@ impl Tool for EditFileTool {
                 &new_string,
                 &content,
                 result,
+                ctx,
             )
             .await?;
             Ok(result)
@@ -772,6 +834,7 @@ impl EditFileTool {
         file_path: &str,
         content: &str,
         edits: Vec<SingleEdit>,
+        ctx: &ToolContext,
     ) -> Result<ToolResult> {
         let lines: Vec<&str> = content.lines().collect();
         let total = lines.len();
@@ -959,7 +1022,7 @@ impl EditFileTool {
             success: true,
         };
         let (result, _final_content) =
-            validate_write_check(&new_content, file_path, &all_new_strings, content, result)
+            validate_write_check(&new_content, file_path, &all_new_strings, content, result, ctx)
                 .await?;
         Ok(result)
     }
@@ -1500,4 +1563,47 @@ fn find_closest_match_inner(
          The content may have changed. Use read_file to re-read the file.",
         content_lines.len()
     )
+}
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use crate::tool::{ApprovalRequirement, Tool};
+
+    #[test]
+    fn edit_file_requires_approval_for_sensitive_paths() {
+        let tool = EditFileTool;
+        let args = serde_json::json!({
+            "file_path": "/etc/hosts",
+            "old_string": "old",
+            "new_string": "new"
+        })
+        .to_string();
+
+        assert!(matches!(
+            tool.approval(&args),
+            ApprovalRequirement::RequireApproval(_)
+        ));
+    }
+
+    #[test]
+    fn edit_file_auto_approves_regular_paths() {
+        let tool = EditFileTool;
+        let args = serde_json::json!({
+            "file_path": "src/main.rs",
+            "old_string": "old",
+            "new_string": "new"
+        })
+        .to_string();
+
+        assert!(matches!(tool.approval(&args), ApprovalRequirement::AutoApprove));
+    }
+
+    #[test]
+    fn edit_file_requires_approval_when_args_do_not_parse() {
+        let tool = EditFileTool;
+        assert!(matches!(
+            tool.approval("{not valid json"),
+            ApprovalRequirement::RequireApproval(_)
+        ));
+    }
 }

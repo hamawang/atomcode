@@ -550,6 +550,7 @@ fn build_codingplan_provider(model: &str) -> ProviderConfig {
         reasoning_history: None,
         thinking_enabled: None,
         thinking_budget: None,
+        skip_tls_verify: false,
         ephemeral: false,
     }
 }
@@ -566,10 +567,11 @@ mod tests {
             providers: HashMap::new(),
             datalog: Default::default(),
             auto_update: true,
-            reflection_cadence: 7,
             notifications: Default::default(),
             telemetry: Default::default(),
             lsp: Default::default(),
+            auto_commit: false,
+            subagent: Default::default(),
         }
     }
 

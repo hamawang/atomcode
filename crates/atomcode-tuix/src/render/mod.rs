@@ -1,6 +1,8 @@
 // crates/atomcode-tuix/src/render/mod.rs
+pub mod alt_screen;
 pub mod cell;
 pub mod plain;
+pub mod qr;
 pub mod retained;
 pub mod screen;
 pub mod theme;
@@ -20,6 +22,8 @@ pub enum UiLine {
     },
     User(String),
     AssistantText(String),
+    /// LLM reasoning/thinking content (displayed in gray/dimmed style)
+    ReasoningText(String),
     AssistantLineBreak,
     ToolCall {
         name: String,
@@ -33,6 +37,7 @@ pub enum UiLine {
     /// static `▸` icon by `ToolCallCommit` once the matching result
     /// lands, freeing the live-row slot for the spinner to resume.
     ToolCallInFlight {
+        id: String,
         name: String,
         detail: String,
     },
@@ -40,7 +45,10 @@ pub enum UiLine {
     /// static `▸` icon. Emitted right before `ToolResult` so the
     /// bottom body row stops animating exactly when the result is
     /// about to be appended below it.
-    ToolCallCommit,
+    /// If `call_id` is provided, only commits if the inflight_tool matches.
+    ToolCallCommit {
+        call_id: Option<String>,
+    },
     ToolResult {
         success: bool,
         summary: String,
@@ -168,6 +176,29 @@ pub trait Renderer: Send {
     /// Default is no-op — backends that don't care about geometry
     /// (Plain, tests) don't need to override.
     fn on_resize(&mut self, _cols: u16, _rows: u16) {}
+
+    /// Scroll the body viewport up (negative `delta`) or down
+    /// (positive `delta`) by `delta` rows. Used by AltScreenRenderer
+    /// to support PageUp / PageDown / arrow-up scrollback navigation
+    /// inside the alt-screen (where the host terminal's native
+    /// scrollback is unavailable).
+    ///
+    /// Default no-op for renderers that delegate scrollback to the
+    /// host terminal (RetainedRenderer's DECSTBM path; PlainRenderer
+    /// streaming to stdout).
+    fn scroll_body(&mut self, _delta: i32) {}
+
+    /// Jump the body viewport to the absolute top / bottom of
+    /// scrollback. Used for Home / End key handling.
+    fn scroll_body_to_top(&mut self) {}
+    fn scroll_body_to_bottom(&mut self) {}
+
+    /// Mouse text-selection hooks. Backends that own mouse capture can
+    /// override these; streaming/native-scrollback backends keep host
+    /// terminal selection behavior and no-op here.
+    fn begin_selection(&mut self, _col: u16, _row: u16) {}
+    fn update_selection(&mut self, _col: u16, _row: u16) {}
+    fn end_selection(&mut self) {}
 }
 
 /// Slash-command palette payload: filtered entries + which one is selected.
@@ -188,17 +219,35 @@ pub enum HintSeverity {
     Info,
 }
 
-/// "model · cwd · tokens" chrome. Visible in both Idle and Streaming
-/// phases so the user always sees what provider is active.
+/// "model · cwd · ctx_used / ctx_window" chrome. Visible in both Idle
+/// and Streaming phases so the user always sees what provider is active
+/// and how much of the context window is currently in use. Cumulative
+/// session token totals are NOT shown here — they're per-session and
+/// don't tell the user whether the next turn is at risk of overflow.
+/// `ctx_used` answers "what does the model see right now"; `ctx_window`
+/// is the cap. Together they answer "how close are we to compaction".
 #[derive(Debug, Clone, Default)]
 pub struct StatusLine {
     pub model: String,
     pub cwd: String, // HOME replaced with "~"
-    pub total_tokens: usize,
+    /// Tokens currently in the model's context (last turn's `sent_tokens`).
+    /// Pre-first-turn this is 0; the renderer hides the field then.
+    pub ctx_used: usize,
+    /// Provider's context window (cap). 0 when not yet known — renderer
+    /// falls back to a bare "12.3k tok" display in that case.
+    pub ctx_window: usize,
     /// Right-aligned passive hint with severity. `Warning` renders red
     /// (no-provider nudge, CodingPlan model-missing); `Info` renders
     /// muted (upgrade banner, CodingPlan drift notice). None → no hint.
     pub hint: Option<(String, HintSeverity)>,
+    /// Left-aligned mode indicator, prepended before `model`. Present
+    /// only when the user explicitly switched to a non-default agent
+    /// mode (Plan today; conceivably others later). `None` for the
+    /// default Build mode so the status row doesn't gain noise for
+    /// the common case. Renders in brand color (Role::Brand) to draw
+    /// the eye — switching modes changes whether file edits and shell
+    /// run, so the user wants this prominent.
+    pub mode_indicator: Option<String>,
 }
 
 /// One line in a diff batch. `added = true` renders as `+`, false as `-`.

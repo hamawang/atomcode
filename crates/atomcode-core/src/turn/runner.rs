@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use futures::StreamExt;
@@ -48,31 +49,93 @@ pub struct TurnRunner {
     /// covers `(file_path, offset, limit)` so paginating through distinct
     /// regions is not treated as a repeat; see `loop_args_hash`.
     pub recent_calls: Vec<(String, u64)>,
-    /// Per-region read counter, keyed by `(basename, offset / READ_REGION_BUCKET)`.
-    /// The region bucket means "scanning different parts of a large file" counts
-    /// as separate keys — only reading the *same* region 3+ times in a turn is
-    /// treated as a panic loop (typical of Office binaries, encoding mismatches,
-    /// or the model cycling offset/limit on an unreadable file).
-    pub file_read_counts: std::collections::HashMap<(String, u64), u32>,
+    /// Hook executor — runs user-configured lifecycle hooks at tool execution boundaries.
+    pub hook_executor: std::sync::Arc<crate::hook::executor::HookExecutor>,
 }
 
-/// Line-granularity of the read-region bucket used in `file_read_counts`.
-/// A single function body typically fits in one bucket (most are < 50 lines),
-/// so reading different functions of a large file produces different keys
-/// and doesn't cap. Shared so `DisciplineState` and the agent loop write
-/// counts under the same key the guard will read back.
+/// Line-granularity of the read-region bucket used by the discipline-layer
+/// re-read soft warning (see `agent/discipline.rs`). A single function body
+/// typically fits in one bucket (most are < 50 lines), so reading different
+/// functions of a large file produces different keys and doesn't trigger
+/// the warning. Shared with `DisciplineState` via `read_region_key` so
+/// writes and reads agree on the key shape.
 pub(crate) const READ_REGION_BUCKET: u64 = 50;
 
 /// Extract the region-bucket key for a `read_file` call so that writers
 /// (agent loop, discipline) and readers (loop guard) agree on the key shape.
-/// `short` is the file basename (not full path). Missing / malformed offset
-/// → bucket 0 (which is also the bucket for "whole-file" reads).
-pub(crate) fn read_region_key(short: &str, args: &str) -> (String, u64) {
+/// Prefer a canonical workspace-resolved path to avoid nested workspace and
+/// basename collisions. Missing / malformed offset → bucket 0 (which is also
+/// the bucket for "whole-file" reads).
+pub(crate) fn read_region_key(args: &str, working_dir: Option<&Path>) -> (String, u64) {
+    let file_key = read_file_key(args, working_dir).unwrap_or_else(|| "<malformed>".to_string());
     let offset = serde_json::from_str::<serde_json::Value>(args)
         .ok()
         .and_then(|v| v.get("offset").and_then(|x| x.as_u64()))
         .unwrap_or(0);
-    (short.to_string(), offset / READ_REGION_BUCKET)
+    (file_key, offset / READ_REGION_BUCKET)
+}
+
+fn read_file_key(args: &str, working_dir: Option<&Path>) -> Option<String> {
+    let v = serde_json::from_str::<serde_json::Value>(args).ok()?;
+    let fp = v.get("file_path").and_then(|v| v.as_str())?;
+    Some(canonical_or_lexical_path_key(fp, working_dir))
+}
+
+fn canonical_or_lexical_path_key(raw_path: &str, working_dir: Option<&Path>) -> String {
+    if let Some(working_dir) = working_dir {
+        if let Ok(access) = crate::tool::inspect_path_access(raw_path, working_dir) {
+            return access.path.display().to_string();
+        }
+    }
+
+    let expanded = expand_home_for_loop_key(raw_path);
+    let candidate = if expanded.is_absolute() {
+        expanded
+    } else if let Some(working_dir) = working_dir {
+        working_dir.join(expanded)
+    } else {
+        expanded
+    };
+    lexical_normalize_for_loop_key(&candidate)
+        .display()
+        .to_string()
+}
+
+fn expand_home_for_loop_key(path: &str) -> PathBuf {
+    if path == "~" {
+        return crate::tool::real_home_dir().unwrap_or_else(|| PathBuf::from(path));
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return crate::tool::real_home_dir()
+            .map(|home| home.join(rest))
+            .unwrap_or_else(|| PathBuf::from(path));
+    }
+    PathBuf::from(path)
+}
+
+fn lexical_normalize_for_loop_key(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                let can_pop = normalized
+                    .components()
+                    .next_back()
+                    .is_some_and(|last| matches!(last, std::path::Component::Normal(_)));
+                if can_pop {
+                    normalized.pop();
+                } else if normalized.as_os_str().is_empty() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            std::path::Component::RootDir
+            | std::path::Component::Prefix(_)
+            | std::path::Component::Normal(_) => normalized.push(component.as_os_str()),
+        }
+    }
+
+    normalized
 }
 
 impl TurnRunner {
@@ -105,16 +168,27 @@ impl TurnRunner {
         // Emitted on every exit path via the `tel_return!` macro below.
         let turn_id = uuid::Uuid::new_v4();
         let parent = CurrentContext::current();
-        // model_name() returns the model string (e.g. "claude-opus-4-7"). We use
-        // it for both provider and model fields since LlmProvider has no separate
-        // provider_id() accessor yet. TODO(telemetry): add provider_id() to
-        // LlmProvider so the two fields can be filled independently.
+        // Telemetry envelope fields:
+        //   provider      = vendor type ("claude" / "openai" / "ollama"),
+        //                   read directly from ProviderConfig — analytics
+        //                   want the vendor label, not the user's named alias.
+        //   provider_host = host parsed from base_url, with vendor default
+        //                   fallback. Resolved by the telemetry crate so the
+        //                   default-host table lives next to the schema.
+        //   model         = LlmProvider::model_name() — the wire-level model
+        //                   string sent to the API.
+        let pcfg = self
+            .config
+            .providers
+            .get(&self.config.default_provider);
+        let vendor = pcfg.map(|p| p.provider_type.clone());
+        let host = pcfg.and_then(|p| {
+            atomcode_telemetry::resolve_provider_host(&p.provider_type, p.base_url.as_deref())
+        });
         let scope_ctx = CurrentContext {
             turn_id: Some(turn_id),
-            provider: parent
-                .provider
-                .clone()
-                .or_else(|| Some(self.provider.model_name().to_string())),
+            provider: parent.provider.clone().or(vendor),
+            provider_host: parent.provider_host.clone().or(host),
             model: parent
                 .model
                 .clone()
@@ -211,11 +285,17 @@ impl TurnRunner {
             }
         }
 
-        // Log the request to <working_dir>/datalog/llm/<ts>.json right
-        // before send. `pending_request_log` holds the path so the
-        // response call below can merge into the same file — passed
-        // explicitly to avoid the old process-wide-static approach that
-        // bled across concurrent daemon sessions.
+        // Log the request to <datalog_dir>/llm/<ts>.json right before send.
+        // `pending_request_log` holds the path so the response call below
+        // can merge into the same file — passed explicitly to avoid the old
+        // process-wide-static approach that bled across concurrent daemon
+        // sessions.
+        //
+        // `datalog_dir` is resolved from `[datalog].dir` (default
+        // `~/.atomcode/datalog/<project-slug>/`) — the same root the
+        // markdown writer uses, so request JSON, response JSON, calls.log,
+        // and the markdown summary all live next to each other for any
+        // given project.
         let pending_request_log = {
             let wd = self
                 .context
@@ -223,8 +303,12 @@ impl TurnRunner {
                 .try_read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
-            super::log::log_llm_request(
+            let datalog_dir = crate::turn::datalog::DatalogWriter::resolve_log_dir(
                 &wd,
+                self.config.datalog.dir.as_deref(),
+            );
+            super::log::log_llm_request(
+                &datalog_dir,
                 &messages,
                 &tool_defs,
                 self.provider.model_name(),
@@ -331,6 +415,9 @@ impl TurnRunner {
         };
         let mut got_any_event = false;
         let mut was_truncated = false;
+        // Hides `<tool_call>...</tool_call>` blocks from UI/conversation while
+        // keeping `text_buf` raw so rescue can still parse them at Done.
+        let mut stream_filter = ToolCallStreamFilter::default();
 
         // Stream timeouts. Defaults are 300s for both first-token and
         // subsequent-token waits, since slow domestic model providers
@@ -377,17 +464,24 @@ impl TurnRunner {
                                         // Strip model-internal tags (DeepSeek </think>`, QwQ, etc.)
                                         let text = strip_model_tags(&text);
                                         if !text.is_empty() {
-                                            conversation.push_delta(&text);
+                                            // Raw goes into rescue source so XML tool_call blocks
+                                            // can be parsed at Done.
                                             text_buf.push_str(&text);
-                                            let _ = event_tx.send(TurnEvent::TextDelta(text));
+                                            // Visible stream excludes <tool_call>...</tool_call>
+                                            // blocks (Qwen/GLM XML leak suppression).
+                                            let visible = stream_filter.feed(&text);
+                                            if !visible.is_empty() {
+                                                conversation.push_delta(&visible);
+                                                let _ = event_tx.send(TurnEvent::TextDelta(visible));
+                                            }
                                         }
                                     }
                                     Some(Ok(StreamEvent::Reasoning(text))) => {
                                         got_any_event = true;
-                                        // Accumulate only. Don't push into conversation / emit
-                                        // TextDelta here — default UX is to hide reasoning.
-                                        // If `content` ends up empty, the `Done` arm below
-                                        // promotes `reasoning_buf` to the answer.
+                                        // Emit to UI for verbose mode (Ctrl+O) display.
+                                        // Still accumulate for the fallback case where
+                                        // content ends up empty.
+                                        let _ = event_tx.send(TurnEvent::ReasoningDelta(text.clone()));
                                         reasoning_buf.push_str(&text);
                                     }
                                     Some(Ok(StreamEvent::ToolCallStart { id, name })) => {
@@ -422,23 +516,42 @@ impl TurnRunner {
                                     }
 
                                     Some(Ok(StreamEvent::ToolCallDone(mut call))) => {
-                                        // DeepSeek-V4-Flash and some Qwen variants
-                                        // occasionally wrap args as {"arguments":{...}}
-                                        // instead of the flat schema-shaped object.
-                                        // Unwrap once so downstream tools, discipline
-                                        // tracking, and the TUI display all see the
-                                        // corrected form.
-                                        if let Some(unwrapped) =
-                                            crate::tool::unwrap_doubly_nested_args(&call.arguments)
-                                        {
-                                            call.arguments = unwrapped;
-                                        }
                                         conversation.tool_call_buffer = None;
-                                        let _ = event_tx.send(TurnEvent::ToolCallStarted {
-                                            id: call.id.clone(),
-                                            name: call.name.clone(),
-                                            arguments: call.arguments.clone(),
-                                        });
+                                        // Variant E — atomgit gateway occasionally
+                                        // corrupts `function.name` by spilling argument
+                                        // attributes into it (e.g.
+                                        // name='grep" path="..." pattern="..."'). The
+                                        // `arguments` field is then "{}". Drop the call
+                                        // entirely so it never enters tool_calls_buf nor
+                                        // the assistant message — the next stream is a
+                                        // fresh routing-lottery roll. Surface a one-line
+                                        // Error event so the user sees what happened.
+                                        if name_looks_corrupt(&call.name) {
+                                            let _ = event_tx.send(TurnEvent::Error(format!(
+                                                "Dropped malformed tool_call (provider returned corrupt function name: {:?})",
+                                                truncate(&call.name, 60)
+                                            )));
+                                            continue;
+                                        }
+
+                                        // Variants A/A2/B/C/D — atomgit gateway wraps
+                                        // tool args in `{"arguments": ...}` envelopes
+                                        // (string- or object-valued, 1-3 levels deep,
+                                        // with optional sibling fields). Schema-aware
+                                        // recovery unwraps to the flat form expected by
+                                        // the OpenAI tool-call protocol. See
+                                        // `recover_tool_args` for the variant catalogue.
+                                        let expected = self.tools.expected_top_keys(&call.name).await;
+                                        if let Some(recovered) =
+                                            crate::tool::recover_tool_args(&call.arguments, &expected)
+                                        {
+                                            call.arguments = recovered;
+                                        }
+
+                                        // ToolCallStarted is intentionally NOT sent here —
+                                        // it's emitted when the tool actually starts executing,
+                                        // so tool call and result are paired correctly in the
+                                        // UI for sequential execution.
                                         tool_calls_buf.push(call);
                                     }
 
@@ -458,6 +571,16 @@ impl TurnRunner {
                                     }
 
                                     Some(Ok(StreamEvent::Done { truncated: is_truncated })) => {
+                                        // Flush any holdback from the tool_call filter. If the
+                                        // stream ended mid-`<tool_call>` block, the filter
+                                        // discards the partial — preferring a missing close to
+                                        // a leaked tag.
+                                        let trailing = stream_filter.flush();
+                                        if !trailing.is_empty() {
+                                            conversation.push_delta(&trailing);
+                                            let _ = event_tx.send(TurnEvent::TextDelta(trailing));
+                                        }
+
                                         // Reasoning-only fallback: some gateways route the
                                         // entire response through `reasoning_content` for
                                         // reasoning models (MiniMax-M2.7, DeepSeek-R1). If
@@ -479,6 +602,18 @@ impl TurnRunner {
                                                 false
                                             }
                                         } else {
+                                            // Repair path: model split intent across two channels
+                                            // — function-calling JSON arrived with truncated args
+                                            // (e.g. only `new_string`, missing `old_string`),
+                                            // while the text stream carried the complete args as
+                                            // `<tool_call>` XML. Fill missing keys from the XML
+                                            // pool so the call doesn't fail at execute() with a
+                                            // misleading "old_string is required". JSON wins on
+                                            // conflicts; XML only fills gaps.
+                                            let xml_pool = rescue_text_tool_calls(&text_buf);
+                                            if !xml_pool.is_empty() {
+                                                repair_tool_call_args(&mut tool_calls_buf, &xml_pool);
+                                            }
                                             false
                                         };
 
@@ -513,6 +648,13 @@ impl TurnRunner {
                                                 cached_tokens: 0,
                                             });
                                         }
+
+                                        // Normalize tool calls before they enter history. In
+                                        // particular, merging same-file edit_file calls after
+                                        // finalization leaves the assistant message declaring
+                                        // more tool calls than the ToolResults we later append,
+                                        // which poisons the next provider request.
+                                        merge_edit_calls(&mut tool_calls_buf);
 
                                         // Finalize conversation state. Pass the accumulated
                                         // reasoning_buf so thinking-model providers (Moonshot
@@ -559,7 +701,9 @@ impl TurnRunner {
                         }
         }
 
-        // Log LLM response (text + tool calls) to <working_dir>/datalog/llm/
+        // Log LLM response (text + tool calls) into the same per-project
+        // datalog dir as the request — see comment on the matching
+        // `log_llm_request` call above.
         let response_duration = stream_start.elapsed().as_millis() as u64;
         let wd = self
             .context
@@ -567,8 +711,12 @@ impl TurnRunner {
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
-        super::log::log_llm_response(
+        let datalog_dir = crate::turn::datalog::DatalogWriter::resolve_log_dir(
             &wd,
+            self.config.datalog.dir.as_deref(),
+        );
+        super::log::log_llm_response(
+            &datalog_dir,
             pending_request_log,
             &text_buf,
             &tool_calls_buf,
@@ -600,23 +748,13 @@ impl TurnRunner {
             );
         }
 
-        // 6. Auto-merge multiple edit_file calls on the same file into one multi-edit.
+        // 6. Tool calls were normalized before being written into conversation
+        // history. From this point on, execute exactly the calls the provider
+        // will see in the assistant message on the next turn.
+        //
+        // Auto-merge multiple edit_file calls on the same file into one multi-edit.
         // Models often generate 2+ separate edit_file calls for the same file instead of
         // using the edits array. Merging at framework level is 100% reliable vs prompt ~50%.
-        //
-        // Each merged-away call had its own ToolCallStarted emitted upstream — we MUST
-        // emit a matching ToolCallResult so the TUI's in-flight spinner stops animating
-        // for those orphan ids.
-        let merged_away_ids = merge_edit_calls(&mut tool_calls_buf);
-        for merged_id in &merged_away_ids {
-            let _ = event_tx.send(TurnEvent::ToolCallResult {
-                call_id: merged_id.clone(),
-                name: "edit_file".to_string(),
-                output: "[merged into adjacent edit_file call on same file]".to_string(),
-                success: true,
-                duration: std::time::Duration::ZERO,
-            });
-        }
 
         // ── Layer B: per-turn read budget allocation ──
         // Count read_file calls in this batch and set per-file token budget.
@@ -657,6 +795,73 @@ impl TurnRunner {
             if cancel.is_cancelled() {
                 tel_return!(TurnResult::Cancelled, tool_count);
             }
+
+            // ── Loop detection: gate BEFORE rendering anything ──
+            // detect_call_loop must run before ToolCallStarted is emitted,
+            // otherwise blocked attempts (3rd+ consecutive identical call)
+            // each create a UiLine::ToolCallInFlight row in scrollback —
+            // visible as a wall of identical `Bash(cd ... && cargo ...)`
+            // rows when the model gets stuck. Skipping the Started emit
+            // keeps blocked calls invisible (the BLOCKED ToolCallResult
+            // still flows back to the model so it can react / give up).
+            //
+            // We use the raw (pre-name-canonicalization, pre-args-repair)
+            // call signature here. That means an alias-spamming model that
+            // alternates `Run` → `bash` → `run` would not trip the guard
+            // since the hash differs each time — this is rare in practice
+            // and the previous post-canonicalization check inside
+            // execute_single_tool also missed this case once the alias
+            // resolved to the same canonical name (it canonicalized the
+            // name in-place, so `Run` and `bash` did hash differently
+            // there too).
+            if let Some(msg) = self.detect_call_loop(&call.name, &call.arguments) {
+                let _ = event_tx.send(TurnEvent::ToolCallResult {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    output: msg.clone(),
+                    success: false,
+                    duration: std::time::Duration::ZERO,
+                });
+                conversation.add_tool_result(ToolResult {
+                    call_id: call.id.clone(),
+                    output: msg,
+                    success: false,
+                });
+                continue;
+            }
+
+            // ── Dup-in-batch: silent skip BEFORE any UI event ──
+            // Some thinking-mode models emit the same tool_call N times in
+            // one assistant message. Dispatching them all wastes execute
+            // cycles, so we replay the first call's result for #2..N. The
+            // model still sees one ToolResult per tool_call (parity
+            // preserved via add_tool_result), but the UI must not render
+            // ghost inflight rows for the duplicates — which it would if
+            // ToolCallStarted fired before the is_dup gate.
+            //
+            // Symptom users saw before this gate moved up: a wall of
+            // identical `Bash(...)` rows for each batch where the model
+            // emitted N copies of the same call (e.g. dead_code grep
+            // session with N variants pasted in by mistake).
+            if is_dup[i] {
+                let result = ToolResult {
+                    call_id: call.id.clone(),
+                    output: "[Duplicate call — same tool and arguments as an earlier call in this batch. \
+                             Result already returned above.]".to_string(),
+                    success: true,
+                };
+                conversation.add_tool_result(result);
+                continue;
+            }
+
+            // Send ToolCallStarted event when the tool actually starts executing.
+            // This ensures tool call and result are paired correctly in the UI.
+            let _ = event_tx.send(TurnEvent::ToolCallStarted {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            });
+
             // Enforce tool filter at execution time — LLM may call tools
             // not in the provided tool_defs (e.g., during diagnosis read-only phase).
             if let Some(filter) = allowed_tools {
@@ -680,43 +885,29 @@ impl TurnRunner {
                     continue;
                 }
             }
-            if is_dup[i] {
-                let result = ToolResult {
-                    call_id: call.id.clone(),
-                    output: "[Duplicate call — same tool and arguments as an earlier call in this batch. \
-                             Result already returned above.]".to_string(),
-                    success: true,
-                };
-                let _ = event_tx.send(TurnEvent::ToolCallResult {
-                    call_id: call.id.clone(),
-                    name: call.name.clone(),
-                    output: result.output.clone(),
-                    success: true,
-                    duration: std::time::Duration::ZERO,
-                });
-                conversation.add_tool_result(result);
-            } else {
-                let result = self.execute_single_tool(call, event_tx, &cancel).await;
+            // Dup-in-batch was already short-circuited above (before the
+            // ToolCallStarted emit), so by the time we reach here this is
+            // a real, non-duplicate call to execute.
+            let result = self.execute_single_tool(call, event_tx, &cancel).await;
 
-                // Track files edited for read interception (batch + cross-turn)
-                // Use full file path as key to avoid basename collisions
-                // (e.g., api/__init__.py vs schemas/__init__.py).
-                if matches!(call.name.as_str(), "edit_file" | "create_file") && result.success {
-                    if let Ok(args) = serde_json::from_str::<serde_json::Value>(&call.arguments) {
-                        if let Some(fp) = args.get("file_path").and_then(|v| v.as_str()) {
-                            let file_key = fp.to_string();
-                            if !files_edited_this_batch.contains(&file_key) {
-                                files_edited_this_batch.push(file_key.clone());
-                            }
-                            if !self.recently_edited_files.contains(&file_key) {
-                                self.recently_edited_files.push(file_key);
-                            }
+            // Track files edited for read interception (batch + cross-turn)
+            // Use full file path as key to avoid basename collisions
+            // (e.g., api/__init__.py vs schemas/__init__.py).
+            if matches!(call.name.as_str(), "edit_file" | "create_file") && result.success {
+                if let Ok(args) = serde_json::from_str::<serde_json::Value>(&call.arguments) {
+                    if let Some(fp) = args.get("file_path").and_then(|v| v.as_str()) {
+                        let file_key = fp.to_string();
+                        if !files_edited_this_batch.contains(&file_key) {
+                            files_edited_this_batch.push(file_key.clone());
+                        }
+                        if !self.recently_edited_files.contains(&file_key) {
+                            self.recently_edited_files.push(file_key);
                         }
                     }
                 }
-
-                conversation.add_tool_result(result);
             }
+
+            conversation.add_tool_result(result);
         }
 
         // Truncate oversized tool outputs before returning. Without this,
@@ -892,11 +1083,21 @@ impl TurnRunner {
             call
         };
 
-        // Loop detection: block before we even ask for approval. Without this,
-        // models that get stuck (e.g. re-reading a binary Office file with
-        // different offset/limit values) can burn 30+ turns on the same call.
-        // Returns a user-facing message when blocked; the tool never runs.
-        if let Some(msg) = self.detect_call_loop(&call.name, &call.arguments) {
+        // Schema gate: bounce malformed args back to the model BEFORE
+        // approval / execute. Provider stream truncation occasionally
+        // ships `{]` or `{"file_path":"..."]` (closing bracket wrong,
+        // required field missing); without this guard, write_file's
+        // fail-closed approval branch would prompt the user, the user
+        // would Allow, and execute would then fail with the same parse
+        // error — a wasted approval round-trip on a known-broken call.
+        // Runs AFTER `repair_tool_args` (so wrapper-shape / fence / nested
+        // payloads recover first) but BEFORE approval — the unrecoverable
+        // remainder is what gets bounced.
+        if let Err(reason) = tool.validate_args(&call.arguments) {
+            let msg = format!(
+                "Error: {}. Re-issue {} with a complete JSON object containing all required fields.",
+                reason, call.name
+            );
             let _ = event_tx.send(TurnEvent::ToolCallResult {
                 call_id: call.id.clone(),
                 name: call.name.clone(),
@@ -910,6 +1111,11 @@ impl TurnRunner {
                 success: false,
             };
         }
+
+        // Loop detection moved upstream to `dispatch_tools` (gates BEFORE
+        // ToolCallStarted is emitted, so blocked attempts don't render
+        // ghost inflight rows in scrollback). When we reach here the
+        // call has already cleared that guard exactly once.
 
         // Check permission via the injected PermissionDecider.
         // AutoApprove tools execute immediately; RequireApproval tools go through
@@ -936,12 +1142,49 @@ impl TurnRunner {
             }
         }
 
+        // --- PreToolUse Hook ---
+        if self.hook_executor.has_hooks() {
+            let hook_ctx = self.build_hook_context(
+                "pre_tool_use",
+                Some(&call.name),
+                Some(&call.arguments),
+                None,
+                None,
+            );
+            let pre_result = self.hook_executor.run_pre_tool_use(&call.name, &hook_ctx).await;
+            match pre_result {
+                crate::hook::PreHookResult::Block { reason } => {
+                    let output = format!("Blocked by hook: {}", reason);
+                    let _ = event_tx.send(TurnEvent::ToolCallResult {
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        output: output.clone(),
+                        success: false,
+                        duration: std::time::Duration::ZERO,
+                    });
+                    return ToolResult {
+                        call_id: call.id.clone(),
+                        output,
+                        success: false,
+                    };
+                }
+                crate::hook::PreHookResult::Modify { .. } => {
+                    // Modify support deferred — treat as Allow
+                }
+                crate::hook::PreHookResult::Allow => {}
+            }
+        }
+
         // Snapshot the shared working directory before executing. Tools like
         // `change_dir` and `bash` (when the command starts with `cd`) mutate
         // `ctx.working_dir` in place; we compare before/after to emit a
         // `WorkingDirChanged` event so the TUI footer can track the cwd
         // without polling the `Arc<RwLock<PathBuf>>` every frame.
         let wd_before = self.context.working_dir.read().await.clone();
+
+        // Set up event sender for real-time tool output streaming
+        self.context.event_tx = Some(std::sync::Arc::new(event_tx.clone()));
+        self.context.current_call_id = Some(call.id.clone());
 
         // Execute the tool. Race against `cancel` so Ctrl+C aborts a
         // long-running tool future instead of waiting for it to finish.
@@ -953,6 +1196,10 @@ impl TurnRunner {
         let result = tokio::select! {
             r = tool.execute(&call.arguments, &self.context) => r,
             _ = cancel.cancelled() => {
+                // Clean up event sender
+                self.context.event_tx = None;
+                self.context.current_call_id = None;
+
                 let duration = start.elapsed();
                 let output = "[Cancelled by user]".to_string();
                 let _ = event_tx.send(TurnEvent::ToolCallResult {
@@ -969,6 +1216,11 @@ impl TurnRunner {
                 };
             }
         };
+
+        // Clean up event sender after tool execution
+        self.context.event_tx = None;
+        self.context.current_call_id = None;
+
         let duration = start.elapsed();
 
         // If the tool mutated the shared working directory, surface it as
@@ -992,6 +1244,18 @@ impl TurnRunner {
             },
         };
 
+        // --- PostToolUse Hook ---
+        if self.hook_executor.has_hooks() {
+            let hook_ctx = self.build_hook_context(
+                "post_tool_use",
+                Some(&call.name),
+                Some(&call.arguments),
+                Some(&tool_result.output),
+                Some(tool_result.success),
+            );
+            self.hook_executor.run_post_tool_use(&call.name, &hook_ctx).await;
+        }
+
         let _ = event_tx.send(TurnEvent::ToolCallResult {
             call_id: call.id.clone(),
             name: call.name.clone(),
@@ -1003,75 +1267,61 @@ impl TurnRunner {
         tool_result
     }
 
+    fn build_hook_context(
+        &self,
+        event: &str,
+        tool_name: Option<&str>,
+        tool_args: Option<&str>,
+        tool_result: Option<&str>,
+        tool_success: Option<bool>,
+    ) -> crate::hook::HookContext {
+        let wd = self
+            .context
+            .working_dir
+            .try_read()
+            .map(|g| g.display().to_string())
+            .unwrap_or_default();
+        crate::hook::HookContext {
+            event: event.into(),
+            tool_name: tool_name.map(String::from),
+            tool_args: tool_args.and_then(|a| serde_json::from_str(a).ok()),
+            tool_result: tool_result.map(String::from),
+            tool_success,
+            session_id: String::new(),
+            working_dir: wd,
+        }
+    }
+
     /// Detect tool-call loops and return a recovery message when one should be
     /// blocked. Also updates the rolling call history as a side effect.
     ///
     /// Two patterns are caught:
     ///
-    /// 1. **Per-region read saturation** (`read_file` specific):
-    ///    3 unbroken `read_file` calls against the *same region* of a file
-    ///    (basename + offset bucket). Paginating through distinct regions of
-    ///    a large file produces different keys and does NOT trip — this
-    ///    specifically targets the panic loop where the model re-reads the
-    ///    same slice hoping for different content (Office binary, encoding
-    ///    mismatch, etc.). Reset by a successful `edit_file` / `write_file`
-    ///    targeting the same file (clears ALL regions for that file).
+    /// **Exact repeats** (any tool except `read_file`): 3 calls with identical
+    /// `(tool_name, args_hash)` and no intervening `edit_file` / `write_file`.
+    /// Means the model re-issued the same command without reacting to the
+    /// previous failure.
     ///
-    /// 2. **Exact repeats** (any tool): 3 calls with identical `(tool_name,
-    ///    args_hash)` and no intervening `edit_file` / `write_file`. Means
-    ///    the model re-issued the same command without reacting to the
-    ///    previous failure.
-    ///
-    /// For `read_file`, the hash covers `(file_path, offset, limit)` so that
-    /// paginating through distinct regions of a large file does NOT count as
-    /// a loop — only literal re-reads do.
+    /// `read_file` is excluded because its dedicated cache (see
+    /// `tool/read.rs`'s `read_cache` lookup) handles repeats by returning the
+    /// cached output WITH a count-aware "you've read this N times" note —
+    /// strictly more useful than a BLOCKED text error, which the model could
+    /// (and did) ignore. The prior `Pattern 1: per-region read saturation`
+    /// guard was deleted in the same commit; both Pattern 1 and the
+    /// `file_read_counts` field it owned are gone. The discipline-layer
+    /// post-turn re-read warning still tracks reads via its own counter
+    /// in `DisciplineState` and continues to fire as a soft re-plan hint.
     pub(super) fn detect_call_loop(&mut self, tool_name: &str, args: &str) -> Option<String> {
-        // --- Pattern 1: per-region read saturation ----------------------------
+        let working_dir = self.context.working_dir.try_read().ok().map(|g| g.clone());
+
+        // `read_file` is handled by the read cache — fall through without
+        // recording a signature so its replays don't poison the cross-tool
+        // repeat detector either.
         if tool_name == "read_file" {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
-                if let Some(fp) = v.get("file_path").and_then(|v| v.as_str()) {
-                    let short = std::path::Path::new(fp)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| fp.to_string());
-                    let key = read_region_key(&short, args);
-                    let count = self.file_read_counts.entry(key).or_insert(0);
-                    *count += 1;
-                    if *count >= 3 {
-                        return Some(format!(
-                            "BLOCKED: read_file '{}' hit its {}-call cap for the SAME region of this file. \
-                             You keep requesting the same slice and getting the same output. \
-                             If you need more of this file, pass a different offset to jump elsewhere. \
-                             If you're stuck because the file is unreadable (Office binary, PDF, \
-                             encoding mismatch), switch to a bash converter \
-                             (pandoc / pdftotext / antiword / unzip for .docx) or tell the user \
-                             the format isn't supported. \
-                             Do not re-read this region again in this turn.",
-                            short, count
-                        ));
-                    }
-                }
-            }
+            return None;
         }
 
-        // A successful edit on a file clears ALL of that file's region counts,
-        // so post-edit verification reads (potentially covering different parts)
-        // aren't blocked. `edit_file` / `write_file` also clear the global
-        // recent-repeat list further down.
-        if matches!(tool_name, "edit_file" | "write_file" | "create_file") {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
-                if let Some(fp) = v.get("file_path").and_then(|v| v.as_str()) {
-                    let short = std::path::Path::new(fp)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| fp.to_string());
-                    self.file_read_counts.retain(|(file, _), _| file != &short);
-                }
-            }
-        }
-
-        // --- Pattern 2: exact-repeat across any tool --------------------------
-        let args_hash = loop_args_hash(tool_name, args);
+        let args_hash = loop_args_hash(tool_name, args, working_dir.as_deref());
         let sig = (tool_name.to_string(), args_hash);
 
         // Count repeats of this exact signature *since the last edit*. An edit
@@ -1115,13 +1365,14 @@ impl TurnRunner {
 /// is stable whether the model omits the field or sends it as `null`.
 ///
 /// For every other tool we hash the whole `args` string.
-fn loop_args_hash(tool_name: &str, args: &str) -> u64 {
+fn loop_args_hash(tool_name: &str, args: &str, working_dir: Option<&Path>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     if tool_name == "read_file" {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
-            if let Some(fp) = v.get("file_path").and_then(|v| v.as_str()) {
-                fp.hash(&mut h);
+            if v.get("file_path").and_then(|v| v.as_str()).is_some() {
+                let file_key = read_file_key(args, working_dir).unwrap_or_default();
+                file_key.hash(&mut h);
                 v.get("offset")
                     .and_then(|x| x.as_u64())
                     .unwrap_or(0)
@@ -1167,6 +1418,32 @@ fn extract_path_hint(partial_json: &str) -> Option<String> {
     None
 }
 
+/// Detect provider-side corruption of a tool_call's `function.name` field.
+/// atomgit's gateway sometimes spills attribute syntax into `name`, leaving
+/// `arguments` as `"{}"` — e.g. `name='grep" path="..." pattern="..."'`.
+/// Legitimate tool names are short ASCII identifiers (`bash`, `read_file`,
+/// `mcp__server__tool`), so any whitespace/quote/`=`/`<`/`>` or a length
+/// far above what we register is a strong corruption signal.
+fn name_looks_corrupt(name: &str) -> bool {
+    if name.is_empty() {
+        return true;
+    }
+    if name.len() > 96 {
+        return true;
+    }
+    name.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '=' | '<' | '>'))
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max).collect();
+        out.push('…');
+        out
+    }
+}
+
 /// DeepSeek uses `<think>...</think>`, QwQ uses similar patterns.
 /// These should not be shown to the user or stored in conversation.
 fn strip_model_tags(text: &str) -> String {
@@ -1185,10 +1462,11 @@ fn strip_model_tags(text: &str) -> String {
     result
 }
 
-/// Rescue tool calls embedded as text in the model's response.
-/// Some models (GLM-5 via OpenRouter) sometimes output tool calls as
-/// `<tool_call>name(arg=value)</tool_call>` or `<tool_call>name(json)</tool_call>`
-/// instead of using the standard function calling format.
+/// Rescue tool calls embedded as text in the model's response. Three variants:
+///   1. `<tool_call>name(json)</tool_call>` — paren+JSON
+///   2. `<tool_call>name(k=v, k=v)</tool_call>` — paren+kv (legacy single-line)
+///   3. `<tool_call><tool_name>name</tool_name><arg_key>k</arg_key><arg_value>v</arg_value>...</tool_call>`
+///      — Qwen/GLM XML format (multi-line, args may span newlines)
 /// Returns rescued ToolCalls, empty vec if nothing found.
 fn rescue_text_tool_calls(text: &str) -> Vec<ToolCall> {
     let mut calls = Vec::new();
@@ -1196,30 +1474,40 @@ fn rescue_text_tool_calls(text: &str) -> Vec<ToolCall> {
 
     while let Some(start) = remaining.find("<tool_call>") {
         let after_tag = &remaining[start + "<tool_call>".len()..];
-        let end = after_tag
-            .find("</tool_call>")
-            .or_else(|| after_tag.find('\n'))
-            .unwrap_or(after_tag.len());
-        let body = after_tag[..end].trim();
 
-        // Parse: "name(key=value, ...)" or "name({json})"
-        if let Some(paren) = body.find('(') {
+        // Prefer </tool_call> close (XML format spans newlines).
+        // Fall back to first newline only when no close tag is present
+        // (legacy single-line format).
+        let (body, advance) = match after_tag.find("</tool_call>") {
+            Some(pos) => (&after_tag[..pos], pos + "</tool_call>".len()),
+            None => {
+                let pos = after_tag.find('\n').unwrap_or(after_tag.len());
+                (&after_tag[..pos], pos)
+            }
+        };
+        let body = body.trim();
+
+        if let Some((name, args_json)) = parse_xml_tool_call(body) {
+            let call_id = format!("rescued_{}", calls.len());
+            calls.push(ToolCall {
+                id: call_id,
+                name,
+                arguments: args_json,
+            });
+        } else if let Some(paren) = body.find('(') {
             let name = body[..paren].trim();
             let args_raw = body[paren + 1..].trim_end_matches(')').trim();
 
             if !name.is_empty() {
-                // Try parsing as JSON first
                 let args_json = if args_raw.starts_with('{') {
                     args_raw.to_string()
                 } else {
-                    // Convert key=value pairs to JSON
                     let mut json_parts = Vec::new();
                     for part in args_raw.split(',') {
                         let part = part.trim();
                         if let Some(eq) = part.find('=') {
                             let k = part[..eq].trim();
                             let v = part[eq + 1..].trim();
-                            // Quote the value if not already quoted
                             let v_quoted = if v.starts_with('"')
                                 || v.starts_with('{')
                                 || v.starts_with('[')
@@ -1246,20 +1534,220 @@ fn rescue_text_tool_calls(text: &str) -> Vec<ToolCall> {
             }
         }
 
-        remaining = &after_tag[end..];
+        remaining = &after_tag[advance..];
     }
 
     calls
 }
 
-/// Merge multiple edit_file calls targeting the same file into a single multi-edit call.
-/// The model often generates 2+ separate edit_file(file, old, new) for the same file;
-/// we merge them into one edit_file(file, edits=[...]) before execution.
+/// Parse Qwen/GLM XML-style tool call body:
+///   `<tool_name>NAME</tool_name><arg_key>K1</arg_key><arg_value>V1</arg_value>...`
+/// Returns `(name, args_as_json_object)` or None when the format doesn't match.
+fn parse_xml_tool_call(body: &str) -> Option<(String, String)> {
+    let name = extract_between(body, "<tool_name>", "</tool_name>")?
+        .trim()
+        .to_string();
+    if name.is_empty() {
+        return None;
+    }
+
+    let mut map = serde_json::Map::new();
+    let mut rest = body;
+    while let Some(k_start) = rest.find("<arg_key>") {
+        let k_after = &rest[k_start + "<arg_key>".len()..];
+        let k_end = k_after.find("</arg_key>")?;
+        let key = k_after[..k_end].trim().to_string();
+        if key.is_empty() {
+            return None;
+        }
+        let after_key = &k_after[k_end + "</arg_key>".len()..];
+        let v_start = after_key.find("<arg_value>")?;
+        let v_after = &after_key[v_start + "<arg_value>".len()..];
+        let v_end = v_after.find("</arg_value>")?;
+        let raw_value = &v_after[..v_end];
+        map.insert(key, coerce_xml_value(raw_value));
+        rest = &v_after[v_end + "</arg_value>".len()..];
+    }
+
+    if map.is_empty() {
+        return None;
+    }
+    Some((name, serde_json::Value::Object(map).to_string()))
+}
+
+fn extract_between<'a>(haystack: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let s = haystack.find(open)? + open.len();
+    let e = haystack[s..].find(close)? + s;
+    Some(&haystack[s..e])
+}
+
+/// Best-effort type inference for `<arg_value>` payloads. Bool/int/float/JSON
+/// literals get unquoted; everything else stays a string (preserves whitespace).
+fn coerce_xml_value(raw: &str) -> serde_json::Value {
+    let trimmed = raw.trim();
+    if trimmed == "true" {
+        return serde_json::Value::Bool(true);
+    }
+    if trimmed == "false" {
+        return serde_json::Value::Bool(false);
+    }
+    if trimmed == "null" {
+        return serde_json::Value::Null;
+    }
+    if let Ok(n) = trimmed.parse::<i64>() {
+        return serde_json::Value::from(n);
+    }
+    if let Ok(f) = trimmed.parse::<f64>() {
+        return serde_json::Value::from(f);
+    }
+    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+    {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            return v;
+        }
+    }
+    // Preserve raw (including leading/trailing whitespace) — the model may have
+    // intended exact-match strings (e.g. old_string for edit_file).
+    serde_json::Value::String(raw.to_string())
+}
+
+/// Patch `tool_calls_buf` entries with missing keys borrowed from `xml_pool`
+/// (parsed by `rescue_text_tool_calls` on the same turn's raw text). Used when
+/// the model split intent across the function-calling JSON channel and the
+/// `<tool_call>` XML in the text — the JSON path may arrive with only a subset
+/// of the arguments, while the XML carries the full set. JSON wins on
+/// conflicts; XML only fills gaps. Multiple calls of the same name are matched
+/// to XML blocks of the same name in order of appearance.
+fn repair_tool_call_args(calls: &mut [ToolCall], xml_pool: &[ToolCall]) {
+    use std::collections::HashMap;
+
+    let mut by_name: HashMap<&str, Vec<&ToolCall>> = HashMap::new();
+    for x in xml_pool {
+        by_name.entry(x.name.as_str()).or_default().push(x);
+    }
+    let mut consumed: HashMap<&str, usize> = HashMap::new();
+
+    for call in calls.iter_mut() {
+        let Some(group) = by_name.get(call.name.as_str()) else {
+            continue;
+        };
+        let idx = consumed.entry(call.name.as_str()).or_insert(0);
+        let Some(xml_call) = group.get(*idx) else {
+            continue;
+        };
+        *idx += 1;
+
+        let xml_obj = match serde_json::from_str::<serde_json::Value>(&xml_call.arguments) {
+            Ok(serde_json::Value::Object(o)) => o,
+            _ => continue,
+        };
+
+        let merged = match serde_json::from_str::<serde_json::Value>(&call.arguments) {
+            Ok(serde_json::Value::Object(mut j_obj)) => {
+                let mut patched = false;
+                for (k, v) in xml_obj {
+                    if !j_obj.contains_key(&k) {
+                        j_obj.insert(k, v);
+                        patched = true;
+                    }
+                }
+                if patched {
+                    Some(serde_json::Value::Object(j_obj))
+                } else {
+                    None
+                }
+            }
+            // JSON args unparseable / non-object → take XML wholesale.
+            _ => Some(serde_json::Value::Object(xml_obj)),
+        };
+        if let Some(v) = merged {
+            call.arguments = v.to_string();
+        }
+    }
+}
+
+/// Streaming filter that hides `<tool_call>...</tool_call>` blocks from the
+/// visible UI/conversation stream while letting the rescue path see the full
+/// raw text via a separate buffer. Tags can split across delta chunks, so the
+/// filter holds back trailing bytes that might be a partial tag.
+#[derive(Default)]
+struct ToolCallStreamFilter {
+    inside: bool,
+    holdback: String,
+}
+
+impl ToolCallStreamFilter {
+    const OPEN: &'static str = "<tool_call>";
+    const CLOSE: &'static str = "</tool_call>";
+
+    /// Feed a delta chunk; return what's safe to display now.
+    fn feed(&mut self, chunk: &str) -> String {
+        let mut work = std::mem::take(&mut self.holdback);
+        work.push_str(chunk);
+        let mut out = String::new();
+
+        loop {
+            if self.inside {
+                match work.find(Self::CLOSE) {
+                    Some(pos) => {
+                        work = work[pos + Self::CLOSE.len()..].to_string();
+                        self.inside = false;
+                    }
+                    None => {
+                        self.holdback = trail_holdback(&work, Self::CLOSE.len() - 1);
+                        return out;
+                    }
+                }
+            } else {
+                match work.find(Self::OPEN) {
+                    Some(pos) => {
+                        out.push_str(&work[..pos]);
+                        work = work[pos + Self::OPEN.len()..].to_string();
+                        self.inside = true;
+                    }
+                    None => {
+                        let hold = trail_holdback(&work, Self::OPEN.len() - 1);
+                        let visible_len = work.len() - hold.len();
+                        out.push_str(&work[..visible_len]);
+                        self.holdback = hold;
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+
+    /// End-of-stream flush. If we're still inside an unclosed `<tool_call>`,
+    /// the holdback is dropped (prevents leak); otherwise emit any held tail.
+    fn flush(&mut self) -> String {
+        if self.inside {
+            self.holdback.clear();
+            String::new()
+        } else {
+            std::mem::take(&mut self.holdback)
+        }
+    }
+}
+
+/// Take up to `max` trailing bytes from `s`, snapped down to a UTF-8 char
+/// boundary so the holdback is always a valid `String`.
+fn trail_holdback(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut split = s.len() - max;
+    while split < s.len() && !s.is_char_boundary(split) {
+        split += 1;
+    }
+    s[split..].to_string()
+}
+
 /// Merge multiple edit_file calls on the same file into one multi-edit call.
-/// Returns the ids of calls that were merged away (removed from the vec) — the caller
-/// MUST emit synthetic `TurnEvent::ToolCallResult` for each of these ids, otherwise the
-/// TUI sees orphan AssistantWithToolCalls entries (started but never completed) and
-/// keeps spinning an in-flight icon forever (2026-04-13 "edit 完成 spinner 还在转" bug).
+/// The model often generates 2+ separate edit_file(file, old, new) for the same file;
+/// we merge them into one edit_file(file, edits=[...]) before execution and before
+/// the assistant tool-call message is written into conversation history.
+/// Returns the ids of calls that were merged away.
 fn merge_edit_calls(calls: &mut Vec<ToolCall>) -> Vec<String> {
     use std::collections::HashMap;
 
@@ -1366,40 +1854,48 @@ mod loop_hash_tests {
         let a = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":60}"#,
+            None,
         );
         let b = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":100,"limit":60}"#,
+            None,
         );
         assert_ne!(a, b, "offsets 1 vs 100 must hash differently");
 
         let c = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":60}"#,
+            None,
         );
         let d = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":120}"#,
+            None,
         );
         assert_ne!(c, d, "limit 60 vs 120 must hash differently");
 
         let e = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":60}"#,
+            None,
         );
         let f = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":60}"#,
+            None,
         );
         assert_eq!(e, f, "identical args must hash identically");
 
         let g = loop_args_hash(
             "read_file",
             r#"{"file_path":"/a.rs","offset":1,"limit":60}"#,
+            None,
         );
         let h = loop_args_hash(
             "read_file",
             r#"{"file_path":"/b.rs","offset":1,"limit":60}"#,
+            None,
         );
         assert_ne!(g, h, "different files must hash differently");
     }
@@ -1408,8 +1904,12 @@ mod loop_hash_tests {
     fn missing_offset_and_limit_normalize_to_zero() {
         // `{path}` and `{path, offset:0, limit:0}` must hash the same — otherwise
         // the model can evade the loop guard just by toggling the field's presence.
-        let bare = loop_args_hash("read_file", r#"{"file_path":"/a.rs"}"#);
-        let zeros = loop_args_hash("read_file", r#"{"file_path":"/a.rs","offset":0,"limit":0}"#);
+        let bare = loop_args_hash("read_file", r#"{"file_path":"/a.rs"}"#, None);
+        let zeros = loop_args_hash(
+            "read_file",
+            r#"{"file_path":"/a.rs","offset":0,"limit":0}"#,
+            None,
+        );
         assert_eq!(bare, zeros);
     }
 
@@ -1417,12 +1917,12 @@ mod loop_hash_tests {
     fn other_tools_hash_full_args() {
         // Non-read tools keep full-args hashing so changing any field (path,
         // pattern, command) is correctly treated as a different call.
-        let a = loop_args_hash("grep", r#"{"pattern":"foo","path":"/x"}"#);
-        let b = loop_args_hash("grep", r#"{"pattern":"foo","path":"/y"}"#);
+        let a = loop_args_hash("grep", r#"{"pattern":"foo","path":"/x"}"#, None);
+        let b = loop_args_hash("grep", r#"{"pattern":"foo","path":"/y"}"#, None);
         assert_ne!(a, b);
 
-        let s1 = loop_args_hash("bash", r#"{"command":"ls"}"#);
-        let s2 = loop_args_hash("bash", r#"{"command":"ls"}"#);
+        let s1 = loop_args_hash("bash", r#"{"command":"ls"}"#, None);
+        let s2 = loop_args_hash("bash", r#"{"command":"ls"}"#, None);
         assert_eq!(s1, s2);
     }
 
@@ -1430,12 +1930,12 @@ mod loop_hash_tests {
     fn region_key_buckets_are_per_file() {
         // Same file, same bucket regardless of how offset rounds down.
         let a = read_region_key(
-            "render.rs",
             r#"{"file_path":"/x/render.rs","offset":100,"limit":50}"#,
+            None,
         );
         let b = read_region_key(
-            "render.rs",
             r#"{"file_path":"/x/render.rs","offset":130,"limit":50}"#,
+            None,
         );
         assert_eq!(
             a,
@@ -1446,23 +1946,69 @@ mod loop_hash_tests {
 
         // Jump by one full bucket → different key.
         let far = read_region_key(
-            "render.rs",
             &format!(
                 r#"{{"file_path":"/x/render.rs","offset":{},"limit":50}}"#,
                 READ_REGION_BUCKET + 200
             ),
+            None,
         );
         assert_ne!(a, far, "offsets across bucket boundaries must differ");
 
         // Whole-file read and `offset=0` both normalize to bucket 0.
-        let full = read_region_key("render.rs", r#"{"file_path":"/x/render.rs"}"#);
-        let zero = read_region_key("render.rs", r#"{"file_path":"/x/render.rs","offset":0}"#);
+        let full = read_region_key(r#"{"file_path":"/x/render.rs"}"#, None);
+        let zero = read_region_key(r#"{"file_path":"/x/render.rs","offset":0}"#, None);
         assert_eq!(full, zero);
         assert_eq!(full.1, 0);
 
         // Different files are different keys even at the same offset bucket.
-        let other = read_region_key("mod.rs", r#"{"file_path":"/x/mod.rs","offset":100}"#);
+        let other = read_region_key(r#"{"file_path":"/x/mod.rs","offset":100}"#, None);
         assert_ne!(a, other);
+    }
+
+    #[test]
+    fn read_file_hash_canonicalizes_relative_paths_with_working_dir() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("src/lib.rs");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "fn lib() {}\n").unwrap();
+
+        let rel = loop_args_hash(
+            "read_file",
+            r#"{"file_path":"src/lib.rs","offset":0,"limit":20}"#,
+            Some(dir.path()),
+        );
+        let abs = loop_args_hash(
+            "read_file",
+            &format!(
+                r#"{{"file_path":"{}","offset":0,"limit":20}}"#,
+                file.display()
+            ),
+            Some(dir.path()),
+        );
+
+        assert_eq!(rel, abs, "relative and absolute path to same file must collapse");
+    }
+
+    #[test]
+    fn region_key_distinguishes_same_basename_in_different_dirs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = dir.path().join("a/mod.rs");
+        let b = dir.path().join("b/mod.rs");
+        std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+        std::fs::write(&a, "mod a;\n").unwrap();
+        std::fs::write(&b, "mod b;\n").unwrap();
+
+        let key_a = read_region_key(
+            r#"{"file_path":"a/mod.rs","offset":100,"limit":50}"#,
+            Some(dir.path()),
+        );
+        let key_b = read_region_key(
+            r#"{"file_path":"b/mod.rs","offset":100,"limit":50}"#,
+            Some(dir.path()),
+        );
+
+        assert_ne!(key_a, key_b, "same basename in different dirs must not share a read bucket");
     }
 
     #[test]
@@ -1470,8 +2016,8 @@ mod loop_hash_tests {
         // Garbage in → bucket 0 (same as no-offset), so at worst we over-count
         // a single bucket and the model gets a helpful block message instead
         // of a mis-routed one.
-        let bad = read_region_key("x.rs", "not json");
-        assert_eq!(bad, ("x.rs".to_string(), 0));
+        let bad = read_region_key("not json", None);
+        assert_eq!(bad, ("<malformed>".to_string(), 0));
     }
 
     #[test]
@@ -1479,14 +2025,338 @@ mod loop_hash_tests {
         // If args aren't valid JSON or lack file_path, still produce a stable
         // hash from the raw string so the loop detector at least collapses
         // exact duplicate bad calls.
-        let a = loop_args_hash("read_file", "not json at all");
-        let b = loop_args_hash("read_file", "not json at all");
+        let a = loop_args_hash("read_file", "not json at all", None);
+        let b = loop_args_hash("read_file", "not json at all", None);
         assert_eq!(a, b);
 
-        let c = loop_args_hash("read_file", r#"{"no_file_path":"oops"}"#);
-        let d = loop_args_hash("read_file", r#"{"no_file_path":"oops"}"#);
+        let c = loop_args_hash("read_file", r#"{"no_file_path":"oops"}"#, None);
+        let d = loop_args_hash("read_file", r#"{"no_file_path":"oops"}"#, None);
         assert_eq!(c, d);
 
         assert_ne!(a, c, "different malformed inputs still differ");
+    }
+}
+
+#[cfg(test)]
+mod tool_call_text_rescue_tests {
+    use super::{repair_tool_call_args, rescue_text_tool_calls, ToolCall, ToolCallStreamFilter};
+
+    #[test]
+    fn rescues_qwen_xml_format() {
+        // Qwen/GLM-5.1 sometimes emits args as <arg_key>/<arg_value> XML pairs
+        // instead of a JSON blob. Without parsing this format the call gets
+        // dispatched with empty args and edit_file fails with "old_string is
+        // required" while the raw XML leaks into the user-visible stream.
+        let text = r#"Let me make the edit:
+<tool_call>
+  <tool_name>edit_file</tool_name>
+  <arg_key>file_path</arg_key><arg_value>src/main.rs</arg_value>
+  <arg_key>old_string</arg_key><arg_value>        attrs
+      }
+  }</arg_value>
+  <arg_key>new_string</arg_key><arg_value>        attrs.push(x);
+        attrs
+      }
+  }</arg_value>
+  <arg_key>replace_all</arg_key><arg_value>false</arg_value>
+</tool_call>"#;
+        let calls = rescue_text_tool_calls(text);
+        assert_eq!(calls.len(), 1, "single XML block should rescue one call");
+        assert_eq!(calls[0].name, "edit_file");
+        let v: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(v["file_path"], "src/main.rs");
+        assert_eq!(v["replace_all"], false);
+        // Whitespace-sensitive — old_string must round-trip exactly so edit_file
+        // can find the match in the file.
+        assert_eq!(v["old_string"], "        attrs\n      }\n  }");
+    }
+
+    #[test]
+    fn xml_without_tool_name_is_skipped() {
+        // No <tool_name> means we have no idea what to dispatch — better to
+        // skip than guess. An XML block with only <arg_key> tags is treated as
+        // a malformed legacy emit (no `(` either, so the paren branch also
+        // skips), yielding zero calls.
+        let text = r#"<tool_call>
+  <arg_key>file_path</arg_key><arg_value>x.rs</arg_value>
+</tool_call>"#;
+        let calls = rescue_text_tool_calls(text);
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn legacy_paren_json_format_still_works() {
+        // Don't regress the existing rescue path used by GLM-5 via OpenRouter.
+        let text = r#"<tool_call>read_file({"file_path":"a.rs"})</tool_call>"#;
+        let calls = rescue_text_tool_calls(text);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_file");
+        let v: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(v["file_path"], "a.rs");
+    }
+
+    #[test]
+    fn legacy_paren_kv_format_still_works() {
+        let text = r#"<tool_call>read_file(file_path=a.rs, offset=10)</tool_call>"#;
+        let calls = rescue_text_tool_calls(text);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_file");
+        let v: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(v["file_path"], "a.rs");
+        assert_eq!(v["offset"], 10);
+    }
+
+    #[test]
+    fn xml_coerces_bool_int_float() {
+        let text = r#"<tool_call>
+  <tool_name>cfg</tool_name>
+  <arg_key>flag</arg_key><arg_value>true</arg_value>
+  <arg_key>n</arg_key><arg_value>42</arg_value>
+  <arg_key>f</arg_key><arg_value>3.14</arg_value>
+  <arg_key>s</arg_key><arg_value>hello</arg_value>
+</tool_call>"#;
+        let calls = rescue_text_tool_calls(text);
+        let v: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(v["flag"], true);
+        assert_eq!(v["n"], 42);
+        assert!((v["f"].as_f64().unwrap() - 3.14).abs() < 1e-9);
+        assert_eq!(v["s"], "hello");
+    }
+
+    #[test]
+    fn stream_filter_passes_plain_text() {
+        let mut f = ToolCallStreamFilter::default();
+        let out = f.feed("hello world");
+        // Holdback may keep up to 10 bytes in case "<tool_call" is starting,
+        // so flush to get the full output.
+        let tail = f.flush();
+        assert_eq!(format!("{}{}", out, tail), "hello world");
+    }
+
+    #[test]
+    fn stream_filter_strips_complete_block_in_one_chunk() {
+        let mut f = ToolCallStreamFilter::default();
+        let out = f.feed("before <tool_call>edit_file({})</tool_call> after");
+        let tail = f.flush();
+        let combined = format!("{}{}", out, tail);
+        assert!(combined.contains("before "));
+        assert!(combined.contains(" after"));
+        assert!(!combined.contains("<tool_call>"));
+        assert!(!combined.contains("</tool_call>"));
+        assert!(!combined.contains("edit_file"));
+    }
+
+    #[test]
+    fn stream_filter_strips_block_split_across_chunks() {
+        // Realistic case: provider streams bytes that split the open tag
+        // arbitrarily. The filter must hold back partial-tag bytes, not emit
+        // them, and resume cleanly when the close arrives.
+        let mut f = ToolCallStreamFilter::default();
+        let mut visible = String::new();
+        for chunk in [
+            "before <tool_",
+            "call><tool_name>edit_file</tool_name>",
+            "<arg_key>k</arg_key><arg_value>v</arg_value>",
+            "</tool_call> after",
+        ] {
+            visible.push_str(&f.feed(chunk));
+        }
+        visible.push_str(&f.flush());
+        assert_eq!(visible, "before  after");
+    }
+
+    #[test]
+    fn stream_filter_drops_unclosed_block() {
+        // If the stream ends mid-`<tool_call>` (truncation, error), discard
+        // the holdback rather than leaking the open fragment to the user.
+        let mut f = ToolCallStreamFilter::default();
+        let out = f.feed("text <tool_call>edit_file({});");
+        let tail = f.flush();
+        let combined = format!("{}{}", out, tail);
+        assert_eq!(combined, "text ");
+    }
+
+    #[test]
+    fn stream_filter_handles_partial_open_at_chunk_end() {
+        // The filter must not emit `<` or `<t` etc. as visible text just
+        // because the chunk happened to end mid-tag.
+        let mut f = ToolCallStreamFilter::default();
+        let v1 = f.feed("hello <");
+        // Could be holdback; not guaranteed any specific output yet.
+        let v2 = f.feed("tool_call>x</tool_call>!");
+        let tail = f.flush();
+        let combined = format!("{}{}{}", v1, v2, tail);
+        assert_eq!(combined, "hello !");
+    }
+
+    #[test]
+    fn stream_filter_passes_through_lt_that_isnt_tool_call() {
+        // A bare `<` followed by non-tool_call content should eventually flush.
+        let mut f = ToolCallStreamFilter::default();
+        let mut visible = String::new();
+        visible.push_str(&f.feed("a < b "));
+        visible.push_str(&f.feed("and c <"));
+        visible.push_str(&f.feed("d>e"));
+        visible.push_str(&f.flush());
+        assert_eq!(visible, "a < b and c <d>e");
+    }
+
+    fn tc(id: &str, name: &str, args: &str) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: args.into(),
+        }
+    }
+
+    #[test]
+    fn repair_fills_missing_old_string_from_xml() {
+        // Reproduces the user-reported bug: the function-calling JSON channel
+        // delivered `{file_path, new_string, replace_all}` (passes
+        // validate_args because new_string is present) but missing
+        // `old_string` — execute() then fails with "old_string is required".
+        // The full args were carried as XML in the text stream. After repair,
+        // the call has all four keys.
+        let mut calls = vec![tc(
+            "c1",
+            "edit_file",
+            r#"{"file_path":"x.rs","new_string":"new","replace_all":false}"#,
+        )];
+        let xml_pool = vec![tc(
+            "rescued_0",
+            "edit_file",
+            r#"{"file_path":"x.rs","old_string":"old","new_string":"new","replace_all":false}"#,
+        )];
+        repair_tool_call_args(&mut calls, &xml_pool);
+        let merged: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(merged["file_path"], "x.rs");
+        assert_eq!(merged["old_string"], "old");
+        assert_eq!(merged["new_string"], "new");
+        assert_eq!(merged["replace_all"], false);
+    }
+
+    #[test]
+    fn repair_does_not_overwrite_keys_present_in_json() {
+        // Conflict policy: function-calling JSON is the source of truth; XML
+        // only fills gaps. If the JSON channel and XML disagree on a key
+        // (e.g. different new_string), keep JSON.
+        let mut calls = vec![tc(
+            "c1",
+            "edit_file",
+            r#"{"file_path":"x.rs","new_string":"json_wins"}"#,
+        )];
+        let xml_pool = vec![tc(
+            "rescued_0",
+            "edit_file",
+            r#"{"file_path":"x.rs","new_string":"xml_loses","old_string":"old"}"#,
+        )];
+        repair_tool_call_args(&mut calls, &xml_pool);
+        let merged: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(merged["new_string"], "json_wins");
+        assert_eq!(merged["old_string"], "old");
+    }
+
+    #[test]
+    fn repair_skips_when_names_dont_match() {
+        // Repair must never cross tool boundaries — patching read_file with
+        // edit_file's args would dispatch a malformed call.
+        let original = r#"{"file_path":"x.rs"}"#;
+        let mut calls = vec![tc("c1", "read_file", original)];
+        let xml_pool = vec![tc(
+            "rescued_0",
+            "edit_file",
+            r#"{"file_path":"x.rs","old_string":"a","new_string":"b"}"#,
+        )];
+        repair_tool_call_args(&mut calls, &xml_pool);
+        assert_eq!(calls[0].arguments, original);
+    }
+
+    #[test]
+    fn repair_takes_xml_wholesale_when_json_unparseable() {
+        // Truncated/garbled args from the JSON channel would otherwise
+        // fail to parse later anyway. Replace with the XML object.
+        let mut calls = vec![tc("c1", "edit_file", r#"{"file_path": "trunc"#)];
+        let xml_pool = vec![tc(
+            "rescued_0",
+            "edit_file",
+            r#"{"file_path":"x.rs","old_string":"a","new_string":"b"}"#,
+        )];
+        repair_tool_call_args(&mut calls, &xml_pool);
+        let merged: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(merged["file_path"], "x.rs");
+        assert_eq!(merged["old_string"], "a");
+    }
+
+    #[test]
+    fn repair_matches_multiple_same_name_calls_in_order() {
+        // Two edit_file calls in the same turn, two XML blocks — match by
+        // order so the second JSON call gets the second XML's args, not the
+        // first one's reused.
+        let mut calls = vec![
+            tc("c1", "edit_file", r#"{"file_path":"a.rs","new_string":"a_new"}"#),
+            tc("c2", "edit_file", r#"{"file_path":"b.rs","new_string":"b_new"}"#),
+        ];
+        let xml_pool = vec![
+            tc(
+                "rescued_0",
+                "edit_file",
+                r#"{"file_path":"a.rs","old_string":"a_old","new_string":"a_new"}"#,
+            ),
+            tc(
+                "rescued_1",
+                "edit_file",
+                r#"{"file_path":"b.rs","old_string":"b_old","new_string":"b_new"}"#,
+            ),
+        ];
+        repair_tool_call_args(&mut calls, &xml_pool);
+        let m1: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        let m2: serde_json::Value = serde_json::from_str(&calls[1].arguments).unwrap();
+        assert_eq!(m1["old_string"], "a_old");
+        assert_eq!(m2["old_string"], "b_old");
+    }
+
+    #[test]
+    fn repair_no_op_when_json_already_complete() {
+        // If the JSON channel got everything right, repair is silent —
+        // serialization-level identity isn't guaranteed (key order may
+        // change), but semantic equality holds.
+        let mut calls = vec![tc(
+            "c1",
+            "edit_file",
+            r#"{"file_path":"x.rs","old_string":"a","new_string":"b","replace_all":false}"#,
+        )];
+        let xml_pool = vec![tc(
+            "rescued_0",
+            "edit_file",
+            r#"{"file_path":"x.rs","old_string":"a"}"#,
+        )];
+        let before: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        repair_tool_call_args(&mut calls, &xml_pool);
+        let after: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn repair_skips_unparseable_xml() {
+        // If the XML pool has a bogus entry (e.g. arguments that aren't a
+        // JSON object), repair must skip it without crashing or polluting
+        // the JSON call.
+        let original = r#"{"file_path":"x.rs"}"#;
+        let mut calls = vec![tc("c1", "edit_file", original)];
+        let xml_pool = vec![tc("rescued_0", "edit_file", "not even json")];
+        repair_tool_call_args(&mut calls, &xml_pool);
+        assert_eq!(calls[0].arguments, original);
+    }
+
+    #[test]
+    fn stream_filter_handles_utf8_at_holdback_boundary() {
+        // UTF-8 multi-byte chars must not get split across the holdback
+        // boundary — the trail snap rounds up to a char boundary.
+        let mut f = ToolCallStreamFilter::default();
+        let mut visible = String::new();
+        visible.push_str(&f.feed("中文 hello "));
+        visible.push_str(&f.feed("世界"));
+        visible.push_str(&f.flush());
+        assert_eq!(visible, "中文 hello 世界");
     }
 }

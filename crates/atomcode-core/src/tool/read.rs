@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
@@ -127,25 +127,51 @@ impl Tool for ReadFileTool {
         };
         let path_ref = path.as_path();
 
-        // ── Read cache: performance optimization only, NOT a STUB gate ──
-        // Cache stores (mtime, rendered_output). If mtime matches, skip disk read +
-        // UTF-8 parse + tree-sitter. Returns full content so the model always gets
-        // what it asked for. STUB behavior was tried and reverted — it blocks
-        // legitimate re-reads and doesn't prevent short-distance duplicates
-        // (model ignores STUB text due to lost-at-the-end attention).
+        // ── Read cache: performance optimization + redundant-read signaller ──
+        // Cache stores (mtime, rendered_output, hit_count). If mtime matches, skip
+        // disk read + UTF-8 parse + tree-sitter and return the cached output. On
+        // the 2nd+ identical hit (same path/offset/limit/mtime), prepend a
+        // count-aware NOTE telling the model that the content hasn't changed and
+        // re-issuing this call will keep returning the same bytes — replaces the
+        // old runner-side BLOCKED guard, which was a soft-text error the model
+        // could (and did) ignore. By returning the answer + a stop signal instead
+        // of refusing the call, models that were stuck in a "retry on error"
+        // reflex see useful content + a clear hint to switch tactics.
         let cache_key: crate::tool::ReadCacheKey = (path.clone(), parsed.offset, parsed.limit);
         let disk_mtime = tokio::fs::metadata(&path)
             .await
             .ok()
             .and_then(|m| m.modified().ok());
         if let Some(mtime) = disk_mtime {
-            if let Some((cached_mtime, cached_output)) =
-                ctx.read_cache.read().await.get(&cache_key).cloned()
-            {
+            let cached = ctx.read_cache.read().await.get(&cache_key).cloned();
+            if let Some((cached_mtime, cached_output, prior_count)) = cached {
                 if cached_mtime == mtime {
+                    let new_count = prior_count + 1;
+                    // Persist the bumped count so the next hit's note keeps escalating.
+                    ctx.read_cache.write().await.insert(
+                        cache_key.clone(),
+                        (mtime, cached_output.clone(), new_count),
+                    );
+                    let display_name = std::path::Path::new(&parsed.file_path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| parsed.file_path.clone());
+                    let output = if new_count >= 2 {
+                        format!(
+                            "[NOTE: this region of `{}` has been read {} times this session — \
+                             the file hasn't changed since the previous read so the content \
+                             below is byte-identical. Re-issuing this same call will keep \
+                             returning these same bytes. If you need different information, \
+                             jump to a different offset/limit, switch to a different file, \
+                             or stop reading and proceed with the answer you already have.]\n\n{}",
+                            display_name, new_count, cached_output
+                        )
+                    } else {
+                        cached_output
+                    };
                     return Ok(ToolResult {
                         call_id: String::new(),
-                        output: cached_output,
+                        output,
                         success: true,
                     });
                 }
@@ -184,12 +210,21 @@ impl Tool for ReadFileTool {
         // the requested project — agent ignored the suggestion and started
         // manual `ls` (see 426-atom 2026-04-21 session).
         if !path_ref.exists() {
+            // Always return a clean NotFound message (with resolved path
+            // surfaced) — never fall through to `tokio::fs::read` on a
+            // missing file. Falling through used to leak a bare
+            // `"No such file or directory (os error 2)"` from the OS,
+            // which (a) didn't say WHICH path was tried, and (b) was
+            // indistinguishable from EACCES leaks. The agent often
+            // misread it as a permission issue and looped on read_file
+            // hitting the call-loop cap (see runner.rs detect_call_loop)
+            // instead of correcting the path.
             let filename = path_ref
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
+            let mut matches: Vec<String> = Vec::new();
             if !filename.is_empty() {
-                let mut matches: Vec<String> = Vec::new();
                 fn find_file(
                     dir: &std::path::Path,
                     target: &str,
@@ -220,29 +255,52 @@ impl Tool for ReadFileTool {
                     }
                 }
                 find_file(&working_dir, &filename, 0, 7, &mut matches);
-                if !matches.is_empty() {
-                    // Rank by shared-path-prefix length with the requested path.
-                    // The correct match almost always shares the most segments
-                    // with what the agent asked for.
-                    matches.sort_by_key(|m| {
-                        std::cmp::Reverse(super::shared_prefix_len(&parsed.file_path, m))
-                    });
-                    let shown: Vec<String> =
-                        matches.iter().take(5).map(|m| format!("  {}", m)).collect();
-                    return Ok(ToolResult {
-                        call_id: String::new(),
-                        output: format!(
-                            "Error: No such file: {}\n\nDid you mean:\n{}",
-                            parsed.file_path,
-                            shown.join("\n")
-                        ),
-                        success: false,
-                    });
-                }
+                // Rank by shared-path-prefix length with the requested
+                // path. The correct match almost always shares the most
+                // segments with what the agent asked for.
+                matches.sort_by_key(|m| {
+                    std::cmp::Reverse(super::shared_prefix_len(&parsed.file_path, m))
+                });
             }
+
+            // Build the message. Always include the resolved path so the
+            // agent sees what was actually attempted (raw input might be
+            // relative — the resolved path is what hit the filesystem).
+            let mut output = format!(
+                "Error: No such file: {} (resolved to {})",
+                parsed.file_path,
+                path_ref.display()
+            );
+            if !matches.is_empty() {
+                let shown: Vec<String> =
+                    matches.iter().take(5).map(|m| format!("  {}", m)).collect();
+                output.push_str("\n\nDid you mean:\n");
+                output.push_str(&shown.join("\n"));
+            }
+            // Nudge the agent toward absolute paths when it passed a
+            // relative one. The most common cause of this branch is the
+            // agent ignoring an absolute path the user mentioned in
+            // their message and passing a bare basename instead.
+            if !std::path::Path::new(&parsed.file_path).is_absolute()
+                && !parsed.file_path.starts_with('~')
+            {
+                output.push_str(&format!(
+                    "\n\nHint: file_path was relative and resolved against working dir {}. \
+                     If the user mentioned a different location (e.g. ~/some/path), retry \
+                     with the absolute path.",
+                    working_dir.display()
+                ));
+            }
+            return Ok(ToolResult {
+                call_id: String::new(),
+                output,
+                success: false,
+            });
         }
 
-        let bytes = tokio::fs::read(&path).await?;
+        let bytes = tokio::fs::read(&path)
+            .await
+            .with_context(|| format!("Failed to read {}", path.display()))?;
 
         // Decode: UTF-8 first (the vast majority of text files), then GBK
         // fallback for plain-text extensions (Chinese Windows legacy files
@@ -261,7 +319,7 @@ impl Tool for ReadFileTool {
                         ctx.read_cache
                             .write()
                             .await
-                            .insert(cache_key.clone(), (mtime, output.clone()));
+                            .insert(cache_key.clone(), (mtime, output.clone(), 1));
                     }
                     return Ok(ToolResult {
                         call_id: String::new(),
@@ -384,7 +442,7 @@ impl Tool for ReadFileTool {
                 ctx.read_cache
                     .write()
                     .await
-                    .insert(cache_key.clone(), (mtime, skeleton.clone()));
+                    .insert(cache_key.clone(), (mtime, skeleton.clone(), 1));
             }
             return Ok(ToolResult {
                 call_id: String::new(),
@@ -478,7 +536,7 @@ impl Tool for ReadFileTool {
             ctx.read_cache
                 .write()
                 .await
-                .insert(cache_key, (mtime, output.clone()));
+                .insert(cache_key, (mtime, output.clone(), 1));
         }
         Ok(ToolResult {
             call_id: String::new(),
@@ -629,6 +687,51 @@ mod tests {
         assert!(
             r2.output.contains("fn main"),
             "cache hit should return same content"
+        );
+    }
+
+    /// 2nd+ identical read prepends a count-aware note so the model can see
+    /// the file hasn't changed and stop re-issuing the same call. Replaces
+    /// the BLOCKED text error from the deleted Pattern 1 guard, which was a
+    /// soft signal the model ignored — observed in the field with the cap
+    /// counter climbing to "5-call cap" across consecutive turns.
+    #[tokio::test]
+    async fn read_cache_hits_prepend_repeat_note_after_first_replay() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, "fn main() {}\n").unwrap();
+
+        let ctx = ToolContext::new(dir.path().to_path_buf());
+        let tool = ReadFileTool;
+        let args = format!(r#"{{"file_path":"{}"}}"#, path.display());
+
+        // 1st read: cache miss, no note.
+        let r1 = tool.execute(&args, &ctx).await.unwrap();
+        assert!(!r1.output.starts_with("[NOTE:"), "1st read must not have a note");
+        assert!(r1.success);
+
+        // 2nd read: cache hit, note kicks in (count=2).
+        let r2 = tool.execute(&args, &ctx).await.unwrap();
+        assert!(r2.success, "2nd read must still succeed (not BLOCKED)");
+        assert!(
+            r2.output.starts_with("[NOTE:"),
+            "2nd read must prepend the repeat-read note\nGot: {}",
+            &r2.output[..r2.output.len().min(120)]
+        );
+        assert!(
+            r2.output.contains("read 2 times"),
+            "note must report the running count\nGot: {}",
+            &r2.output[..r2.output.len().min(200)]
+        );
+        // The actual file content survives below the note.
+        assert!(r2.output.contains("fn main"));
+
+        // 3rd read: count keeps escalating.
+        let r3 = tool.execute(&args, &ctx).await.unwrap();
+        assert!(r3.success);
+        assert!(
+            r3.output.contains("read 3 times"),
+            "3rd read note must report 3, not stay at 2"
         );
     }
 
@@ -829,6 +932,77 @@ mod tests {
         assert!(
             wanted_pos < other_pos,
             "proj-wanted match must rank above proj-other. output:\n{}",
+            r.output
+        );
+    }
+
+    /// The key UX case behind option B in the OAuth-fix follow-up:
+    /// agent passes a relative basename for a file that doesn't exist
+    /// in the working dir AND no fuzzy match turns up. Pre-fix this
+    /// fell through to `tokio::fs::read?` and the agent saw a bare
+    /// `"No such file or directory (os error 2)"` (or, when a parent
+    /// directory's perms tripped the kernel, a misleading
+    /// `"Permission denied (os error 13)"`). The fix:
+    ///   1. Always early-return a clean `Error: No such file: <input>
+    ///      (resolved to <abs path>)` so the agent sees what was tried
+    ///   2. Add the absolute-path hint when input was relative —
+    ///      pushing the agent to use the path the user actually
+    ///      mentioned (e.g. `~/.atomcode/MEMORY.md`) on the next call
+    ///      instead of looping.
+    #[tokio::test]
+    async fn read_404_relative_path_includes_resolved_path_and_absolute_hint() {
+        let dir = TempDir::new().unwrap();
+        // Working dir has no MEMORY.md and no fuzzy match — so the
+        // suggestion list must come back empty and we exercise the
+        // "no candidates" branch that previously fell through.
+        let ctx = ToolContext::new(dir.path().to_path_buf());
+        let tool = ReadFileTool;
+        let args = r#"{"file_path":"MEMORY.md"}"#;
+
+        let r = tool.execute(args, &ctx).await.unwrap();
+        assert!(!r.success);
+        assert!(
+            r.output.contains("No such file: MEMORY.md"),
+            "must surface the raw input. output:\n{}",
+            r.output
+        );
+        assert!(
+            r.output.contains("resolved to"),
+            "must surface the resolved absolute path so the agent sees \
+             what was actually attempted. output:\n{}",
+            r.output
+        );
+        assert!(
+            r.output.contains("absolute path"),
+            "relative-input path must include the absolute-path hint. output:\n{}",
+            r.output
+        );
+        // We expect this branch to NEVER leak a bare OS error.
+        assert!(
+            !r.output.contains("os error"),
+            "must not leak the raw OS error string. output:\n{}",
+            r.output
+        );
+    }
+
+    /// Mirror of the relative-path test for absolute input: the
+    /// resolved-path line is still useful (shows canonicalisation),
+    /// but the absolute-path hint must be suppressed — the agent
+    /// already gave us an absolute path.
+    #[tokio::test]
+    async fn read_404_absolute_path_omits_relative_hint() {
+        let dir = TempDir::new().unwrap();
+        let ctx = ToolContext::new(dir.path().to_path_buf());
+        let tool = ReadFileTool;
+        let asked = dir.path().join("MEMORY.md");
+        let args = format!(r#"{{"file_path":"{}"}}"#, asked.display());
+
+        let r = tool.execute(&args, &ctx).await.unwrap();
+        assert!(!r.success);
+        assert!(r.output.contains("No such file"));
+        assert!(
+            !r.output.contains("absolute path"),
+            "absolute-input path must NOT show the relative-path hint. output:\n{}",
             r.output
         );
     }

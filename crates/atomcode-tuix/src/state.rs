@@ -1,4 +1,34 @@
 // crates/atomcode-tuix/src/state.rs
+
+/// Plan vs Build execution mode. Plan is read-only exploration (no file
+/// writes, no shell commands); Build is full execution with all tools.
+/// Toggled by the Tab key (when the input buffer is empty) or the
+/// `/plan` and `/build` slash commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentMode {
+    #[default]
+    Build,
+    Plan,
+}
+
+impl AgentMode {
+    /// Human-readable label for status bar display.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Build => "Build",
+            Self::Plan => "Plan",
+        }
+    }
+
+    /// Return the opposite mode.
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Build => Self::Plan,
+            Self::Plan => Self::Build,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiPhase {
     Idle,
@@ -81,6 +111,7 @@ pub struct ContextSnapshot {
 
 pub struct UiState {
     pub phase: UiPhase,
+    pub agent_mode: AgentMode,
     pub spinner_label: String,
     pub spinner_frame: usize,
     /// Mirrors `TerminalCaps::unicode_symbols` — frozen at construction.
@@ -89,14 +120,25 @@ pub struct UiState {
     /// Windows legacy conhost) don't show `□` tofu.
     pub unicode_symbols: bool,
     pub total_tokens: usize,
+    pub prompt_tokens: usize,
+    pub completion_tokens: usize,
+    pub cached_tokens: usize,
     /// When Suspended, holds the phase to restore on resume.
     pub prior_phase: Option<UiPhase>,
     /// Round-robin index into THINKING_LABELS; bumped on each on_submit.
     pub thinking_idx: usize,
     /// When the current turn started. Set by on_submit, cleared on
-    /// turn-complete / turn-cancelled / error. Used by the spinner to
-    /// display live elapsed time.
+    /// turn-complete / turn-cancelled / error. Used to surface the
+    /// total wall-clock duration in the TurnComplete event payload.
     pub turn_started_at: Option<std::time::Instant>,
+    /// When the current phase began. Reset on every phase transition
+    /// (on_submit, on_thinking, on_tool_call_streaming,
+    /// on_tool_call_started) so the spinner shows time spent on the
+    /// CURRENT operation — `Pondering… 12s`, `Running ReadFile… 4s`
+    /// — instead of accumulating over the whole turn. Cleared on
+    /// turn-complete / turn-cancelled / error so the idle spinner
+    /// (rare) doesn't tick a stale duration.
+    pub phase_started_at: Option<std::time::Instant>,
     /// Last observed context breakdown. Populated from
     /// `AgentEvent::ContextStats` — `/context` renders this. `None`
     /// before the first turn completes.
@@ -116,6 +158,25 @@ pub struct UiState {
     /// loop. The bool is the `prompt` sub-arg (include full system
     /// prompt body).
     pub pending_context_render: Option<bool>,
+    /// Whether to show real-time tool output (e.g., bash stdout/stderr).
+    /// Toggled by Ctrl+O. When false (default), tool output is hidden
+    /// during execution and only shown in the final result.
+    pub show_tool_output: bool,
+    /// Whether to show LLM reasoning/thinking content (e.g., DeepSeek-R1,
+    /// MiniMax-M2.7). Toggled by Ctrl+O together with `show_tool_output`.
+    /// When false (default), reasoning content is hidden during streaming.
+    pub show_reasoning: bool,
+    /// Number of fork sub-agents currently dispatched. While > 0, the
+    /// foreground turn is blocked awaiting `pool.execute_all` — there's
+    /// no fresh tool / think event to update the spinner, so without an
+    /// override the label stays frozen on the last tool name (e.g.
+    /// "Running ReadFile… 82s") for the entire pool duration. Cleared
+    /// on `SubAgentDispatchEnd`.
+    pub sub_agent_total: usize,
+    /// How many sub-agents in the current dispatch have reported a
+    /// terminal status (done / failed / timeout). Updated by
+    /// `on_sub_agent_settled`. Reset to 0 on each new dispatch.
+    pub sub_agent_done: usize,
 }
 
 impl Default for UiState {
@@ -135,16 +196,25 @@ impl UiState {
     pub fn with_unicode(unicode_symbols: bool) -> Self {
         Self {
             phase: UiPhase::Idle,
+            agent_mode: AgentMode::default(),
             spinner_label: String::new(),
             spinner_frame: 0,
             unicode_symbols,
             total_tokens: 0,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cached_tokens: 0,
             prior_phase: None,
             thinking_idx: 0,
             turn_started_at: None,
+            phase_started_at: None,
             last_context: None,
             last_submitted_message: None,
             pending_context_render: None,
+            show_tool_output: false,
+            show_reasoning: false,
+            sub_agent_total: 0,
+            sub_agent_done: 0,
         }
     }
 
@@ -175,9 +245,23 @@ impl UiState {
         ctx_name: &str,
         system_prompt: &str,
     ) {
+        let is_rich = ctx_window > 0;
         let snap = self
             .last_context
             .get_or_insert_with(ContextSnapshot::default);
+        if is_rich {
+            snap.system_tokens = system_tokens;
+            snap.sent_tokens = sent_tokens;
+            snap.tool_defs_tokens = tool_defs_tokens;
+            snap.cold_zone_tokens = cold_zone_tokens;
+            snap.total_messages = total_messages;
+            snap.ctx_window = ctx_window;
+            if !ctx_name.is_empty() {
+                snap.ctx_name = ctx_name.to_string();
+            }
+            snap.system_prompt = system_prompt.to_string();
+            return;
+        }
         if system_tokens > 0 {
             snap.system_tokens = system_tokens;
         }
@@ -190,10 +274,6 @@ impl UiState {
         // cold_zone can be 0 legitimately (no compression yet) — the rich
         // emission always sends an accurate value, so only overwrite when
         // the emission carries the ctx_window signal (rich path).
-        if ctx_window > 0 {
-            snap.cold_zone_tokens = cold_zone_tokens;
-            snap.ctx_window = ctx_window;
-        }
         if total_messages > 0 {
             snap.total_messages = total_messages;
         }
@@ -213,6 +293,18 @@ impl UiState {
         self.turn_started_at.map(|t| t.elapsed())
     }
 
+    /// Elapsed wall time since the current phase began. The spinner
+    /// uses this so its `· 12s` suffix shows time on the current
+    /// operation (LLM round-trip / tool execution), not cumulative
+    /// turn time. Falls back to `turn_elapsed()` when no phase
+    /// transition has fired yet — defensive, should not normally
+    /// happen since `on_submit` seeds both.
+    pub fn phase_elapsed(&self) -> Option<std::time::Duration> {
+        self.phase_started_at
+            .map(|t| t.elapsed())
+            .or_else(|| self.turn_elapsed())
+    }
+
     fn current_thinking(&self) -> &'static str {
         THINKING_LABELS[self.thinking_idx % THINKING_LABELS.len()]
     }
@@ -222,13 +314,16 @@ impl UiState {
         self.spinner_label = self.current_thinking().to_string();
         self.spinner_frame = 0;
         self.thinking_idx = self.thinking_idx.wrapping_add(1);
-        self.turn_started_at = Some(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        self.turn_started_at = Some(now);
+        self.phase_started_at = Some(now);
     }
 
     pub fn on_turn_complete(&mut self) {
         self.phase = UiPhase::Idle;
         self.spinner_label.clear();
         self.turn_started_at = None;
+        self.phase_started_at = None;
         // Turn finished normally — no need to offer resubmit of the
         // message any more. (On cancel, the streaming-key handler
         // already took() the Option before the TurnCancelled event
@@ -241,23 +336,28 @@ impl UiState {
         self.phase = UiPhase::Idle;
         self.spinner_label.clear();
         self.turn_started_at = None;
+        self.phase_started_at = None;
     }
 
     pub fn on_error(&mut self) {
         self.phase = UiPhase::Idle;
         self.spinner_label.clear();
         self.turn_started_at = None;
+        self.phase_started_at = None;
     }
 
     /// Set the spinner label to `"Running {name}"` (no trailing ellipsis —
     /// the renderer appends `...` uniformly so it looks right even when
-    /// the elapsed-time suffix is appended).
+    /// the elapsed-time suffix is appended). Resets the phase clock so
+    /// the spinner timer starts fresh on this tool execution.
     pub fn on_tool_call_started(&mut self, name: &str) {
         self.spinner_label = format!("Running {}", name);
+        self.phase_started_at = Some(std::time::Instant::now());
     }
 
     pub fn on_tool_call_streaming(&mut self, name: &str) {
         self.spinner_label = format!("Preparing {}", name);
+        self.phase_started_at = Some(std::time::Instant::now());
     }
 
     pub fn on_thinking(&mut self) {
@@ -265,6 +365,46 @@ impl UiState {
         // on submit, one rotation per turn not per state transition).
         let idx = self.thinking_idx.saturating_sub(1) % THINKING_LABELS.len();
         self.spinner_label = THINKING_LABELS[idx].to_string();
+        // New LLM round-trip → new phase clock. Without this reset the
+        // displayed time keeps growing across consecutive thinks/tools
+        // and ends up showing "Noodling… 1301s" mid-turn.
+        self.phase_started_at = Some(std::time::Instant::now());
+    }
+
+    /// Override the foreground spinner with a "Sub-agents: 0/N" counter
+    /// for the duration of a fork dispatch. The foreground turn awaits
+    /// `pool.execute_all` and emits no fresh think/tool events, so
+    /// without this the label stays frozen on the last tool name
+    /// (typically "Running ReadFile…") for the entire pool duration.
+    /// Resets the phase clock so the displayed elapsed time tracks the
+    /// dispatch itself, not the pre-dispatch tool that ran before it.
+    pub fn on_sub_agent_dispatch_start(&mut self, count: usize) {
+        self.sub_agent_total = count;
+        self.sub_agent_done = 0;
+        self.spinner_label = format!("Sub-agents 0/{}", count);
+        self.phase_started_at = Some(std::time::Instant::now());
+    }
+
+    /// Increment the completion counter and refresh the label. Triggered
+    /// on each per-file terminal status (done / failed / timeout). Only
+    /// updates the label when a dispatch is currently active so a late
+    /// progress event after `SubAgentDispatchEnd` can't resurrect a
+    /// stale "Sub-agents X/N" label.
+    pub fn on_sub_agent_settled(&mut self) {
+        if self.sub_agent_total == 0 {
+            return;
+        }
+        self.sub_agent_done = self.sub_agent_done.saturating_add(1);
+        self.spinner_label = format!("Sub-agents {}/{}", self.sub_agent_done, self.sub_agent_total);
+    }
+
+    /// End the dispatch — clears the counter so subsequent thinks/tools
+    /// resume normal label behaviour. The next `on_thinking` /
+    /// `on_tool_call_started` will overwrite `spinner_label`; we leave it
+    /// alone here so the final "N/N" stays visible until the next phase.
+    pub fn on_sub_agent_dispatch_end(&mut self) {
+        self.sub_agent_total = 0;
+        self.sub_agent_done = 0;
     }
 
     pub fn on_approval_needed(&mut self, _tool: &str) {
@@ -293,6 +433,19 @@ impl UiState {
         // Reuse thinking_idx rotation so done/think move together.
         let idx = self.thinking_idx.wrapping_sub(1) % DONE_LABELS.len();
         DONE_LABELS[idx]
+    }
+
+    /// Toggle real-time tool output and reasoning visibility.
+    /// Both are controlled by Ctrl+O (verbose mode).
+    pub fn toggle_tool_output(&mut self) {
+        self.show_tool_output = !self.show_tool_output;
+        self.show_reasoning = !self.show_reasoning;
+    }
+
+    /// Toggle verbose mode (alias for toggle_tool_output).
+    /// Shows/hides both tool output and reasoning content.
+    pub fn toggle_verbose(&mut self) {
+        self.toggle_tool_output();
     }
 
     pub fn tick_spinner(&mut self) -> &'static str {
@@ -427,5 +580,86 @@ mod tests {
         s.on_submit();
         s.on_error();
         assert_eq!(s.phase, UiPhase::Idle);
+    }
+
+    #[test]
+    fn agent_mode_default_is_build() {
+        assert_eq!(AgentMode::default(), AgentMode::Build);
+    }
+
+    #[test]
+    fn sub_agent_dispatch_overrides_stale_tool_label() {
+        // Reproduces the user's "Running ReadFile… 82s" stale-spinner
+        // problem: the foreground turn was waiting on pool.execute_all and
+        // the last tool name (read_file) stayed pinned. After dispatch_start
+        // the label must reflect the sub-agent counter, not the dead tool.
+        let mut s = UiState::new();
+        s.on_submit();
+        s.on_tool_call_started("read_file");
+        assert!(s.spinner_label.contains("read_file"));
+        s.on_sub_agent_dispatch_start(6);
+        assert_eq!(s.spinner_label, "Sub-agents 0/6");
+    }
+
+    #[test]
+    fn sub_agent_settled_increments_counter_in_label() {
+        let mut s = UiState::new();
+        s.on_sub_agent_dispatch_start(3);
+        s.on_sub_agent_settled();
+        assert_eq!(s.spinner_label, "Sub-agents 1/3");
+        s.on_sub_agent_settled();
+        s.on_sub_agent_settled();
+        assert_eq!(s.spinner_label, "Sub-agents 3/3");
+    }
+
+    #[test]
+    fn sub_agent_settled_outside_dispatch_is_noop() {
+        // A late SubAgentProgress event after DispatchEnd must not bring
+        // the counter label back from the dead.
+        let mut s = UiState::new();
+        s.on_thinking();
+        let pre = s.spinner_label.clone();
+        s.on_sub_agent_settled();
+        assert_eq!(s.spinner_label, pre);
+    }
+
+    #[test]
+    fn sub_agent_dispatch_end_lets_next_phase_take_over() {
+        // After end, the counter is cleared but spinner_label keeps the
+        // last "N/N" until the next phase transition overwrites it.
+        let mut s = UiState::new();
+        s.on_sub_agent_dispatch_start(2);
+        s.on_sub_agent_settled();
+        s.on_sub_agent_settled();
+        s.on_sub_agent_dispatch_end();
+        assert_eq!(s.sub_agent_total, 0);
+        assert_eq!(s.sub_agent_done, 0);
+        s.on_thinking();
+        assert!(!s.spinner_label.starts_with("Sub-agents"));
+    }
+
+    #[test]
+    fn agent_mode_build_label() {
+        assert_eq!(AgentMode::Build.label(), "Build");
+    }
+
+    #[test]
+    fn agent_mode_plan_label() {
+        assert_eq!(AgentMode::Plan.label(), "Plan");
+    }
+
+    #[test]
+    fn agent_mode_build_toggles_to_plan() {
+        assert_eq!(AgentMode::Build.toggle(), AgentMode::Plan);
+    }
+
+    #[test]
+    fn agent_mode_plan_toggles_to_build() {
+        assert_eq!(AgentMode::Plan.toggle(), AgentMode::Build);
+    }
+
+    #[test]
+    fn agent_mode_double_toggle_returns_to_original() {
+        assert_eq!(AgentMode::Build.toggle().toggle(), AgentMode::Build);
     }
 }

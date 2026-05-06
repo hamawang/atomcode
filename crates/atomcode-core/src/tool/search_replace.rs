@@ -57,6 +57,15 @@ impl Tool for SearchReplaceTool {
         }
     }
 
+    fn validate_args(&self, args: &str) -> std::result::Result<(), String> {
+        serde_json::from_str::<SearchReplaceArgs>(args)
+            .map(|_| ())
+            .map_err(|e| format!(
+                "{} (could not parse search_replace arguments; check `search` and `replace` are present)",
+                e
+            ))
+    }
+
     fn approval(&self, _args: &str) -> ApprovalRequirement {
         // Bulk replacement across files is potentially destructive
         // Auto-approve: search_replace is safe (literal/regex matching, respects .gitignore).
@@ -183,6 +192,8 @@ impl Tool for SearchReplaceTool {
                         success: false,
                     });
                 }
+                // Notify LSP that file changed (if LSP is enabled).
+                ctx.notify_lsp_file_changed(file_path, &new_content).await;
                 total_replacements += count;
                 files_modified.push(format!(
                     "  {} ({} replacements)",

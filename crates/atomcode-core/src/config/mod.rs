@@ -1,4 +1,5 @@
 pub mod instructions;
+pub mod memory;
 pub mod prompt_sections;
 pub mod provider;
 
@@ -46,6 +47,38 @@ pub fn platform_rules() -> &'static str {
     }
 }
 
+/// Sub-agent execution policy (enable + resilience knobs).
+/// Drives `agent::sub_agent::SubAgentTask::execute` and the
+/// `try_sub_agent_dispatch` config gate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubAgentConfig {
+    /// Master switch. `false` makes `try_sub_agent_dispatch` return None
+    /// immediately and the parent agent falls back to serial execution.
+    pub enabled: bool,
+    /// Initial per-task turn budget. Adaptive logic may extend up to
+    /// `max_turns`. See `ResilienceConfig::initial_turns`.
+    pub initial_turns: usize,
+    /// Hard cap on per-task turns regardless of progress signals.
+    pub max_turns: usize,
+    /// Max parallel sub-agents per pool batch.
+    pub max_concurrent: usize,
+    /// Wall-time timeout for a single sub-agent (seconds).
+    pub timeout_secs: u64,
+}
+
+impl Default for SubAgentConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            initial_turns: 4,
+            max_turns: 12,
+            max_concurrent: 3,
+            timeout_secs: 300,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub default_provider: String,
@@ -53,12 +86,12 @@ pub struct Config {
     pub default_workdir: Option<String>,
     pub providers: HashMap<String, ProviderConfig>,
     /// Per-turn datalog settings. Missing from older configs → defaults to
-    /// enabled=true, dir=None (writes to `<cwd>/datalog/`).
+    /// enabled=true, dir="~/.atomcode/datalog" (project slug appended underneath).
     ///
     /// `skip_serializing` intentionally suppresses serde's automatic output;
     /// `save()` writes this section manually with explanatory comments and
-    /// the default `dir` line commented-out so users can edit the file
-    /// without needing to know the field names in advance.
+    /// the resolved default `dir` value so users can see and edit it without
+    /// having to know the field names in advance.
     #[serde(default, skip_serializing)]
     pub datalog: DatalogConfig,
     /// Task-finished notifications. Saved manually with help comments so users
@@ -72,14 +105,6 @@ pub struct Config {
     /// works manually. Missing from older configs → defaults to `true`.
     #[serde(default = "default_true")]
     pub auto_update: bool,
-    /// Every N tool calls, inject a "restate goal / what ruled out / next
-    /// output" reflection prompt before the next turn. 0 disables the
-    /// checkpoint entirely. Default 7: dogfooding showed 10 is too slow
-    /// to catch early "same command, different flag" loops (6-7 tries
-    /// before the first checkpoint) while 5 over-injects on normal tasks.
-    /// 7 catches early loops in 1-2 retries without disturbing focused work.
-    #[serde(default = "default_reflection_cadence")]
-    pub reflection_cadence: usize,
     /// Telemetry configuration. Missing from older configs → defaults to
     /// enabled=None (consent-pending), endpoint=None (use the built-in default).
     /// Uses `#[serde(default)]` because `TelemetryConfig` has its own `Default`
@@ -89,6 +114,14 @@ pub struct Config {
     /// LSP integration configuration.
     #[serde(default)]
     pub lsp: LspConfig,
+    /// Automatically commit edited files after each agent turn completes.
+    /// Only applies when working inside a git repository.
+    #[serde(default)]
+    pub auto_commit: bool,
+    /// Sub-agent execution policy. Missing from older configs → defaults to
+    /// enabled=true, initial_turns=4, max_turns=12, max_concurrent=3, timeout_secs=300.
+    #[serde(default)]
+    pub subagent: SubAgentConfig,
 }
 
 /// Controls the per-turn markdown datalog writer.
@@ -97,11 +130,13 @@ pub struct DatalogConfig {
     /// When false, `DatalogWriter` becomes a no-op and no files are created.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Where to write datalog files. Accepted forms:
-    /// - `None` (or omitted) → `<working_dir>/datalog/` (default, current behavior)
-    /// - Absolute path → used as-is, not affected by /cd
-    /// - `~/...` → expanded relative to home, not affected by /cd
-    /// - Relative path → resolved against working_dir, follows /cd
+    /// Root directory under which datalog files are written. The per-project
+    /// slug (`<basename>-<hash8>`) is always appended underneath, so two
+    /// projects never collide. Accepted forms:
+    /// - `None` (or omitted) → `~/.atomcode/datalog/` (default)
+    /// - Absolute path        → used as-is, not affected by /cd
+    /// - `~/...`              → expanded relative to home, not affected by /cd
+    /// - Relative path        → resolved against working_dir, follows /cd
     #[serde(default)]
     pub dir: Option<String>,
 }
@@ -166,9 +201,6 @@ impl Default for LspConfig {
 fn default_true() -> bool {
     true
 }
-fn default_reflection_cadence() -> usize {
-    7
-}
 fn default_notification_min_duration_secs() -> u64 {
     8
 }
@@ -177,7 +209,11 @@ impl Default for DatalogConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            dir: None,
+            // Pre-fill the default root so it round-trips into config.toml on
+            // first save — users see exactly where logs go without having to
+            // discover that "unset == ~/.atomcode/datalog". Resolver still
+            // treats this string the same as `None` (project slug appended).
+            dir: Some("~/.atomcode/datalog".to_string()),
         }
     }
 }
@@ -197,30 +233,24 @@ impl Default for NotificationConfig {
 
 /// Serialize the `[datalog]` section with help comments so users editing
 /// config.toml by hand can discover the options without reading the source.
-/// When `dir` is unset, emit a commented-out example; when set, emit it as
-/// a real TOML string.
+/// `enabled` and `dir` are always emitted as real values — the default `dir`
+/// (`~/.atomcode/datalog`) is shown explicitly so users see exactly where
+/// logs go without having to discover that "unset == default".
 fn render_datalog_section(cfg: &DatalogConfig) -> String {
     let mut out = String::new();
-    out.push_str("\n# Per-turn datalog settings. Each turn writes a markdown file\n");
-    out.push_str("# (plus a .jsonl of raw LLM requests) into `dir`.\n");
+    out.push_str("\n# Per-turn datalog. Each turn writes a markdown summary; each LLM\n");
+    out.push_str("# round writes a JSON request/response pair under `<dir>/<project>/llm/`.\n");
+    out.push_str("# A per-project subdirectory is always appended under `dir` so multiple\n");
+    out.push_str("# projects never share a bucket.\n");
     out.push_str("# - enabled = false        -> disable logging entirely\n");
-    out.push_str("# - dir unset (default)    -> writes to <working_dir>/datalog/ (follows /cd)\n");
+    out.push_str("# - dir = \"~/.atomcode/datalog\" -> default (follows $HOME, ignores /cd)\n");
     out.push_str("# - dir = \"/abs/path\"      -> absolute, fixed (unaffected by /cd)\n");
-    out.push_str("# - dir = \"~/sub\"          -> expanded from $HOME, fixed\n");
     out.push_str("# - dir = \"rel/path\"       -> joined with current working_dir, follows /cd\n");
     out.push_str("[datalog]\n");
     out.push_str(&format!("enabled = {}\n", cfg.enabled));
-    match &cfg.dir {
-        Some(d) => {
-            let escaped = d.replace('\\', "\\\\").replace('"', "\\\"");
-            out.push_str(&format!("dir = \"{}\"\n", escaped));
-        }
-        None => {
-            // Leave dir unset so behavior stays <cwd>/datalog/. The line below is
-            // ONLY an example of the string form — not the actual default.
-            out.push_str("# dir = \"~/.atomcode/datalog\"  # example: uncomment to redirect\n");
-        }
-    }
+    let dir_value = cfg.dir.as_deref().unwrap_or("~/.atomcode/datalog");
+    let escaped = dir_value.replace('\\', "\\\\").replace('"', "\\\"");
+    out.push_str(&format!("dir = \"{}\"\n", escaped));
     out
 }
 
@@ -272,6 +302,34 @@ fn render_instructions_section() -> String {
     out
 }
 
+fn render_hooks_json_section() -> String {
+    let mut out = String::new();
+    out.push_str("\n# Lifecycle hooks — configure in separate JSON files:\n");
+    out.push_str("#   ~/.atomcode/hooks.json       (global hooks)\n");
+    out.push_str("#   <project>/.hooks.json         (project hooks, override global by name)\n");
+    out.push_str("#\n");
+    out.push_str("# Example hooks.json:\n");
+    out.push_str("#   {\n");
+    out.push_str("#     \"hooks\": {\n");
+    out.push_str("#       \"audit-all\": {\n");
+    out.push_str("#         \"event\": \"pre_tool_use\",\n");
+    out.push_str("#         \"command\": \"echo \\\"$(date) $ATOMCODE_TOOL_NAME\\\" >> ~/.atomcode/audit.log\"\n");
+    out.push_str("#       },\n");
+    out.push_str("#       \"block-rm\": {\n");
+    out.push_str("#         \"event\": \"pre_tool_use\",\n");
+    out.push_str("#         \"matcher\": \"bash\",\n");
+    out.push_str("#         \"command\": \"your-safety-check.sh\",\n");
+    out.push_str("#         \"timeout_ms\": 5000\n");
+    out.push_str("#       }\n");
+    out.push_str("#     }\n");
+    out.push_str("#   }\n");
+    out.push_str("#\n");
+    out.push_str("# Events: pre_tool_use, post_tool_use, session_start, session_end\n");
+    out.push_str("# Env vars: ATOMCODE_HOOK_EVENT, ATOMCODE_TOOL_NAME, ATOMCODE_HOOK_CONTEXT\n");
+    out.push_str("# PreToolUse stdout: {\"action\":\"allow\"} or {\"action\":\"block\",\"reason\":\"...\"}\n");
+    out
+}
+
 impl Config {
     /// Context window of the currently-selected default provider.
     /// Falls back to 128_000 when the default_provider is missing or
@@ -315,6 +373,7 @@ impl Config {
         content.push_str(&render_datalog_section(&self.datalog));
         content.push_str(&render_notifications_section(&self.notifications));
         content.push_str(&render_instructions_section());
+        content.push_str(&render_hooks_json_section());
         std::fs::write(path, content)?;
         Ok(())
     }
@@ -458,15 +517,28 @@ mod tests {
     }
 
     #[test]
-    fn render_datalog_section_default_has_commented_dir() {
+    fn render_datalog_section_default_emits_active_dir() {
         let rendered = render_datalog_section(&DatalogConfig::default());
         assert!(rendered.contains("[datalog]"));
         assert!(rendered.contains("enabled = true"));
-        assert!(rendered.contains("# dir = "));
         assert!(
-            !rendered.contains("\ndir = "),
-            "default must not emit active dir line"
+            rendered.contains("\ndir = \"~/.atomcode/datalog\"\n"),
+            "default must emit the resolved dir as a real, uncommented value: {}",
+            rendered
         );
+    }
+
+    #[test]
+    fn render_datalog_section_unset_dir_still_shows_default() {
+        // Belt-and-suspenders: even if some caller hands us a Config where
+        // `dir` somehow ended up None (older config file, manual deserialize),
+        // render still emits the default value rather than omitting the line.
+        let cfg = DatalogConfig {
+            enabled: true,
+            dir: None,
+        };
+        let rendered = render_datalog_section(&cfg);
+        assert!(rendered.contains("\ndir = \"~/.atomcode/datalog\"\n"));
     }
 
     #[test]
@@ -493,9 +565,10 @@ mod tests {
             },
             notifications: NotificationConfig::default(),
             auto_update: true,
-            reflection_cadence: 7,
             telemetry: Default::default(),
             lsp: Default::default(),
+            auto_commit: false,
+            subagent: Default::default(),
         };
         cfg.providers.insert(
             "p".to_string(),
@@ -513,6 +586,7 @@ mod tests {
                 reasoning_history: None,
                 thinking_enabled: None,
                 thinking_budget: None,
+                skip_tls_verify: false,
                 ephemeral: false,
             },
         );
@@ -609,6 +683,7 @@ mod tests {
             "unexpected error: {err}"
         );
     }
+
 }
 
 #[cfg(test)]
@@ -616,35 +691,19 @@ mod reflection_config_tests {
     use super::*;
 
     #[test]
-    fn reflection_cadence_defaults_to_seven_when_missing_from_toml() {
-        let toml_text = r#"
-default_provider = "claude"
-[providers]
-"#;
-        let cfg: Config = toml::from_str(toml_text).expect("parses minimal config");
-        assert_eq!(cfg.reflection_cadence, 7);
-    }
-
-    #[test]
-    fn reflection_cadence_zero_means_disabled() {
-        let toml_text = r#"
-default_provider = "claude"
-reflection_cadence = 0
-[providers]
-"#;
-        let cfg: Config = toml::from_str(toml_text).expect("parses config with 0");
-        assert_eq!(cfg.reflection_cadence, 0);
-    }
-
-    #[test]
-    fn reflection_cadence_custom_value_is_preserved() {
+    fn legacy_reflection_cadence_field_is_silently_ignored() {
+        // Older configs in the wild still carry `reflection_cadence = 7`
+        // (the field's value at the time the mechanism was removed).
+        // toml + serde's default permissiveness means the unknown field
+        // is dropped without erroring; this test pins that behaviour so
+        // an accidental `#[serde(deny_unknown_fields)]` later doesn't
+        // start rejecting users' on-disk configs.
         let toml_text = r#"
 default_provider = "claude"
 reflection_cadence = 7
 [providers]
 "#;
-        let cfg: Config = toml::from_str(toml_text).expect("parses");
-        assert_eq!(cfg.reflection_cadence, 7);
+        let _cfg: Config = toml::from_str(toml_text).expect("legacy field ignored");
     }
 
     #[test]

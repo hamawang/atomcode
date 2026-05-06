@@ -116,6 +116,13 @@ pub struct LoopCtx {
     /// Consumed in the main `select!` so upgrade progress is rendered
     /// alongside agent events.
     pub upgrade_rx: mpsc::UnboundedReceiver<atomcode_core::self_update::UpgradeEvent>,
+    /// Long-lived channel for /plugin marketplace add|update and /plugin
+    /// install. Each invocation spawns a blocking task that does the git
+    /// clone/pull and pushes a `PluginJobEvent` here when done. Mirrors the
+    /// `upgrade_tx`/`rx` layout so the event loop only has to add a single
+    /// `select!` arm. Unbounded — events are tiny terminal results.
+    pub plugin_job_tx: mpsc::UnboundedSender<atomcode_core::plugin::PluginJobEvent>,
+    pub plugin_job_rx: mpsc::UnboundedReceiver<atomcode_core::plugin::PluginJobEvent>,
     /// Signal channel from the `/issue` wizard modal back to the event
     /// loop. The wizard's Enter handler can't touch `App` directly
     /// (modals only see `LoopCtx`), so it stores the collected title +
@@ -144,16 +151,39 @@ pub struct LoopCtx {
     /// When `/mcp reload` is invoked, we track progress until every configured
     /// server reports Connected/Failed, then emit a one-line summary.
     pub mcp_reload: Option<McpReloadProgress>,
+    /// Channel for receiving LSP connection status events (Started / Failed
+    /// / Warning). Same plumbing as `mcp_connect_rx` — wired in TUI mode
+    /// so the manager's start failures land in scrollback as `✗ LSP server
+    /// 'rust-analyzer' for .rs failed: ...` instead of leaking to stderr
+    /// and printing inside the input box.
+    pub lsp_connect_rx: Option<tokio::sync::mpsc::UnboundedReceiver<atomcode_core::lsp::LspConnectEvent>>,
     /// Telemetry handle — used to emit `UseCommand` at each slash dispatch.
     pub telemetry: std::sync::Arc<atomcode_telemetry::Telemetry>,
     /// Original working dir before `/worktree create`, for `/worktree done`.
     pub worktree_original_dir: Option<PathBuf>,
+    /// User-defined custom commands loaded from `~/.atomcode/commands/` and
+    /// `<project>/.atomcode/commands/`. Queried by the slash-command
+    /// dispatcher as a fallback when the entered name doesn't match a
+    /// built-in command.
+    pub custom_commands: atomcode_core::commands::CustomCommandRegistry,
+    /// Loaded skills (`.claude/skills/*/SKILL.md`, etc.). Same `Arc`
+    /// the agent loop holds, so `reload(...)` there is visible here
+    /// without extra plumbing. Used by the slash-command palette to
+    /// surface user-invocable skills, and by the dispatcher to expand
+    /// `/skill_name [args]` into a SendMessage.
+    pub skill_registry: std::sync::Arc<std::sync::RwLock<atomcode_core::skill::SkillRegistry>>,
     /// Snapshot of the terminal's rendering capabilities. Probed once at
     /// startup in `lib.rs`; threaded into `App::new` so `UiState` knows
     /// whether to use Unicode or ASCII fallbacks for the spinner glyph
     /// and ellipsis. Same value as `RetainedRenderer` was constructed
     /// with — single source of truth.
     pub caps: crate::terminal::TerminalCaps,
+    /// Session loaded by the CLI auto-continue path (`atomcode -c` or
+    /// the default behavior of `atomcode` when a prior session exists
+    /// for this working dir). Replayed into scrollback once on first
+    /// `run_loop` entry, then dropped — purely visual continuity, the
+    /// agent's model context starts fresh.
+    pub replay_on_start: Option<atomcode_core::session::Session>,
 }
 
 /// What the `/issue` wizard hands back to the event loop after the user
@@ -468,6 +498,7 @@ impl Buffer {
                 BufferResult::Redraw
             }
             Action::NoOp => BufferResult::NoOp,
+            Action::ToggleToolOutput => BufferResult::NoOp,
         }
     }
 }
@@ -548,25 +579,29 @@ mod buffer_tests {
 #[cfg(test)]
 mod menu_tests {
     use super::*;
+    use atomcode_core::commands::CustomCommandRegistry;
 
     #[test]
     fn non_slash_input_returns_no_menu() {
         let reg = CommandRegistry::builtin();
-        assert!(build_menu_items("hello world", &reg).is_none());
+        let custom = CustomCommandRegistry::empty();
+        assert!(build_menu_items("hello world", &reg, &custom, None).is_none());
     }
 
     #[test]
     fn slash_prefix_returns_all_commands() {
         let reg = CommandRegistry::builtin();
-        let items = build_menu_items("/", &reg).expect("menu should show for '/'");
+        let custom = CustomCommandRegistry::empty();
+        let items = build_menu_items("/", &reg, &custom, None).expect("menu should show for '/'");
         assert!(!items.is_empty(), "builtin registry should have commands");
     }
 
     #[test]
     fn slash_with_filter_narrows_list() {
         let reg = CommandRegistry::builtin();
-        let all = build_menu_items("/", &reg).unwrap();
-        let filtered = build_menu_items("/he", &reg).unwrap_or_default();
+        let custom = CustomCommandRegistry::empty();
+        let all = build_menu_items("/", &reg, &custom, None).unwrap();
+        let filtered = build_menu_items("/he", &reg, &custom, None).unwrap_or_default();
         assert!(
             filtered.len() < all.len(),
             "prefix '/he' should filter builtin commands"
@@ -586,14 +621,157 @@ mod menu_tests {
         // Once the user types args, menu goes away so arrow keys don't
         // start navigating a stale palette.
         let reg = CommandRegistry::builtin();
-        assert!(build_menu_items("/cd ", &reg).is_none());
-        assert!(build_menu_items("/cd /tmp", &reg).is_none());
+        let custom = CustomCommandRegistry::empty();
+        assert!(build_menu_items("/cd ", &reg, &custom, None).is_none());
+        assert!(build_menu_items("/cd /tmp", &reg, &custom, None).is_none());
     }
 
     #[test]
     fn slash_with_no_matches_returns_none() {
         let reg = CommandRegistry::builtin();
-        assert!(build_menu_items("/zzznomatch", &reg).is_none());
+        let custom = CustomCommandRegistry::empty();
+        assert!(build_menu_items("/zzznomatch", &reg, &custom, None).is_none());
+    }
+
+    fn skill_fixture(name: &str, desc: &str, user_invocable: bool) -> atomcode_core::skill::Skill {
+        atomcode_core::skill::Skill {
+            name: name.to_string(),
+            description: desc.to_string(),
+            template: "do thing".to_string(),
+            disable_model_invocation: false,
+            user_invocable,
+            argument_hint: None,
+            allowed_tools: vec![],
+            skill_dir: std::path::PathBuf::new(),
+            source_path: std::path::PathBuf::new(),
+        }
+    }
+
+    #[test]
+    fn top_level_hides_individual_skills() {
+        // Regression for the two-level palette: typing /bra or any
+        // bare-name prefix must NOT surface skills. They live behind
+        // the `/skills` gateway so the top palette stays uncluttered.
+        let reg = CommandRegistry::builtin();
+        let custom = CustomCommandRegistry::empty();
+        let mut skills = atomcode_core::skill::SkillRegistry::new();
+        skills.register(skill_fixture("skills:brainstorming", "Brainstorm", true));
+        skills.register(skill_fixture("skills:web-access", "Web", true));
+        let lock = std::sync::RwLock::new(skills);
+
+        // /bra — no skill should appear; /bra falls through to "no
+        // matches" since no built-in starts with bra either.
+        assert!(
+            build_menu_items("/bra", &reg, &custom, Some(&lock)).is_none(),
+            "individual skills must not leak into the top-level menu"
+        );
+
+        // /skills — only the built-in gateway entry, never the
+        // individual skills.
+        let items = build_menu_items("/skills", &reg, &custom, Some(&lock))
+            .expect("/skills must include the built-in gateway");
+        assert!(items.iter().any(|(n, _)| n == "skills"));
+        for (n, _) in &items {
+            assert!(
+                !n.contains(':'),
+                "namespaced skill leaked into top-level: {}",
+                n
+            );
+        }
+    }
+
+    #[test]
+    fn skills_sub_mode_lists_skills_under_bare_names() {
+        // Once the user has typed `/skills ` (trailing space, normally
+        // injected by the needs_args path on Enter), the palette
+        // switches to second-level: bare skill names, ready to commit
+        // as `/skills <name>`.
+        let reg = CommandRegistry::builtin();
+        let custom = CustomCommandRegistry::empty();
+        let mut skills = atomcode_core::skill::SkillRegistry::new();
+        skills.register(skill_fixture("skills:brainstorming", "Brainstorm", true));
+        skills.register(skill_fixture("skills:web-access", "Web", true));
+        let lock = std::sync::RwLock::new(skills);
+
+        let items = build_menu_items("/skills ", &reg, &custom, Some(&lock))
+            .expect("/skills (with space) must list skills");
+        assert!(items.iter().any(|(n, _)| n == "brainstorming"));
+        assert!(items.iter().any(|(n, _)| n == "web-access"));
+        for (n, _) in &items {
+            assert!(!n.contains(':'), "sub-mode names must be bare: {}", n);
+        }
+    }
+
+    #[test]
+    fn skills_sub_mode_filters_by_bare_prefix() {
+        // /skills bra narrows to brainstorming. /skills web narrows
+        // to web-access. /skills zz returns no menu at all.
+        let reg = CommandRegistry::builtin();
+        let custom = CustomCommandRegistry::empty();
+        let mut skills = atomcode_core::skill::SkillRegistry::new();
+        skills.register(skill_fixture("skills:brainstorming", "Brainstorm", true));
+        skills.register(skill_fixture("skills:web-access", "Web", true));
+        let lock = std::sync::RwLock::new(skills);
+
+        let bra = build_menu_items("/skills bra", &reg, &custom, Some(&lock))
+            .expect("filter must produce a result");
+        assert_eq!(bra.len(), 1);
+        assert_eq!(bra[0].0, "brainstorming");
+
+        let web = build_menu_items("/skills web", &reg, &custom, Some(&lock))
+            .expect("filter must produce a result");
+        assert_eq!(web.len(), 1);
+        assert_eq!(web[0].0, "web-access");
+
+        assert!(build_menu_items("/skills zz", &reg, &custom, Some(&lock)).is_none());
+    }
+
+    #[test]
+    fn skills_sub_mode_hides_after_skill_name() {
+        // /skills brainstorming why X — user is typing skill args now,
+        // menu should disappear so arrow keys don't navigate stale entries.
+        let reg = CommandRegistry::builtin();
+        let custom = CustomCommandRegistry::empty();
+        let mut skills = atomcode_core::skill::SkillRegistry::new();
+        skills.register(skill_fixture("skills:brainstorming", "Brainstorm", true));
+        let lock = std::sync::RwLock::new(skills);
+
+        assert!(build_menu_items("/skills brainstorming why", &reg, &custom, Some(&lock)).is_none());
+    }
+
+    #[test]
+    fn skills_sub_mode_excludes_hidden_skills() {
+        // user_invocable=false skills must not surface in the sub-menu
+        // either — they're LLM-only via the use_skill tool.
+        let reg = CommandRegistry::builtin();
+        let custom = CustomCommandRegistry::empty();
+        let mut skills = atomcode_core::skill::SkillRegistry::new();
+        skills.register(skill_fixture("skills:visible", "shown", true));
+        skills.register(skill_fixture("skills:hidden", "hidden", false));
+        let lock = std::sync::RwLock::new(skills);
+
+        let items = build_menu_items("/skills ", &reg, &custom, Some(&lock))
+            .expect("at least one visible skill should produce a menu");
+        assert!(items.iter().any(|(n, _)| n == "visible"));
+        assert!(
+            !items.iter().any(|(n, _)| n == "hidden"),
+            "user_invocable=false skill leaked into sub-menu"
+        );
+    }
+
+    #[test]
+    fn no_skill_registry_is_no_op() {
+        // Ensures the legacy call path (None) keeps working.
+        let reg = CommandRegistry::builtin();
+        let custom = CustomCommandRegistry::empty();
+        let with_none = build_menu_items("/", &reg, &custom, None).unwrap();
+        let empty_skills = std::sync::RwLock::new(atomcode_core::skill::SkillRegistry::new());
+        let with_empty = build_menu_items("/", &reg, &custom, Some(&empty_skills)).unwrap();
+        assert_eq!(
+            with_none.len(),
+            with_empty.len(),
+            "empty registry must produce same menu as None"
+        );
     }
 
     // Regression: HistoryPrev used to leave the cursor at end-of-text,
@@ -715,22 +893,73 @@ mod tool_format_tests {
 
     #[test]
     fn summarise_single_line_returned_as_is() {
-        assert_eq!(summarise("ok"), "ok");
+        assert_eq!(summarise("ok", true), "ok");
     }
 
     #[test]
     fn summarise_multi_line_adds_line_count() {
-        let out = summarise("first line\nsecond line\nthird line");
+        let out = summarise("first line\nsecond line\nthird line", true);
         assert!(out.starts_with("first line"));
         assert!(out.contains("(3 lines)"));
     }
 
     #[test]
     fn summarise_empty_string_has_fallback() {
-        let out = summarise("");
+        let out = summarise("", true);
         // Empty input: `lines()` yields nothing, so first falls back
         // to "(no output)" and n==0 means no " (N lines)" suffix.
         assert!(out.contains("(no output)"), "got: {}", out);
+    }
+
+    /// Reproduces the bug: a long error message ending in a deep WSL
+    /// path used to silently truncate to 80 cols, leaving `f_stor`
+    /// instead of `f_store` with no `…` to indicate the cut. Failures
+    /// now get a 200-col budget so the path stays intact, and any
+    /// truncation that does happen is visibly marked with `…`.
+    #[test]
+    fn summarise_failure_keeps_long_path_intact() {
+        let err = "Error: old_string not found in \
+                   /mnt/d/docs/work/cangjie/projects/fountain/f_store.";
+        let out = summarise(err, false);
+        assert!(
+            out.contains("/mnt/d/docs/work/cangjie/projects/fountain/f_store"),
+            "the full path must survive the summary. got: {}",
+            out
+        );
+        assert!(
+            !out.contains("f_stor "),
+            "must not produce mid-token truncation like `f_stor ` (note the \
+             trailing space — that's where (N lines) would attach). got: {}",
+            out
+        );
+    }
+
+    /// Sanity check: success summaries still respect the tighter
+    /// 80-col cap (we don't want to flood the body with full status
+    /// output on every successful tool call). When that cap *does*
+    /// truncate, the ellipsis must appear — that was the second leg
+    /// of the fix beyond just enlarging the budget.
+    #[test]
+    fn summarise_success_truncates_with_ellipsis_at_80() {
+        let long: String = "x".repeat(200);
+        let out = summarise(&long, true);
+        // 80 col cap means at most 80 chars of x, plus the ellipsis.
+        assert!(
+            out.ends_with('…'),
+            "ellipsis is the visible-truncation marker. got: {}",
+            out
+        );
+        assert!(out.chars().count() <= 80);
+    }
+
+    /// Failure summaries keep the line-count suffix when the original
+    /// was multi-line — the budget bump shouldn't change that behaviour.
+    #[test]
+    fn summarise_failure_multi_line_still_appends_count() {
+        let err = "Error: foo\nbar\nbaz";
+        let out = summarise(err, false);
+        assert!(out.starts_with("Error: foo"));
+        assert!(out.contains("(3 lines)"));
     }
 }
 
@@ -806,6 +1035,9 @@ pub struct App {
     /// fixissue turn, verbatim. Sent as the AtomGit comment body on
     /// successful completion.
     pub fixissue_buffer: String,
+    /// Accumulates reasoning/thinking content for display in verbose mode.
+    /// Flushed on newline or when buffer exceeds threshold.
+    pub reasoning_buffer: String,
 }
 
 /// How long the "press Ctrl+C again to exit" confirmation stays armed.
@@ -824,6 +1056,7 @@ impl App {
             exit_pending: None,
             fixissue_pending: None,
             fixissue_buffer: String::new(),
+            reasoning_buffer: String::new(),
         }
     }
 }
@@ -883,6 +1116,68 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
         renderer.render(UiLine::CommandOutput(
             "  ⚠ Terminal does not support enhanced keyboard protocol.\n    Use Alt+Enter or Ctrl+Enter for newline (Shift+Enter won't work).\n\n".into(),
         ));
+    }
+
+    // JediTerm auto-fallback hint: lib.rs detected
+    // `TERMINAL_EMULATOR=JetBrains-JediTerm` (Android Studio, IntelliJ,
+    // PyCharm, etc.) and routed to AltScreenRenderer because the
+    // retained renderer's DECSTBM-pinned footer misaligns there.
+    // Tell the user about the trade-off — alt-screen owns the
+    // viewport so the host terminal's native scrollback isn't
+    // available; the app provides its own (PageUp / Shift+Up /
+    // mouse wheel). Only set by lib.rs when the user did NOT
+    // explicitly opt in via ATOMCODE_PLAIN / ATOMCODE_ALT —
+    // informed choices don't get lectured.
+    if std::env::var("ATOMCODE_JEDITERM_FALLBACK").is_ok() {
+        std::env::remove_var("ATOMCODE_JEDITERM_FALLBACK");
+        renderer.render(UiLine::CommandOutput(
+            "  ⓘ JetBrains IDE terminal detected — running in alt-screen mode.\n    \
+             Use mouse wheel, PageUp/PageDown, or Shift+Up/Down to scroll history.\n    \
+             Native terminal scrollback is unavailable while atomcode runs;\n    \
+             on exit your host terminal restores its pre-atomcode state.\n    \
+             Set ATOMCODE_PLAIN=1 for a bare CI-style baseline, or\n    \
+             ATOMCODE_RETAIN=1 to bypass this fallback (may misalign).\n\n"
+                .into(),
+        ));
+    }
+
+    // Legacy Windows console (cmd.exe / classic conhost) auto-fallback
+    // hint: lib.rs detected Windows + neither WT_SESSION nor
+    // TERM_PROGRAM, which means the user is on stock conhost where
+    // DECSTBM misbehaves (rows duplicate in scrollback on Page-Up).
+    // Phase 5: now routes to AltScreenRenderer. Mutually exclusive
+    // with the JediTerm hint (lib.rs gates legacy_conhost on
+    // `!is_jediterm`).
+    if std::env::var("ATOMCODE_LEGACY_CONHOST_FALLBACK").is_ok() {
+        std::env::remove_var("ATOMCODE_LEGACY_CONHOST_FALLBACK");
+        renderer.render(UiLine::CommandOutput(
+            "  ⓘ Legacy Windows console detected — running in alt-screen mode.\n    \
+             Use mouse wheel, PageUp/PageDown, or Shift+Up/Down to scroll history.\n    \
+             Native terminal scrollback is unavailable while atomcode runs.\n    \
+             For full host-terminal scrollback support, install Windows Terminal\n    \
+             (free, Microsoft Store), ConEmu, Alacritty, or WezTerm.\n    \
+             Set ATOMCODE_PLAIN=1 for a bare baseline, or ATOMCODE_RETAIN=1 to\n    \
+             bypass this fallback (may show duplicated content on scroll).\n\n"
+                .into(),
+        ));
+    }
+
+    // Auto-continue: if the CLI loaded the most recent session for this
+    // working dir, replay its messages into scrollback so the user sees
+    // "where I left off". Visual-only — agent context starts fresh, so
+    // any follow-up question that depends on prior history will surprise
+    // the user. The hint below sets that expectation. Users who want
+    // full restoration (model context too) should run `/resume`.
+    if let Some(session) = ctx.replay_on_start.take() {
+        if !session.messages.is_empty() {
+            crate::modals::session_picker::replay_session(renderer, &session, false);
+            renderer.render(UiLine::CommandOutput(
+                "  ⓘ Showing previous session — model context starts fresh.\n    \
+                 Use /resume to fully restore the conversation including model memory.\n\n"
+                    .into(),
+            ));
+            renderer.flush();
+        }
     }
 
     // First-run onboarding: no providers configured AND no OAuth login
@@ -1158,10 +1453,54 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
                 renderer.flush();
             }
 
+            // ── LSP server start / failure ──
+            // Mirrors the MCP arm above. Without this, `LspManager`'s
+            // raw `eprintln!` on a failed server start would land in the
+            // input box (TUI owns the screen, stderr-fd writes hit
+            // wherever the cursor sits — between the cyan rules).
+            // Started → ✓ in scrollback. Failed → ✗ as an Error line.
+            // Warning is non-actionable noise (e.g. shutdown teardown
+            // errors) and routed to the trace log instead.
+            Some(ev) = async {
+                if let Some(rx) = ctx.lsp_connect_rx.as_mut() {
+                    rx.recv().await
+                } else {
+                    None
+                }
+            }, if ctx.lsp_connect_rx.is_some() => {
+                use atomcode_core::lsp::LspConnectEvent;
+                match &ev {
+                    LspConnectEvent::Started { command, ext } => {
+                        renderer.render(UiLine::CommandOutput(format!(
+                            "✓ LSP server '{}' started for .{}",
+                            command, ext
+                        )));
+                    }
+                    LspConnectEvent::Failed { command, ext, error } => {
+                        renderer.render(UiLine::Error(format!(
+                            "✗ LSP server '{}' for .{} failed: {}",
+                            command, ext, error
+                        )));
+                    }
+                    LspConnectEvent::Warning { ext, message } => {
+                        crate::tuix_trace!("LSP", "ext='{}' warning: {}", ext, message);
+                    }
+                }
+                renderer.flush();
+            }
+
             // ── /upgrade progress ──
             Some(ev) = ctx.upgrade_rx.recv() => {
                 handle_upgrade_event(ev, &mut upgrade_last_pct, &mut upgrade_done, &mut ctx, renderer);
                 if upgrade_done { break; }
+                if matches!(app.state.phase, UiPhase::Idle) {
+                    redraw_idle_plain(&app.buf, &app.state, &ctx, renderer);
+                }
+            }
+
+            // ── /plugin async job result ──
+            Some(ev) = ctx.plugin_job_rx.recv() => {
+                handle_plugin_job_event(ev, &mut ctx, &app.state, renderer);
                 if matches!(app.state.phase, UiPhase::Idle) {
                     redraw_idle_plain(&app.buf, &app.state, &ctx, renderer);
                 }
@@ -1178,7 +1517,7 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
             maybe = ctx.agent.event_rx.recv() => {
                 let Some(ev) = maybe else { break };
                 let pre_phase = app.state.phase;
-                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx, &mut app.fixissue_pending, &mut app.fixissue_buffer);
+                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx, &mut app.fixissue_pending, &mut app.fixissue_buffer, &mut app.reasoning_buffer);
                 if pre_phase != app.state.phase {
                     crate::tuix_trace!("PH", "{:?} -> {:?}", pre_phase, app.state.phase);
                 }
@@ -1358,10 +1697,54 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
                 renderer.flush();
             }
 
+            // ── LSP server start / failure ──
+            // Mirrors the MCP arm above. Without this, `LspManager`'s
+            // raw `eprintln!` on a failed server start would land in the
+            // input box (TUI owns the screen, stderr-fd writes hit
+            // wherever the cursor sits — between the cyan rules).
+            // Started → ✓ in scrollback. Failed → ✗ as an Error line.
+            // Warning is non-actionable noise (e.g. shutdown teardown
+            // errors) and routed to the trace log instead.
+            Some(ev) = async {
+                if let Some(rx) = ctx.lsp_connect_rx.as_mut() {
+                    rx.recv().await
+                } else {
+                    None
+                }
+            }, if ctx.lsp_connect_rx.is_some() => {
+                use atomcode_core::lsp::LspConnectEvent;
+                match &ev {
+                    LspConnectEvent::Started { command, ext } => {
+                        renderer.render(UiLine::CommandOutput(format!(
+                            "✓ LSP server '{}' started for .{}",
+                            command, ext
+                        )));
+                    }
+                    LspConnectEvent::Failed { command, ext, error } => {
+                        renderer.render(UiLine::Error(format!(
+                            "✗ LSP server '{}' for .{} failed: {}",
+                            command, ext, error
+                        )));
+                    }
+                    LspConnectEvent::Warning { ext, message } => {
+                        crate::tuix_trace!("LSP", "ext='{}' warning: {}", ext, message);
+                    }
+                }
+                renderer.flush();
+            }
+
             // ── /upgrade progress ──
             Some(ev) = ctx.upgrade_rx.recv() => {
                 handle_upgrade_event(ev, &mut upgrade_last_pct, &mut upgrade_done, &mut ctx, renderer);
                 if upgrade_done { break; }
+                if matches!(app.state.phase, UiPhase::Idle) {
+                    redraw_idle_plain(&app.buf, &app.state, &ctx, renderer);
+                }
+            }
+
+            // ── /plugin async job result ──
+            Some(ev) = ctx.plugin_job_rx.recv() => {
+                handle_plugin_job_event(ev, &mut ctx, &app.state, renderer);
                 if matches!(app.state.phase, UiPhase::Idle) {
                     redraw_idle_plain(&app.buf, &app.state, &ctx, renderer);
                 }
@@ -1378,7 +1761,7 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
             maybe = ctx.agent.event_rx.recv() => {
                 let Some(ev) = maybe else { break };
                 let pre_phase = app.state.phase;
-                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx, &mut app.fixissue_pending, &mut app.fixissue_buffer);
+                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx, &mut app.fixissue_pending, &mut app.fixissue_buffer, &mut app.reasoning_buffer);
                 if pre_phase != app.state.phase {
                     crate::tuix_trace!("PH", "{:?} -> {:?}", pre_phase, app.state.phase);
                 }
@@ -1486,10 +1869,33 @@ fn handle_input(
             InputEvent::Eof => "eof".into(),
             InputEvent::Key(k) => format!("key({:?},{:?})", k.kind, k.code),
             InputEvent::Resize(w, h) => format!("resize({}x{})", w, h),
+            InputEvent::MouseScroll(d) => format!("mouse_scroll({})", d),
+            InputEvent::MouseDown { col, row } => format!("mouse_down({},{})", col, row),
+            InputEvent::MouseDrag { col, row } => format!("mouse_drag({},{})", col, row),
+            InputEvent::MouseUp => "mouse_up".into(),
         }
     );
 
     match ev {
+        InputEvent::MouseScroll(delta) => {
+            // Mouse wheel — only the alt-screen renderer takes action;
+            // retained / plain default to no-op (host terminal handles
+            // their scrollback natively, mouse capture isn't enabled
+            // for them anyway).
+            renderer.scroll_body(delta);
+        }
+        InputEvent::MouseDown { col, row } => {
+            // Anchor a new selection. Only AltScreenRenderer responds
+            // (it owns mouse capture); other backends no-op since the
+            // host terminal still does native drag-to-select for them.
+            renderer.begin_selection(col, row);
+        }
+        InputEvent::MouseDrag { col, row } => {
+            renderer.update_selection(col, row);
+        }
+        InputEvent::MouseUp => {
+            renderer.end_selection();
+        }
         InputEvent::Resize(cols, rows) => {
             // Forward to the renderer so DECSTBM-based backends can
             // re-issue their scroll region and repaint the footer at
@@ -1533,15 +1939,25 @@ fn handle_input(
             }
         }
         InputEvent::Eof => {}
-        // Only act on Press events. On Unix tty crossterm only emits Press
-        // so this guard is a no-op there; on Windows crossterm emits all
-        // three kinds (Press / Repeat / Release). Without filtering to
-        // Press we double-fired on every keystroke (Press + Release both
-        // ran the handler) and a held-down key fired again on every
-        // Repeat tick, producing "ghost characters" / runaway backspace
-        // the moment the OS autorepeat kicked in.
+        // Act on Press AND Repeat. Release is dropped (it would double-fire
+        // every handler on Windows, where crossterm emits all three kinds
+        // per keystroke).
+        //
+        // Repeat is what the Kitty protocol's `REPORT_EVENT_TYPES` bit
+        // (enabled in lib.rs) turns OS key autorepeat into — without
+        // accepting it, holding Left/Right/Backspace only moves one step
+        // because every autorepeat tick gets dropped here. Accepting it
+        // also doesn't cause runaway Submit on a held Enter: Submit
+        // transitions to Streaming phase, and Streaming's Enter handler
+        // doesn't submit again.
+        //
+        // Terminals that don't support `REPORT_EVENT_TYPES` (iTerm2 3.5+,
+        // Apple Terminal) leak autorepeat as repeated Press events
+        // instead; the reader-level `MODIFIER_ENTER_DEDUP` handles the
+        // one case where that's harmful (modifier+Enter → spurious
+        // newlines).
         InputEvent::Key(KeyEvent {
-            kind: KeyEventKind::Press,
+            kind: KeyEventKind::Press | KeyEventKind::Repeat,
             code,
             modifiers,
             ..
@@ -1619,18 +2035,96 @@ fn handle_input(
                     return Ok(());
                 }
             }
+            // PageUp / PageDown / Home / End: scroll the body
+            // viewport. Universal across phases — same as a terminal's
+            // own scrollback navigation. Only AltScreenRenderer
+            // implements these (it owns the alt-screen buffer and
+            // host-terminal scrollback is unavailable while we're
+            // in alt-screen); other renderers default to no-op so
+            // these keys do nothing in retained / plain modes (as
+            // before — those rely on the host terminal's native
+            // scrollback). We intercept BEFORE phase dispatch so
+            // scrolling works in Idle / Streaming alike.
+            if let Some(handled) =
+                handle_scroll_key(code, modifiers, renderer, &app.buf)
+            {
+                if handled {
+                    return Ok(());
+                }
+            }
             match app.state.phase {
                 UiPhase::Idle => handle_idle_key(app, ctx, renderer, code, modifiers)?,
                 UiPhase::Streaming => handle_streaming_key(app, ctx, renderer, code, modifiers)?,
-                UiPhase::Approval => handle_approval_key(code, &mut app.state, ctx, renderer)?,
+                UiPhase::Approval => handle_approval_key(app, ctx, renderer, code, modifiers)?,
                 UiPhase::Suspended => {}
             }
         }
-        // Release / Repeat key events: drop on the floor. Press is handled
-        // above; everything else is noise on Windows.
+        // Release key events: drop on the floor. Press / Repeat are handled
+        // above; Release is noise on Windows.
         InputEvent::Key(_) => {}
     }
     Ok(())
+}
+
+/// Try handling a scroll-related key (PageUp/PageDown/Home/End).
+/// Returns:
+///   - `Some(true)`  → key consumed; caller should skip phase dispatch
+///   - `Some(false)` → key was a scroll key but not consumed (e.g.
+///     Home/End with text in input buffer, where they should move
+///     cursor instead)
+///   - `None`        → not a scroll key at all
+///
+/// AltScreenRenderer is the only renderer that does anything with
+/// these calls; the trait defaults are no-op so retained / plain
+/// silently fall through and let the existing phase dispatch handle
+/// the key (e.g. End-of-line cursor movement during input).
+fn handle_scroll_key(
+    code: crossterm::event::KeyCode,
+    modifiers: crossterm::event::KeyModifiers,
+    renderer: &mut dyn crate::render::Renderer,
+    buf: &Buffer,
+) -> Option<bool> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    // Don't intercept Home/End when the user is editing a non-empty
+    // buffer — those should move the cursor, not jump scrollback.
+    // PageUp/PageDown and Shift+Up/Shift+Down always scroll regardless
+    // (they're explicit scroll commands, not in-line editing keys).
+    let buf_empty = buf.text.is_empty();
+    let has_shift = modifiers.contains(KeyModifiers::SHIFT);
+    match code {
+        // Page-step. macOS keyboards: Fn+Up / Fn+Down generate
+        // PageUp / PageDown. iTerm2 / Windows have dedicated keys.
+        KeyCode::PageUp => {
+            renderer.scroll_body(-10);
+            Some(true)
+        }
+        KeyCode::PageDown => {
+            renderer.scroll_body(10);
+            Some(true)
+        }
+        // Line-step. Shift+Up / Shift+Down is the cross-keyboard
+        // alternative for users without a dedicated PageUp/Down key.
+        // Bare Up/Down stays bound to input-history navigation
+        // (Action::HistoryPrev/Next via key_action::map) for backward
+        // compat with retained mode.
+        KeyCode::Up if has_shift => {
+            renderer.scroll_body(-1);
+            Some(true)
+        }
+        KeyCode::Down if has_shift => {
+            renderer.scroll_body(1);
+            Some(true)
+        }
+        KeyCode::Home if buf_empty && modifiers.is_empty() => {
+            renderer.scroll_body_to_top();
+            Some(true)
+        }
+        KeyCode::End if buf_empty && modifiers.is_empty() => {
+            renderer.scroll_body_to_bottom();
+            Some(true)
+        }
+        _ => None,
+    }
 }
 
 /// Slash-command palette state. Active whenever buf starts with '/'.
@@ -1660,20 +2154,88 @@ pub use crate::modals::ProviderWizard;
 /// Filter the command registry by the buf's prefix after '/'. Returns the
 /// (name, desc) pairs matching, or None if menu shouldn't show (buf doesn't
 /// start with '/' or has whitespace, meaning the user has moved on to args).
-fn build_menu_items(buf: &str, commands: &CommandRegistry) -> Option<Vec<(String, String)>> {
+/// Custom commands are appended after built-in matches; duplicates (custom
+/// command with the same name as a built-in) are suppressed.
+fn build_menu_items(
+    buf: &str,
+    commands: &CommandRegistry,
+    custom: &atomcode_core::commands::CustomCommandRegistry,
+    skill_registry: Option<&std::sync::RwLock<atomcode_core::skill::SkillRegistry>>,
+) -> Option<Vec<(String, String)>> {
     if !buf.starts_with('/') {
         return None;
     }
+
+    // Two-level palette for skills.
+    //
+    // Level 1 (top): the built-in `/skills` entry acts as a gateway —
+    // it does NOT expand into individual skills here, so it cannot
+    // crowd or collide with built-in / custom commands.
+    //
+    // Level 2 (sub-mode): once the user has typed `/skills ` (with a
+    // trailing space, usually injected by the needs_args path on
+    // Enter), this branch fires and lists user-invocable skills under
+    // their bare names. Submission rewrites the committed line back
+    // to `/skills <name>` so the `skills` arm in execute_slash_command
+    // looks up `skills:<name>` in the registry and dispatches.
+    if let Some(after) = buf.strip_prefix("/skills ") {
+        // Beyond the skill name (user typing skill args) — close menu.
+        if after.contains(char::is_whitespace) {
+            return None;
+        }
+        let prefix_lower = after.to_ascii_lowercase();
+        let mut items: Vec<(String, String)> = Vec::new();
+        if let Some(reg) = skill_registry {
+            if let Ok(reg) = reg.read() {
+                for skill in reg.user_invocable() {
+                    // Match against either the bare suffix (`adapter-check…`)
+                    // or the full qualified name (`ascend-model-agent-plugin:
+                    // adapter-check…`). Bare match keeps the shorthand UX;
+                    // full match lets users narrow by plugin (`/ascend-`).
+                    let bare = skill
+                        .name
+                        .split_once(':')
+                        .map(|(_, s)| s)
+                        .unwrap_or(skill.name.as_str());
+                    let full_lower = skill.name.to_ascii_lowercase();
+                    let bare_lower = bare.to_ascii_lowercase();
+                    if bare_lower.starts_with(&prefix_lower)
+                        || full_lower.starts_with(&prefix_lower)
+                    {
+                        // Display the qualified name so users see which
+                        // plugin a skill belongs to. Suffix-fallback in
+                        // SkillRegistry::get still resolves the bare form
+                        // when invoked.
+                        items.push((skill.name.clone(), skill.description.clone()));
+                    }
+                }
+            }
+        }
+        // Stable order so navigation feels predictable across runs.
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        return if items.is_empty() { None } else { Some(items) };
+    }
+
     let rest = &buf[1..];
     // Once a space appears (user is typing args), stop showing menu.
     if rest.contains(char::is_whitespace) {
         return None;
     }
-    let matches: Vec<(String, String)> = commands
+    let prefix_lower = rest.to_ascii_lowercase();
+    // Top-level: built-ins (which now include the `/skills` gateway)
+    // followed by custom commands. Individual skills are intentionally
+    // hidden from this level — users access them via `/skills <name>`.
+    let mut matches: Vec<(String, String)> = commands
         .matching_prefix(rest)
         .into_iter()
         .map(|c| (c.name.to_string(), c.desc.to_string()))
         .collect();
+    for (name, desc) in custom.command_names_and_descriptions() {
+        if name.starts_with(&prefix_lower) && !matches.iter().any(|(n, _)| *n == name) {
+            matches.push((name, desc));
+        }
+    }
+    let _ = skill_registry; // referenced only inside the sub-mode branch above
     if matches.is_empty() {
         None
     } else {
@@ -1694,7 +2256,7 @@ fn handle_idle_key(
     let menu_items = if app.buf.is_in_history() {
         None
     } else {
-        build_menu_items(&app.buf.text, &ctx.commands)
+        build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry))
     };
     if let Some(items) = &menu_items {
         // Clamp selection in range.
@@ -1762,10 +2324,57 @@ fn handle_idle_key(
                     // so build_menu_items correctly hides the menu.
                     app.buf.text = format!("/{} ", name);
                     app.buf.cursor = app.buf.text.len();
+
+                    // The `/skills` gateway is special: build_menu_items
+                    // recognises the `/skills ` prefix and returns the
+                    // second-level palette of skills. Render that
+                    // immediately so the user doesn't see the menu blink
+                    // out and reappear.
+                    if name == "skills" {
+                        if let Some(items) = build_menu_items(
+                            &app.buf.text,
+                            &ctx.commands,
+                            &ctx.custom_commands,
+                            Some(&ctx.skill_registry),
+                        ) {
+                            app.menu.selected = 0;
+                            redraw_with_menu(
+                                &app.buf,
+                                &items,
+                                0,
+                                &app.state,
+                                ctx,
+                                renderer,
+                            );
+                            return Ok(());
+                        }
+                    }
+
                     redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
                     return Ok(());
                 }
 
+                // Sub-mode submit: items in the skills palette carry
+                // bare names (e.g. "brainstorming"). Mirror the
+                // `needs_args` branch above — Enter from the palette
+                // auto-completes to `/skills <name> ` and parks the
+                // cursor at the end so the user can append args
+                // (passed to `/use_skill` as `argument`). A second
+                // Enter (with or without args) commits through the
+                // regular BufferResult::Commit path. Without this,
+                // skills always fired without args, and there was no
+                // way to pass `argument` into the skill from the
+                // picker.
+                let in_skills_sub_mode = app.buf.text.starts_with("/skills ");
+                if in_skills_sub_mode {
+                    app.buf.text = format!("/skills {} ", name);
+                    app.buf.cursor = app.buf.text.len();
+                    redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                    return Ok(());
+                }
+
+                // Top-level no-arg command (e.g. /quit, /help): execute
+                // immediately, as before.
                 let committed = format!("/{}", name);
                 renderer.render(UiLine::ClearTransient);
                 renderer.render(UiLine::User(committed.clone()));
@@ -1800,6 +2409,26 @@ fn handle_idle_key(
         }
     }
 
+    // Tab on an empty buffer toggles Plan/Build mode instead of
+    // attempting slash-command completion (which has nothing to
+    // complete). When the buffer has text the normal tab-complete
+    // path runs as usual.
+    if code == KeyCode::Tab && app.buf.text.is_empty() {
+        app.state.agent_mode = app.state.agent_mode.toggle();
+        let is_plan = matches!(app.state.agent_mode, crate::state::AgentMode::Plan);
+        ctx.agent
+            .cmd_tx
+            .send(AgentCommand::SetPlanMode(is_plan))
+            .ok();
+        renderer.render(UiLine::CommandOutput(format!(
+            "  Switched to {} mode.\n",
+            app.state.agent_mode.label()
+        )));
+        renderer.flush();
+        redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+        return Ok(());
+    }
+
     let action = classify(code, modifiers);
     let result = app.buf.apply(action, ctx.history.entries(), &ctx.commands);
     crate::tuix_trace!(
@@ -1829,7 +2458,7 @@ fn handle_idle_key(
             let items = if app.buf.is_in_history() {
                 None
             } else {
-                build_menu_items(&app.buf.text, &ctx.commands)
+                build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry))
             };
             if let Some(items) = items {
                 if app.menu.selected >= items.len() {
@@ -1864,8 +2493,16 @@ fn handle_idle_key(
             // `/test`, or just `/test` as a question) falls through to
             // the regular message path — better than the old
             // "Unknown command: /foo" dead-end.
-            let as_slash =
-                parse_slash_line(&line).filter(|(cmd, _)| ctx.commands.find(cmd).is_some());
+            let as_slash = parse_slash_line(&line).filter(|(cmd, _)| {
+                ctx.commands.find(cmd).is_some()
+                    || ctx.custom_commands.get(&cmd.to_ascii_lowercase()).is_some()
+                    || ctx
+                        .skill_registry
+                        .read()
+                        .ok()
+                        .and_then(|r| r.get(cmd).map(|s| s.user_invocable))
+                        .unwrap_or(false)
+            });
             if let Some((cmd, arg)) = as_slash {
                 execute_slash_command(
                     cmd,
@@ -1991,6 +2628,40 @@ fn redraw_after_slash(
 }
 
 /// Persist config changes and notify the daemon to pick them up.
+/// Refresh the plugin-derived registries on `LoopCtx` after a
+/// `/plugin` install / uninstall / marketplace mutation. Re-walks the
+/// skill / custom-command sources from disk so newly-installed plugin
+/// assets become visible to the slash-command palette and the agent
+/// loop within the same session.
+///
+/// Hook executor is NOT rebuilt here: in this codebase the executor
+/// lives entirely on the agent side (see `agent::mod` lines around
+/// 718–722) and is reconstructed per `cd`. New hook plugins therefore
+/// pick up at the next `/cd` (or process restart). Per spec §8 this
+/// deferred behavior is acceptable.
+/// Returns `(skills_loaded, skip_warnings)`. Caller decides how (and
+/// whether) to surface the warnings — the TUI gates them behind verbose
+/// mode (Ctrl+O) and always shows a `N loaded / M skipped` summary on
+/// /plugin install. Non-summary callers can ignore both values.
+pub(crate) fn reload_plugins(ctx: &mut LoopCtx) -> (usize, Vec<String>) {
+    let mut loaded = 0usize;
+    let mut warnings = Vec::new();
+    if let Ok(mut guard) = ctx.skill_registry.write() {
+        warnings = guard.reload(&ctx.working_dir);
+        loaded = guard.all().count();
+    }
+    ctx.custom_commands =
+        atomcode_core::commands::CustomCommandRegistry::load(&ctx.working_dir);
+    // Hook executor lives on the agent loop. Send a one-shot rebuild signal
+    // so plugin-contributed hooks (especially UserPromptSubmit) fire on the
+    // next user message rather than waiting for /cd or restart.
+    let _ = ctx
+        .agent
+        .cmd_tx
+        .send(atomcode_core::agent::AgentCommand::ReloadHooks);
+    (loaded, warnings)
+}
+
 pub(crate) fn save_and_reload(ctx: &mut LoopCtx, renderer: &mut dyn Renderer) {
     let path = Config::default_path();
     match ctx.config.save(&path) {
@@ -2043,6 +2714,28 @@ fn handle_streaming_key(
     code: KeyCode,
     modifiers: crossterm::event::KeyModifiers,
 ) -> Result<()> {
+    // Ctrl+O toggles verbose mode (real-time tool output + reasoning visibility)
+    if code == KeyCode::Char('o') && modifiers.contains(crossterm::event::KeyModifiers::CONTROL) {
+        app.state.toggle_tool_output();
+        // Show feedback to the user about the current state
+        let status = if app.state.show_tool_output {
+            "  ○ Verbose mode enabled (tool output + reasoning visible) (Ctrl+O to hide)\n"
+        } else {
+            "  ◯ Verbose mode disabled (Ctrl+O to show tool output + reasoning)\n"
+        };
+        renderer.render(UiLine::CommandOutput(status.to_string()));
+        renderer.flush();
+        draw_spinner_now(
+            &mut app.state,
+            &app.buf,
+            ctx,
+            renderer,
+            app.message_queue.len(),
+            app.menu.selected,
+        );
+        return Ok(());
+    }
+
     // Ctrl+C always cancels the running turn — highest priority so
     // users have a reliable escape hatch even mid-edit. Also drops
     // the type-ahead queue: a user yanking the escape cord doesn't
@@ -2067,7 +2760,7 @@ fn handle_streaming_key(
     // so the user can browse candidate commands mid-stream. Execution
     // is still blocked below — Enter falls through to the commit arm,
     // which emits the "disabled while a turn is running" hint.
-    let menu_items = build_menu_items(&app.buf.text, &ctx.commands);
+    let menu_items = build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry));
     if let Some(items) = &menu_items {
         if app.menu.selected >= items.len() {
             app.menu.selected = items.len() - 1;
@@ -2123,7 +2816,7 @@ fn handle_streaming_key(
         BufferResult::Redraw => {
             // Menu shape may have changed — reset selection if it
             // now points past the (possibly shorter) list.
-            if let Some(items) = build_menu_items(&app.buf.text, &ctx.commands) {
+            if let Some(items) = build_menu_items(&app.buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry)) {
                 if app.menu.selected >= items.len() {
                     app.menu.selected = 0;
                 }
@@ -2198,11 +2891,38 @@ fn handle_streaming_key(
 }
 
 fn handle_approval_key(
-    code: KeyCode,
-    state: &mut UiState,
+    app: &mut App,
     ctx: &mut LoopCtx,
     renderer: &mut dyn Renderer,
+    code: KeyCode,
+    modifiers: crossterm::event::KeyModifiers,
 ) -> Result<()> {
+    // Ctrl+C: first press denies the tool and arms exit confirmation;
+    // second press within the window actually exits.
+    if code == KeyCode::Char('c') && modifiers.contains(crossterm::event::KeyModifiers::CONTROL) {
+        let now = std::time::Instant::now();
+        let armed = app
+            .exit_pending
+            .is_some_and(|t| now.duration_since(t) <= CTRL_C_EXIT_WINDOW);
+        if armed {
+            ctx.agent.cmd_tx.send(AgentCommand::Shutdown).ok();
+        } else {
+            // First Ctrl+C: deny the tool and arm the exit confirmation
+            app.exit_pending = Some(now);
+            renderer.pop_approval_prompt();
+            ctx.agent.cmd_tx.send(AgentCommand::DenyTool).ok();
+            app.state.on_approval_resolved();
+            renderer.render(UiLine::CommandOutput(
+                "  (press Ctrl+C again to exit)\n".into(),
+            ));
+            renderer.flush();
+        }
+        return Ok(());
+    }
+
+    // Any other key resets the exit confirmation
+    app.exit_pending = None;
+
     let cmd = match code {
         KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => AgentCommand::ApproveTool,
         KeyCode::Char('a') | KeyCode::Char('A') => AgentCommand::ApproveToolAlways,
@@ -2214,7 +2934,7 @@ fn handle_approval_key(
     // the tool result, creating visual noise.
     renderer.pop_approval_prompt();
     ctx.agent.cmd_tx.send(cmd).ok();
-    state.on_approval_resolved();
+    app.state.on_approval_resolved();
     Ok(())
 }
 
@@ -2223,6 +2943,67 @@ fn handle_approval_key(
 /// `upgrade_last_pct` reasoning). Sets `done = true` when the upgrade
 /// succeeds, so the main loop can break after rendering the success
 /// line — the user must restart to load the new binary.
+/// Render the result of an async /plugin operation. Mirrors the messages
+/// emitted by the previous synchronous path in `handle_plugin` so users see
+/// the same wording — only the timing changes.
+pub(super) fn handle_plugin_job_event(
+    ev: atomcode_core::plugin::PluginJobEvent,
+    ctx: &mut LoopCtx,
+    state: &crate::state::UiState,
+    renderer: &mut dyn Renderer,
+) {
+    use atomcode_core::plugin::PluginJobEvent;
+    match ev {
+        PluginJobEvent::MarketplaceAdded(info) => {
+            // Marketplace add by itself doesn't load any skills (those come
+            // from installed plugins) — show only the marketplace summary.
+            let _ = reload_plugins(ctx);
+            renderer.render(UiLine::CommandOutput(format!(
+                "  marketplace `{}` added at {} ({} plugins)\n",
+                info.name,
+                &info.git_commit[..7.min(info.git_commit.len())],
+                info.plugins.len()
+            )));
+        }
+        PluginJobEvent::MarketplaceUpdated(info) => {
+            let _ = reload_plugins(ctx);
+            renderer.render(UiLine::CommandOutput(format!(
+                "  marketplace `{}` updated to {}\n",
+                info.name,
+                &info.git_commit[..7.min(info.git_commit.len())]
+            )));
+        }
+        PluginJobEvent::PluginInstalled(info) => {
+            let (loaded, warnings) = reload_plugins(ctx);
+            // Verbose mode (Ctrl+O) dumps the per-skill rejection reasons,
+            // so users can debug a misnamed SKILL.md without restarting.
+            // Default mode prints only the count summary — no cursor races.
+            if state.show_tool_output {
+                for w in &warnings {
+                    renderer.render(UiLine::CommandOutput(format!("  {}\n", w)));
+                }
+            }
+            let hint = if warnings.is_empty() || state.show_tool_output {
+                String::new()
+            } else {
+                "  (Ctrl+O for details)".to_string()
+            };
+            renderer.render(UiLine::CommandOutput(format!(
+                "  installed `{}@{}` — {} skills loaded, {} skipped{}\n",
+                info.plugin,
+                info.marketplace,
+                loaded,
+                warnings.len(),
+                hint,
+            )));
+        }
+        PluginJobEvent::Failed { op, msg } => {
+            renderer.render(UiLine::Error(format!("{}: {}", op, msg)));
+        }
+    }
+    renderer.flush();
+}
+
 pub(super) fn handle_upgrade_event(
     ev: atomcode_core::self_update::UpgradeEvent,
     last_pct: &mut i32,
@@ -2301,6 +3082,7 @@ fn handle_agent_event(
     ctx: &mut LoopCtx,
     fixissue_pending: &mut Option<atomcode_core::atomgit::IssueRef>,
     fixissue_buffer: &mut String,
+    reasoning_buffer: &mut String,
 ) {
     match ev {
         AgentEvent::TextDelta(text) => {
@@ -2313,6 +3095,20 @@ fn handle_agent_event(
                 renderer.flush();
             }
         }
+        AgentEvent::ReasoningDelta(text) => {
+            // Display reasoning/thinking content in verbose mode (Ctrl+O)
+            // Only show when the user has enabled it
+            if state.show_reasoning {
+                reasoning_buffer.push_str(&text);
+                // Flush on newline or when buffer gets large
+                if reasoning_buffer.contains('\n') || reasoning_buffer.len() > 80 {
+                    let output = std::mem::take(reasoning_buffer);
+                    // Render as gray/dimmed text with automatic line wrapping
+                    renderer.render(UiLine::ReasoningText(output));
+                    renderer.flush();
+                }
+            }
+        }
         AgentEvent::ToolCallStreaming { name, .. } => {
             state.on_tool_call_streaming(&display_tool_name(&name));
         }
@@ -2321,23 +3117,33 @@ fn handle_agent_event(
             name,
             arguments,
         } => {
-            // Push an animated ▸ line immediately via `ToolCallInFlight`
-            // so the user sees exactly what's running during long-blocking
-            // tools (bash with multi-minute commands, large write_file
-            // streams, etc.). The retained renderer parks it in the
-            // live-row slot, so the row's leading icon ticks in lockstep
-            // with the spinner; `ToolCallCommit` (emitted on the matching
-            // result) freezes it to a static `▸`. `call_rendered=true` so
-            // ApprovalNeeded / ToolCallResult won't double-emit the line.
+            // Emit the ▸ line immediately so users can see what command
+            // is running, especially for long-running bash commands.
+            // The line will be shown before the command completes.
             let detail = format_tool_detail(&name, &arguments);
             let display = display_tool_name(&name);
+
+            // Close any in-flight assistant line before emitting the tool call.
+            renderer.render(UiLine::AssistantLineBreak);
             renderer.render(UiLine::ToolCallInFlight {
+                id: id.clone(),
                 name: display.clone(),
                 detail: detail.clone(),
             });
             renderer.flush();
+
+            // Mark as rendered so ToolCallResult doesn't emit it again.
             pending_tools.insert(id, (display.clone(), detail, true));
             state.on_tool_call_started(&display);
+        }
+        AgentEvent::ToolOutputChunk { call_id: _, chunk } => {
+            // Display real-time tool output (e.g., bash stdout/stderr)
+            // Only show when the user has enabled it via Ctrl+O
+            if state.show_tool_output {
+                // Append to the scrollback as command output
+                renderer.render(UiLine::CommandOutput(chunk));
+                renderer.flush();
+            }
         }
         AgentEvent::ToolCallResult {
             call_id,
@@ -2350,9 +3156,12 @@ fn handle_agent_event(
             renderer.render(UiLine::AssistantLineBreak);
             // Freeze the animated in-flight tool-call row to its final
             // static `▸` icon before the `⎿ result` body row lands beneath
-            // it. No-op when nothing is in flight (plain mode, or the
-            // matching Start never fired).
-            renderer.render(UiLine::ToolCallCommit);
+            // it. Pass the call_id so we only freeze if the inflight_tool matches.
+            // This prevents freezing a different tool's spinner when multiple
+            // tools are in flight (e.g., WriteFile result arrives while Bash spinner is active).
+            renderer.render(UiLine::ToolCallCommit {
+                call_id: Some(call_id.clone()),
+            });
 
             // Prefer the display-name we stored at ToolCallStarted time;
             // fall back to converting the raw name if we missed the Start
@@ -2378,7 +3187,7 @@ fn handle_agent_event(
                     detail: detail.clone(),
                 });
             }
-            let summary = summarise(&output);
+            let summary = summarise(&output, success);
             renderer.render(UiLine::ToolResult { success, summary });
             // Collect diff lines into a single batch — N individual
             // DiffLine renders each trigger a full footer redraw and
@@ -2406,6 +3215,13 @@ fn handle_agent_event(
             if !diff_entries.is_empty() {
                 renderer.render(UiLine::DiffBlock(diff_entries));
             }
+            // Show hint for bash commands if real-time output is disabled
+            // Display AFTER the result so user sees the command first
+            if name == "bash" && !state.show_tool_output {
+                renderer.render(UiLine::CommandOutput(
+                    "  ◯ Press Ctrl+O to show real-time output\n".to_string()
+                ));
+            }
             renderer.flush();
             let _ = name;
         }
@@ -2413,17 +3229,24 @@ fn handle_agent_event(
             tool_name, call, ..
         } => {
             // Emit the `▸ Tool(detail)` row BEFORE the approval prompt
-            // so the user sees what they're approving. If the matching
-            // ToolCallStarted already populated pending_tools, reuse
-            // its stored display/detail and flag the entry as rendered
-            // so ToolCallResult won't re-emit. If not (race condition
-            // where Approval arrives first), fall back to deriving
-            // display/detail from the event itself.
+            // so the user sees what they're approving.
             let display = display_tool_name(&tool_name);
             let detail = format_tool_detail(&tool_name, &call.arguments);
+            
+            // Check if ToolCallStarted already rendered this tool call as a
+            // dynamic ToolCallInFlight spinner. If so, we need to freeze it
+            // to a static `▸` row before showing the approval prompt.
             if let Some(entry) = pending_tools.get_mut(&call.id) {
                 let (disp, det, rendered) = entry;
-                if !*rendered {
+                if *rendered {
+                    // ToolCallInFlight is animating — commit it to a static row
+                    // so the approval prompt appears below a frozen `▸ Bash(...)`.
+                    // Pass the call_id to ensure we only freeze the matching tool.
+                    renderer.render(UiLine::ToolCallCommit {
+                        call_id: Some(call.id.clone()),
+                    });
+                } else {
+                    // Not yet rendered, emit it now
                     renderer.render(UiLine::ToolCall {
                         name: disp.clone(),
                         detail: det.clone(),
@@ -2431,15 +3254,17 @@ fn handle_agent_event(
                     *rendered = true;
                 }
             } else {
+                // No entry from ToolCallStarted, render and insert
                 renderer.render(UiLine::ToolCall {
                     name: display.clone(),
                     detail: detail.clone(),
                 });
                 pending_tools.insert(call.id.clone(), (display.clone(), detail.clone(), true));
             }
+            
             renderer.render(UiLine::ApprovalPrompt {
-                tool: display,
-                detail,
+                tool: display.clone(),
+                detail: detail.clone(),
             });
             renderer.flush();
             atomcode_core::notify::notify(
@@ -2500,6 +3325,9 @@ fn handle_agent_event(
             // TextDelta of the NEXT turn — user sees blank assistant bubbles
             // while datalog proves the model did return text.
             think.reset();
+
+            // Clear reasoning buffer between turns
+            reasoning_buffer.clear();
 
             // Persist session after every completed turn so /resume can
             // find it after a clean exit — the whole point of sessions.
@@ -2590,6 +3418,9 @@ fn handle_agent_event(
             think.reset();
         }
         AgentEvent::TokenUsage(u) => {
+            state.prompt_tokens += u.prompt_tokens;
+            state.completion_tokens += u.completion_tokens;
+            state.cached_tokens += u.cached_tokens;
             state.total_tokens += u.completion_tokens;
         }
         AgentEvent::WorkingDirChanged(new_dir) => {
@@ -2644,7 +3475,35 @@ fn handle_agent_event(
                 }
             }
         }
-        AgentEvent::SubAgentProgress { .. } => {}
+        AgentEvent::SubAgentDispatchStart { count } => {
+            state.on_sub_agent_dispatch_start(count);
+        }
+        AgentEvent::SubAgentDispatchEnd => {
+            state.on_sub_agent_dispatch_end();
+        }
+        AgentEvent::SubAgentProgress { file, status } => {
+            // Per-file progress: emit a body-row line so the user sees
+            // each transition land. Without this, a 6-fork dispatch
+            // shows the pool header then 80 seconds of nothing.
+            let lower = status.to_lowercase();
+            let is_terminal =
+                lower.starts_with("done") || lower.starts_with("failed") || lower.starts_with("timeout");
+            if is_terminal {
+                state.on_sub_agent_settled();
+            }
+            // Empty `file` is the pool header ("Dispatching N parallel agents...");
+            // skip — the agent loop already pushed the human-readable
+            // "**Dispatching N sub-agents in parallel...**" via TextDelta.
+            if !file.is_empty() {
+                let icon = if is_terminal {
+                    if lower.starts_with("done") { "\u{2713}" } else { "\u{2717}" }
+                } else {
+                    "\u{21B3}" // ↳
+                };
+                renderer.render(UiLine::CommandOutput(format!("  {} {} — {}", icon, file, status)));
+                renderer.flush();
+            }
+        }
         AgentEvent::BackgroundComplete { summary, files_edited, turns, success } => {
             let header = if success {
                 format!("  Background task complete ({} turn{}):\n", turns, if turns == 1 { "" } else { "s" })
@@ -2690,11 +3549,10 @@ fn handle_agent_event(
 }
 
 /// Copy the latest conversation into `ctx.current_session`, auto-name
-/// the session from the first user message when it's still at its
-/// default label, and write the session file to disk. Called on every
-/// TurnComplete and TurnCancelled so `/resume` can find the
-/// conversation after a quit. No-op when the conversation is empty
-/// (don't save a blank session).
+/// the session from the first real user message, and write the session
+/// file to disk. Called on every TurnComplete and TurnCancelled so
+/// `/resume` can find the conversation after a quit. No-op when the
+/// conversation is empty (don't save a blank session).
 fn persist_current_session(
     ctx: &mut LoopCtx,
     messages: Vec<atomcode_core::conversation::message::Message>,
@@ -2704,28 +3562,75 @@ fn persist_current_session(
     }
     ctx.current_session.messages = messages;
     ctx.current_session.touch();
-    // Rename from the generated default (`default` or `session-<ts>`)
-    // to the first user message's first line, truncated. Keeps the
-    // `/resume` picker scannable.
-    let should_rename =
-        ctx.current_session.name == "default" || ctx.current_session.name.starts_with("session-");
+    // Triggers for renaming:
+    //   * `default` / `session-<ts>` — never renamed yet
+    //   * leading `[` — previous rename grabbed a synthetic system-meta
+    //     marker (`[System meta · not a user message]`,
+    //     `[You are stuck — ...]`, etc.) that the agent injects as a
+    //     Role::User message for plumbing reasons. Re-derive from the
+    //     next non-synthetic user turn so the /resume picker stops
+    //     showing those as session titles.
+    let should_rename = ctx.current_session.name == "default"
+        || ctx.current_session.name.starts_with("session-")
+        || ctx.current_session.name.trim_start().starts_with('[');
     if should_rename {
         use atomcode_core::conversation::message::Role;
-        if let Some(first_user) = ctx
+        let first_real_user = ctx
             .current_session
             .messages
             .iter()
-            .find(|m| matches!(m.role, Role::User))
-        {
-            if let Some(text) = first_user.text() {
-                let name: String = text.lines().next().unwrap_or("").chars().take(40).collect();
-                if !name.is_empty() {
-                    ctx.current_session.name = name;
-                }
+            .filter(|m| matches!(m.role, Role::User))
+            .find_map(|m| m.text().filter(|t| !is_synthetic_user_text(t)));
+        if let Some(text) = first_real_user {
+            let name: String = text.lines().next().unwrap_or("").chars().take(40).collect();
+            if !name.is_empty() {
+                ctx.current_session.name = name;
             }
         }
+        // Else: leave the existing default/session-<ts>/[...]-marker
+        // name. Better to keep a generic placeholder than to commit to
+        // a synthetic injection as the title.
     }
     let _ = ctx.session_manager.save(&ctx.current_session);
+}
+
+/// True when `text` looks like a synthetic user-channel injection
+/// (atomcode plumbs system-meta control signals through `add_user_message`
+/// and tags them with a leading `[...]` bracket marker on the first line:
+/// `[System meta · not a user message]`, `[You are stuck — ...]`, etc.).
+/// Used by session naming to skip these so `/resume` titles stay
+/// human-meaningful.
+fn is_synthetic_user_text(text: &str) -> bool {
+    text.trim_start().starts_with('[')
+}
+
+#[cfg(test)]
+mod session_naming_tests {
+    use super::is_synthetic_user_text;
+
+    #[test]
+    fn synthetic_system_meta_is_detected() {
+        assert!(is_synthetic_user_text("[System meta · not a user message]\n12 calls..."));
+    }
+
+    #[test]
+    fn synthetic_stuck_warning_is_detected() {
+        assert!(is_synthetic_user_text(
+            "[You are stuck — read foo.rs repeatedly without making progress.]"
+        ));
+    }
+
+    #[test]
+    fn leading_whitespace_does_not_hide_synthetic_marker() {
+        assert!(is_synthetic_user_text("   [System meta] body"));
+    }
+
+    #[test]
+    fn real_user_message_is_not_synthetic() {
+        assert!(!is_synthetic_user_text("Fix the auth bug in login.rs"));
+        assert!(!is_synthetic_user_text("Continue."));
+        assert!(!is_synthetic_user_text("(why does this break?)"));
+    }
 }
 
 /// Build the persistent status line shown directly below the input box.
@@ -2775,11 +3680,32 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
     } else {
         ctx.model_name.clone()
     };
+    // Mode indicator: only rendered when the user has explicitly
+    // switched away from the default Build mode. Plan disables file
+    // edits + shell, so making it prominent in the status line guards
+    // against the user being confused why the agent refuses to write
+    // files. Default Build = None, no visual noise.
+    let mode_indicator = match state.agent_mode {
+        crate::state::AgentMode::Plan => Some("PLAN".to_string()),
+        crate::state::AgentMode::Build => None,
+    };
+    // Pull current ctx usage from the last ContextStats emission. Pre-
+    // first-turn `last_context` is None — render shows nothing then.
+    // Using `sent_tokens` (what was actually sent to the model on the
+    // last turn) instead of cumulative `total_tokens` because the user
+    // cares about "how close to overflow am I", not "how many tokens
+    // has this session burned in total". See render::StatusLine docs.
+    let (ctx_used, ctx_window) = match state.last_context.as_ref() {
+        Some(snap) => (snap.sent_tokens, snap.ctx_window),
+        None => (0, 0),
+    };
     crate::render::StatusLine {
         model,
         cwd,
-        total_tokens: state.total_tokens,
+        ctx_used,
+        ctx_window,
         hint,
+        mode_indicator,
     }
 }
 
@@ -2801,7 +3727,7 @@ fn draw_spinner_now(
     let frame = state.tick_spinner();
     let label = format_spinner_label(state, queue_len);
     let status = build_status(state, ctx);
-    let menu = build_menu_items(&buf.text, &ctx.commands).map(|items| {
+    let menu = build_menu_items(&buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry)).map(|items| {
         let selected = menu_selected.min(items.len().saturating_sub(1));
         crate::render::MenuPayload { items, selected }
     });
@@ -2824,7 +3750,11 @@ fn draw_spinner_now(
 fn format_spinner_label(state: &UiState, queue_len: usize) -> String {
     let base = &state.spinner_label;
     let mut out = format!("{}{}", base, state.ellipsis());
-    if let Some(d) = state.turn_elapsed() {
+    // Phase elapsed (NOT total turn elapsed) — `Pondering… 8s`,
+    // `Running ReadFile… 4s`. CC behaviour: timer resets on every
+    // phase transition so the user reads "this thing has been
+    // running for N seconds", not "the whole turn so far is 1301s".
+    if let Some(d) = state.phase_elapsed() {
         out.push_str(&format!(" · {}", crate::render::fmt_dur(d)));
     }
     if queue_len > 0 {
@@ -2934,10 +3864,21 @@ pub(crate) fn format_tool_detail(name: &str, args_json: &str) -> String {
     }
 }
 
-pub(crate) fn summarise(output: &str) -> String {
+pub(crate) fn summarise(output: &str, success: bool) -> String {
     let first = output.lines().next().unwrap_or("(no output)");
     let n = output.lines().count();
-    let trimmed = crate::width::truncate_to_width(first, 80);
+    // Failures get a larger budget because the first line is usually
+    // diagnostic ("Error: old_string not found in /mnt/d/.../f_store.")
+    // and the path is the load-bearing piece of info — silently
+    // chopping it at 80 cols turned `f_store` into `f_stor` and made
+    // the agent loop on the wrong file. 200 cols comfortably fits a
+    // typical WSL-style absolute path; anything beyond that probably
+    // is too long to read inline anyway.
+    let budget = if success { 80 } else { 200 };
+    // `truncate_with_ellipsis` (instead of bare `truncate_to_width`)
+    // so that whenever the budget IS exceeded, the user / agent sees
+    // a `…` marker — silent mid-token chops were the actual UX bug.
+    let trimmed = crate::width::truncate_with_ellipsis(first, budget);
     if n > 1 {
         format!("{} ({} lines)", trimmed, n)
     } else {

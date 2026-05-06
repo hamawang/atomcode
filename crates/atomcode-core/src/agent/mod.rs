@@ -3,7 +3,11 @@
 //! via channels. Decoupled from any TUI concerns.
 
 pub mod background;
+
 pub mod checkpoint;
+
+pub mod git_auto_commit;
+
 pub mod git_checkpoint;
 pub mod sub_agent;
 pub mod subtask_driver;
@@ -62,6 +66,9 @@ pub enum AgentCommand {
     /// forward-compat with an eventual LLM-backed summarize-with-instruction
     /// path; currently unused — this is the mechanical path only.
     Compact { prompt: Option<String> },
+    Remember { content: String, global: bool },
+    Forget { keyword: String },
+    ShowMemory,
     /// Run a one-shot task in an isolated background context (read-only-ish
     /// tool subset, independent conversation, capped turns + timeout).
     /// Result is returned via `AgentEvent::BackgroundComplete`.
@@ -72,6 +79,10 @@ pub enum AgentCommand {
     /// after out-of-turn mutations like `inject_post_compress_state`) the
     /// snapshot can lag the actual conversation state.
     RefreshContextStats,
+    /// Rebuild the hook executor from disk after a `/plugin install|uninstall`
+    /// or other change to plugin state. Cheap (just re-reads JSON files);
+    /// does NOT touch provider/model state, unlike ReloadConfig.
+    ReloadHooks,
     /// Shutdown the agent.
     Shutdown,
     /// Fork the current session at the given turn index.
@@ -101,6 +112,14 @@ pub enum TurnStopReason {
     Error,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CompressionOutcome {
+    applied: bool,
+    before_tokens: usize,
+    after_tokens: usize,
+    removed_messages: usize,
+}
+
 impl TurnStopReason {
     /// Short machine-parseable tag (snake_case) for logs / CLI output.
     pub fn as_tag(&self) -> &'static str {
@@ -119,6 +138,10 @@ impl TurnStopReason {
 pub enum AgentEvent {
     /// LLM text delta (streaming).
     TextDelta(String),
+    /// LLM reasoning/thinking content (e.g., DeepSeek-R1, MiniMax-M2.7, o1-series).
+    /// Emitted when the model produces thinking content separately from the final response.
+    /// UI can optionally display this in verbose mode (Ctrl+O).
+    ReasoningDelta(String),
     /// LLM has started emitting a tool call — only the name is known so far,
     /// arguments are still streaming. UI uses this to display the tool name
     /// immediately instead of waiting for the full args.
@@ -130,6 +153,12 @@ pub enum AgentEvent {
         id: String,
         name: String,
         arguments: String,
+    },
+    /// Real-time output chunk from a running tool (e.g., bash command).
+    /// Sent during tool execution before ToolCallResult.
+    ToolOutputChunk {
+        call_id: String,
+        chunk: String,
     },
     /// A tool call completed with a result.
     ToolCallResult {
@@ -173,7 +202,19 @@ pub enum AgentEvent {
     },
     /// An error occurred.
     Error(String),
-    /// Sub-agent progress (real-time parallel task display).
+    /// Sub-agent batch began. UI uses this to override the foreground
+    /// spinner label (which would otherwise stay frozen on the last tool
+    /// name while the foreground turn awaits `pool.execute_all`) and to
+    /// reset its progress counter.
+    SubAgentDispatchStart { count: usize },
+    /// Sub-agent batch ended (all tasks settled or pool returned). UI
+    /// clears the override so subsequent thinks/tools resume normal
+    /// label behaviour.
+    SubAgentDispatchEnd,
+    /// Per-task progress within an active sub-agent batch. `file=""`
+    /// signals the pool header; otherwise `file` is the target file
+    /// basename. `status` is a free-form human-readable transition
+    /// (`working...`, `done 12s · 3 turns`, `failed 8s`, `timeout 300s`).
     SubAgentProgress { file: String, status: String },
     /// `/background` task finished. `summary` is the final assistant text
     /// (truncated if long). `success` is false on error / timeout / cancel.
@@ -245,15 +286,15 @@ pub(crate) struct DisciplineState {
     pub is_negative_feedback: bool,
     pub recent_calls: Vec<(String, u64)>,
     pub build_fail_count: usize,
-    /// Per-region read counter; key shape matches `TurnRunner.file_read_counts`
-    /// so the post-turn "stuck" warning in `discipline::apply_post_turn_discipline`
-    /// reads what the agent loop writes. See `turn::runner::read_region_key`.
+    /// Per-region read counter feeding the post-turn "stuck" soft warning
+    /// in `discipline::apply_post_turn_discipline`. The hard per-region
+    /// read-saturation guard that previously lived alongside this counter
+    /// in `TurnRunner` was deleted in favour of cache-replay-with-note
+    /// behaviour in `tool/read.rs`. The soft warning here remains because
+    /// it injects a "you've re-read X repeatedly, re-plan" hint at turn
+    /// end — different mechanism, different intent. See
+    /// `turn::runner::read_region_key` for the key shape.
     pub file_read_counts: std::collections::HashMap<(String, u64), usize>,
-    /// Snapshot of `AgentLoop.tool_call_count` at the last cadence reflection
-    /// injection. The delta `tool_call_count - last_reflection_at_tool_count`
-    /// feeds `should_inject_reflection` in `discipline`. Resets together with
-    /// `tool_call_count` when a new user task chain starts.
-    pub last_reflection_at_tool_count: usize,
     pub scouting_count: usize,
     pub api_confirmed_working: bool,
     pub consecutive_edits_file: Option<String>,
@@ -396,6 +437,9 @@ pub struct AgentLoop {
     // Skill registry — provides descriptions for system prompt and powers use_skill tool
     skill_registry: std::sync::Arc<std::sync::RwLock<SkillRegistry>>,
 
+    /// Hook executor for lifecycle events.
+    hook_executor: std::sync::Arc<crate::hook::executor::HookExecutor>,
+
     // Code graph background indexer channel
     reindex_tx: Option<mpsc::UnboundedSender<PathBuf>>,
 
@@ -420,6 +464,12 @@ pub struct AgentHandle {
     pub event_rx: mpsc::UnboundedReceiver<AgentEvent>,
     /// Shared tool registry for dynamic MCP tool registration.
     pub tool_registry: std::sync::Arc<ToolRegistry>,
+    /// Loaded skills, shared with the agent loop. The TUI uses this
+    /// to populate the slash-command palette with `user_invocable()`
+    /// entries, and to expand the template when a user picks one.
+    /// Same `Arc` the agent loop holds — reload(...) calls there are
+    /// visible here without extra plumbing.
+    pub skill_registry: std::sync::Arc<std::sync::RwLock<SkillRegistry>>,
 }
 
 impl AgentLoop {
@@ -447,7 +497,7 @@ impl AgentLoop {
         let graph = std::sync::Arc::new(tokio::sync::RwLock::new(code_graph));
         tool_context.graph = graph.clone();
         let mut registry = SkillRegistry::new();
-        registry.reload(&working_dir);
+        let _ = registry.reload(&working_dir);
         let has_skills = !registry.is_empty();
         let skill_registry = std::sync::Arc::new(std::sync::RwLock::new(registry));
         // Only register use_skill tool when skills are available.
@@ -472,27 +522,6 @@ impl AgentLoop {
             tool_registry.register_sync(Box::new(UseSkillTool {
                 registry: skill_registry.clone(),
             }));
-        }
-
-        // LSP integration: create manager and register diagnostics tool.
-        let lsp_manager = {
-            let mut registry = if config.lsp.auto_detect {
-                crate::lsp::registry::LspServerRegistry::with_defaults()
-            } else {
-                crate::lsp::registry::LspServerRegistry::empty()
-            };
-            registry.merge_user_config(config.lsp.servers.clone());
-            let mgr = crate::lsp::manager::LspManager::new(
-                working_dir.clone(),
-                registry,
-                config.lsp.enabled,
-                config.lsp.diagnostics_settle_delay_ms,
-            );
-            std::sync::Arc::new(mgr)
-        };
-        tool_context.lsp = Some(lsp_manager.clone());
-        if internal_enabled("diagnostics") {
-            tool_registry.register_sync(Box::new(crate::tool::diagnostics::DiagnosticsTool));
         }
 
         // Graph query tools: not exposed to model (adds 5 tool definitions that
@@ -536,6 +565,11 @@ impl AgentLoop {
         // Share tool registry between AgentLoop and TurnRunner via Arc.
         let shared_tools = std::sync::Arc::new(tool_registry);
 
+        // Hand the registry handle to ToolContext so active-dispatch tools
+        // (parallel_edit_files) can read it at execute time without
+        // creating a Tool ↔ Registry Arc cycle.
+        tool_context.tool_registry = Some(shared_tools.clone());
+
         // Convert Box → Arc so provider can be shared with sub-agents.
         let provider: std::sync::Arc<dyn LlmProvider> = std::sync::Arc::from(provider);
 
@@ -566,9 +600,15 @@ impl AgentLoop {
                     reasoning_history: None,
                     thinking_enabled: None,
                     thinking_budget: None,
+                    skip_tls_verify: false,
                     ephemeral: true,
                 }),
             };
+
+        let hooks = crate::hook::json_config::load_hooks_config(&working_dir);
+        let hook_executor = std::sync::Arc::new(
+            crate::hook::executor::HookExecutor::new(hooks)
+        );
 
         let turn_runner = TurnRunner {
             provider,
@@ -579,7 +619,7 @@ impl AgentLoop {
             permission: interactive_permission,
             recently_edited_files: Vec::new(),
             recent_calls: Vec::new(),
-            file_read_counts: std::collections::HashMap::new(),
+            hook_executor: hook_executor.clone(),
         };
 
         // Capture session-start env snapshot (git status, branch, HEAD).
@@ -629,6 +669,7 @@ impl AgentLoop {
             plan_text: None,
             session_files: std::collections::HashMap::new(),
             skill_registry,
+            hook_executor,
             reindex_tx: None,
             datalog,
             cmd_rx,
@@ -644,6 +685,7 @@ impl AgentLoop {
             cmd_tx,
             event_rx,
             tool_registry: shared_tools.clone(),
+            skill_registry: agent.skill_registry.clone(),
         };
 
         (agent, handle)
@@ -660,6 +702,25 @@ impl AgentLoop {
     /// Run the agent loop. This is the main entry point — call from a tokio task.
     /// The loop processes commands from the UI and emits events back.
     pub async fn run(mut self) {
+        // Active-dispatch tool registration. The model invokes
+        // `parallel_edit_files` explicitly when it judges parallel edit
+        // is the right move; the framework no longer infers from text.
+        // Gated on `subagent.enabled` so users can disable fork
+        // dispatch via `/config subagent.enabled false` without code
+        // changes — the tool simply isn't advertised to the model.
+        // Registered here (not in `new()`) because `register_arc` is
+        // async and `new()` is sync.
+        if self.config.subagent.enabled {
+            let tool = crate::tool::parallel_edit::ParallelEditTool {
+                provider: self.turn_runner.provider.clone(),
+                config: self.config.clone(),
+                event_tx: self.event_tx.clone(),
+            };
+            self.tool_registry
+                .register_arc("parallel_edit_files".to_string(), std::sync::Arc::new(tool))
+                .await;
+        }
+
         // Spawn background code graph indexer
         {
             let working_dir = self.turn_runner.context.working_dir.read().await.clone();
@@ -682,6 +743,22 @@ impl AgentLoop {
                 }
             });
             self.reindex_tx = Some(reindex_tx);
+        }
+
+        // --- SessionStart Hook ---
+        if self.hook_executor.has_hooks() {
+            let wd = self.turn_runner.context.working_dir
+                .try_read()
+                .map(|g| g.display().to_string())
+                .unwrap_or_default();
+            let ctx = crate::hook::HookContext {
+                event: "session_start".into(),
+                tool_name: None, tool_args: None,
+                tool_result: None, tool_success: None,
+                session_id: String::new(),
+                working_dir: wd,
+            };
+            self.hook_executor.run_session_event(crate::hook::HookEvent::SessionStart, &ctx).await;
         }
 
         while let Some(cmd) = self.cmd_rx.recv().await {
@@ -716,6 +793,16 @@ impl AgentLoop {
                         .get(&old_provider_name)
                         .map(|p| p.provider_type.clone());
                     self.config = new_config;
+                    // Rebuild hook executor from JSON config files.
+                    let wd = self.turn_runner.context.working_dir
+                        .try_read()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+                    let hooks = crate::hook::json_config::load_hooks_config(&wd);
+                    self.hook_executor = std::sync::Arc::new(
+                        crate::hook::executor::HookExecutor::new(hooks)
+                    );
+                    self.turn_runner.hook_executor = self.hook_executor.clone();
                     let new_provider_name = self.config.default_provider.clone();
                     let new_type = self
                         .config
@@ -933,6 +1020,84 @@ impl AgentLoop {
                 AgentCommand::Compact { prompt } => {
                     self.run_compact(prompt).await;
                 }
+                AgentCommand::Remember { content, global } => {
+                    use crate::config::memory::MemoryStore;
+                    let store = if global {
+                        MemoryStore::global()
+                    } else {
+                        let wd = self.turn_runner.context.working_dir.try_read()
+                            .map(|g| g.clone()).unwrap_or_default();
+                        MemoryStore::project(&wd)
+                    };
+                    match store.append(&content) {
+                        Ok(_) => {
+                            let scope = if global { "global" } else { "project" };
+                            let _ = self.event_tx.send(AgentEvent::TextDelta(
+                                format!("(remembered in {} memory: {})\n", scope, content)
+                            ));
+                        }
+                        Err(e) => {
+                            let _ = self.event_tx.send(AgentEvent::TextDelta(
+                                format!("(failed to save memory: {})\n", e)
+                            ));
+                        }
+                    }
+                }
+                AgentCommand::Forget { keyword } => {
+                    use crate::config::memory::MemoryStore;
+                    let wd = self.turn_runner.context.working_dir.try_read()
+                        .map(|g| g.clone()).unwrap_or_default();
+                    let global = MemoryStore::global();
+                    let project = MemoryStore::project(&wd);
+                    let g_matches = global.find_matching(&keyword);
+                    let p_matches = project.find_matching(&keyword);
+                    if g_matches.is_empty() && p_matches.is_empty() {
+                        let _ = self.event_tx.send(AgentEvent::TextDelta(
+                            format!("(no memory entries matching '{}')\n", keyword)
+                        ));
+                    } else {
+                        let mut msg = String::new();
+                        for entry in &g_matches {
+                            msg.push_str(&format!("  [global] - {}\n", entry));
+                        }
+                        for entry in &p_matches {
+                            msg.push_str(&format!("  [project] - {}\n", entry));
+                        }
+                        let g_result = global.remove_matching(&keyword);
+                        let p_result = project.remove_matching(&keyword);
+                        if g_result.is_err() || p_result.is_err() {
+                            msg.push_str("(warning: some entries could not be removed from disk)\n");
+                        }
+                        let total = g_matches.len() + p_matches.len();
+                        msg.push_str(&format!("(removed {} matching entr{})\n", total, if total == 1 { "y" } else { "ies" }));
+                        let _ = self.event_tx.send(AgentEvent::TextDelta(msg));
+                    }
+                }
+                AgentCommand::ShowMemory => {
+                    use crate::config::memory::MemoryStore;
+                    let wd = self.turn_runner.context.working_dir.try_read()
+                        .map(|g| g.clone()).unwrap_or_default();
+                    let global = MemoryStore::global();
+                    let project = MemoryStore::project(&wd);
+                    let g_entries = global.load();
+                    let p_entries = project.load();
+                    if g_entries.is_empty() && p_entries.is_empty() {
+                        let _ = self.event_tx.send(AgentEvent::TextDelta(
+                            "(no memories saved yet — use /remember <fact> to add one)\n".to_string()
+                        ));
+                    } else {
+                        let mut msg = String::new();
+                        if !g_entries.is_empty() {
+                            msg.push_str(&format!("  [Global] ({})\n", global.path().display()));
+                            for e in &g_entries { msg.push_str(&format!("    - {}\n", e)); }
+                        }
+                        if !p_entries.is_empty() {
+                            msg.push_str(&format!("  [Project] ({})\n", project.path().display()));
+                            for e in &p_entries { msg.push_str(&format!("    - {}\n", e)); }
+                        }
+                        let _ = self.event_tx.send(AgentEvent::TextDelta(msg));
+                    }
+                }
                 AgentCommand::Background { task } => {
                     // AcqRel: pair with the spawned task's Release store on
                     // completion so the next dispatcher sees the cleared flag.
@@ -944,6 +1109,7 @@ impl AgentLoop {
                         let provider = self.turn_runner.provider.clone();
                         let tools = self.turn_runner.tools.clone();
                         let context = self.turn_runner.context.clone();
+                        let context_for_commit = context.clone();
                         let config = self.config.clone();
                         let ctx = self.ctx.clone();
                         let event_tx = self.event_tx.clone();
@@ -959,6 +1125,37 @@ impl AgentLoop {
                                 event_tx.clone(),
                             )
                             .await;
+                            if let AgentEvent::BackgroundComplete {
+                                files_edited,
+                                success: true,
+                                ..
+                            } = &result
+                            {
+                                if !files_edited.is_empty() {
+                                    let wd = context_for_commit
+                                        .working_dir
+                                        .try_read()
+                                        .map(|g| g.clone())
+                                        .unwrap_or_default();
+                                    match git_auto_commit::auto_commit_edited_files(&wd, files_edited)
+                                    {
+                                        git_auto_commit::AutoCommitOutcome::Committed {
+                                            sha,
+                                            message,
+                                        } => {
+                                            let _ = event_tx.send(AgentEvent::TextDelta(format!(
+                                                "\n[auto-commit {sha}] {message}\n"
+                                            )));
+                                        }
+                                        git_auto_commit::AutoCommitOutcome::Failed { reason } => {
+                                            let _ = event_tx.send(AgentEvent::TextDelta(format!(
+                                                "\n[auto-commit skipped] {reason}\n"
+                                            )));
+                                        }
+                                        git_auto_commit::AutoCommitOutcome::Skipped { .. } => {}
+                                    }
+                                }
+                            }
                             let _ = event_tx.send(result);
                             flag.store(false, Ordering::Release);
                         });
@@ -971,7 +1168,42 @@ impl AgentLoop {
                         .build_messages(&self.conversation, &system_prompt, "");
                     self.emit_rich_context_stats(&self.conversation, &msgs).await;
                 }
-                AgentCommand::Shutdown => break,
+                AgentCommand::ReloadHooks => {
+                    // Triggered by /plugin install|uninstall in the TUI so
+                    // newly-contributed hooks (especially UserPromptSubmit)
+                    // fire on the very next user message instead of waiting
+                    // for /cd or restart.
+                    let wd = self
+                        .turn_runner
+                        .context
+                        .working_dir
+                        .try_read()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+                    let hooks = crate::hook::json_config::load_hooks_config(&wd);
+                    self.hook_executor = std::sync::Arc::new(
+                        crate::hook::executor::HookExecutor::new(hooks),
+                    );
+                    self.turn_runner.hook_executor = self.hook_executor.clone();
+                }
+                AgentCommand::Shutdown => {
+                    // --- SessionEnd Hook ---
+                    if self.hook_executor.has_hooks() {
+                        let wd = self.turn_runner.context.working_dir
+                            .try_read()
+                            .map(|g| g.display().to_string())
+                            .unwrap_or_default();
+                        let ctx = crate::hook::HookContext {
+                            event: "session_end".into(),
+                            tool_name: None, tool_args: None,
+                            tool_result: None, tool_success: None,
+                            session_id: String::new(),
+                            working_dir: wd,
+                        };
+                        self.hook_executor.run_session_event(crate::hook::HookEvent::SessionEnd, &ctx).await;
+                    }
+                    break;
+                }
             }
         }
     }
@@ -980,13 +1212,49 @@ impl AgentLoop {
     // Core agent logic
     // -------------------------------------------------------------------------
 
-    async fn handle_send_message(&mut self, content: String) {
+    async fn handle_send_message(&mut self, mut content: String) {
         self.current_task = content.clone();
 
         if let Some(reason) = self.turn_runner.provider.availability_error() {
             let _ = self.event_tx.send(AgentEvent::Error(reason.to_string()));
             self.finish_turn(TurnStopReason::Error);
             return;
+        }
+
+        // ── UserPromptSubmit hooks ──
+        // Run before any preprocessing so plugin hooks see the raw user
+        // input. A hook can either block the turn (CC `decision: "block"`
+        // or non-zero exit) or inject extra context that we splice into
+        // the user message before the LLM sees it.
+        if self.hook_executor.has_hooks() {
+            let cwd = self
+                .turn_runner
+                .context
+                .working_dir
+                .try_read()
+                .map(|g| g.display().to_string())
+                .unwrap_or_default();
+            match self
+                .hook_executor
+                .run_user_prompt_submit(&content, "", &cwd)
+                .await
+            {
+                crate::hook::UserPromptHookResult::Continue => {}
+                crate::hook::UserPromptHookResult::Inject(extra) => {
+                    // Append rather than prepend so the user's wording stays
+                    // at the top of the message — the hook context reads as
+                    // supplementary, not as a rewrite.
+                    content.push_str("\n\n");
+                    content.push_str(&extra);
+                }
+                crate::hook::UserPromptHookResult::Block(reason) => {
+                    let _ = self
+                        .event_tx
+                        .send(AgentEvent::Error(format!("hook blocked: {}", reason)));
+                    self.finish_turn(TurnStopReason::Error);
+                    return;
+                }
+            }
         }
 
         // Detect negative feedback — user is unhappy with previous turn's work.
@@ -1080,17 +1348,14 @@ impl AgentLoop {
             // one-line-per-round summaries (DefaultCtx) compact enough
             // for cold zone.
             if let Some((content, n_msgs)) = self.ctx.compression_plan(&self.conversation) {
-                self.conversation.apply_compression(n_msgs, content);
+                let system_prompt = self.build_system_prompt();
+                let _ = self.try_apply_compression(&system_prompt, n_msgs, content, false);
             }
         }
 
         self.conversation.add_user_message(&clean);
         self.turn_tokens = 0;
         self.tool_call_count = 0;
-        // Reset the reflection marker so the next cadence checkpoint is
-        // measured from the start of this new task chain, not from the
-        // tool count accumulated in the previous task.
-        self.discipline_state.last_reflection_at_tool_count = 0;
         self.turn_count = 0;
         self.retry_count = 0;
         self.discipline_state.recent_calls.clear();
@@ -1296,8 +1561,10 @@ impl AgentLoop {
                 let file_read_counts = &mut self.discipline_state.file_read_counts;
                 let consecutive_reads = &mut self.discipline_state.consecutive_reads;
                 let targeted_read_count = &mut self.discipline_state.targeted_read_count;
+                let last_bash_cmd = &mut self.discipline_state.last_bash_cmd;
                 let session_files = &mut self.session_files;
                 let reindex_tx = &self.reindex_tx;
+                let working_dir_for_read_counts = runner.context.working_dir.clone();
 
                 // Tool filtering: diagnosis phase uses read-only tools.
                 // All other turns have full tool access (including edit_file).
@@ -1350,6 +1617,9 @@ impl AgentLoop {
                                     datalog_text_accum.push_str(&text);
                                     let _ = event_tx.send(AgentEvent::TextDelta(text));
                                 }
+                                TurnEvent::ReasoningDelta(text) => {
+                                    let _ = event_tx.send(AgentEvent::ReasoningDelta(text));
+                                }
                                 TurnEvent::ToolCallStarted { ref id, ref name, ref arguments } => {
                                     // Forward tool name immediately for UI spinner
                                     let _ = event_tx.send(AgentEvent::ToolCallStreaming { name: name.clone(), hint: String::new() });
@@ -1364,6 +1634,16 @@ impl AgentLoop {
                                     *phase = AgentPhase::CallingTool(name.clone());
                                     let _ = event_tx.send(AgentEvent::PhaseChange(phase.clone()));
 
+                                    if name == "bash" {
+                                        if let Ok(args) = serde_json::from_str::<serde_json::Value>(arguments) {
+                                            *last_bash_cmd = args
+                                                .get("command")
+                                                .and_then(|v| v.as_str())
+                                                .unwrap_or("")
+                                                .to_string();
+                                        }
+                                    }
+
                                     // Track files for Working Set + read counts
                                     if matches!(name.as_str(), "read_file" | "edit_file" | "create_file" | "search_replace" | "glob" | "grep") {
                                         if let Ok(args) = serde_json::from_str::<serde_json::Value>(arguments) {
@@ -1376,12 +1656,13 @@ impl AgentLoop {
                                                     .map(|n| n.to_string_lossy().to_string())
                                                     .unwrap_or_else(|| fp.to_string());
                                                 session_files.insert(short.clone(), std::path::PathBuf::from(fp));
-                                                // Track per-region read count for re-read guard.
-                                                // Key matches `TurnRunner.file_read_counts` shape so the
-                                                // post-turn warning in `discipline::apply_post_turn_discipline`
-                                                // agrees with the guard on what counts as "same region".
+                                                // Track per-region read count for the post-turn soft
+                                                // re-plan warning (see
+                                                // `discipline::apply_post_turn_discipline`).
+                                                // Hard guard removed; soft warning still uses this.
                                                 if name == "read_file" {
-                                                    let key = crate::turn::runner::read_region_key(&short, arguments);
+                                                    let working_dir = working_dir_for_read_counts.try_read().ok().map(|g| g.clone());
+                                                    let key = crate::turn::runner::read_region_key(arguments, working_dir.as_deref());
                                                     *file_read_counts.entry(key).or_insert(0) += 1;
                                                     if !files_read_this_turn.contains(&short) {
                                                         files_read_this_turn.push(short);
@@ -1398,6 +1679,10 @@ impl AgentLoop {
 
                                     let _ = event_tx.send(AgentEvent::ToolCallStarted { id: id.clone(), name: name.clone(), arguments: arguments.clone() });
                                 }
+                                TurnEvent::ToolOutputChunk { call_id, chunk } => {
+                                    // Forward real-time tool output to UI
+                                    let _ = event_tx.send(AgentEvent::ToolOutputChunk { call_id, chunk });
+                                }
                                 TurnEvent::ToolCallResult { call_id, name, output, success, duration } => {
                                     // Track files for discipline
                                     if let Some(pos) = output.find("Edited ") {
@@ -1407,8 +1692,8 @@ impl AgentLoop {
                                         if !fp.is_empty() {
                                             *active_file = Some(PathBuf::from(fp));
                                         }
-                                        if let Some(end) = rest.find(|c: char| c == '\n' || c == '.') {
-                                            let file = short_path(&rest[..end]);
+                                        if !fp.is_empty() {
+                                            let file = fp.to_string();
                                             if !files_edited_this_turn.contains(&file) {
                                                 files_edited_this_turn.push(file);
                                             }
@@ -1424,12 +1709,20 @@ impl AgentLoop {
                                         if !fp.is_empty() {
                                             *active_file = Some(PathBuf::from(fp));
                                         }
-                                        if let Some(end) = rest.find(|c: char| c == '\n' || c == ' ') {
-                                            let file = short_path(&rest[..end]);
+                                        if !fp.is_empty() {
+                                            let file = fp.to_string();
                                             if !files_edited_this_turn.contains(&file) {
                                                 files_edited_this_turn.push(file);
                                             }
                                         }
+                                    }
+                                    if success {
+                                        track_tool_modified_files(
+                                            &name,
+                                            last_bash_cmd,
+                                            &output,
+                                            files_edited_this_turn,
+                                        );
                                     }
                                     if matches!(name.as_str(), "read_file" | "list_directory" | "glob" | "grep") {
                                         *consecutive_reads += 1;
@@ -1748,46 +2041,11 @@ impl AgentLoop {
                         self.discipline_state.silent_tool_rounds += 1;
                     }
 
-                    // Sub-agent extraction from UsedTools: model may output plan text
-                    // alongside tool calls (e.g. "Plan: 1. IdeaCenter.vue 2. ProductCenter.vue"
-                    // + read_file in the same turn). Only dispatch on the FIRST tool-use turn
-                    // (planning phase). If model has already been editing files, don't
-                    // re-dispatch — the text may just mention files it already changed.
-                    if let Some(ref plan_text) = text {
-                        if self.tool_call_count <= tool_count  // only first tool-use response
-                            && !self.subtask_driver.active
-                            && !plan_text.trim().is_empty()
-                        {
-                            self.subtask_driver.extract_from_plan(plan_text);
-                            if self.subtask_driver.active && self.subtask_driver.subtasks.len() >= 2
-                            {
-                                self.plan_text = Some(plan_text.clone());
-                                if let Some(sub_result) =
-                                    self.try_sub_agent_dispatch(plan_text).await
-                                {
-                                    let _ = self
-                                        .event_tx
-                                        .send(AgentEvent::TextDelta(sub_result.clone()));
-                                    self.subtask_driver = subtask_driver::SubtaskDriver::new();
-
-                                    if sub_result.contains("BUILD ERRORS") {
-                                        // Build failed — inject error, continue turn loop
-                                        self.conversation.add_user_message(&format!(
-                                            "[Sub-agent merge build FAILED. Fix the errors below, then summarize.]\n{}",
-                                            sub_result
-                                        ));
-                                    } else {
-                                        // Sub-agent results streamed via TextDelta above;
-                                        // no extra "Summarize" user-turn — it just triggers
-                                        // another round of re-narration. Let the turn stop naturally.
-                                        self.finish_turn(TurnStopReason::Natural);
-                                        return;
-                                    }
-                                }
-                                // Failed — fall through to serial execution
-                            }
-                        }
-                    }
+                    // Fork sub-agent dispatch is no longer driven by parsing this
+                    // turn's text. The model invokes `parallel_edit_files`
+                    // explicitly when it judges parallel edit is the right move.
+                    // See `crate::tool::parallel_edit` for the active-dispatch
+                    // tool and `agent/mod.rs::run` for its registration.
 
                     // Post-process: truncate large outputs + externalize to disk
                     self.post_process_tool_results(tool_count);
@@ -1923,13 +2181,8 @@ impl AgentLoop {
     // forward_turn_event → tool_dispatch.rs
     // post_process_tool_results → tool_dispatch.rs
 
-    /// Auto-summarize old turns when context exceeds 70% of budget.
-    /// Makes a lightweight LLM call to compress old turn content into a
-    /// short summary, so the model retains awareness of prior work without
-    /// the full message cost.
-    /// Compress old turns when context > 70% budget.
-    /// Pauses the task, calls LLM to summarize, stores in cold zone.
-    /// Falls back to mechanical compression if LLM fails.
+    /// Compress old turns when context > threshold.
+    /// Uses LLM to summarize, falls back to mechanical compression.
     async fn maybe_compress_history(&mut self, system_prompt: &str) {
         let sys_tokens = system_prompt.len() / 4 + 4;
         if !self.ctx.needs_compression(&self.conversation, sys_tokens) {
@@ -1941,57 +2194,12 @@ impl AgentLoop {
             None => return,
         };
 
-        // Try LLM compression
-        let summarize_prompt = format!(
-            "Summarize this conversation history in 3-5 concise sentences. \
-             Keep: file names, what was changed, key decisions, errors encountered. \
-             Drop: exact code content, tool arguments, line numbers.\n\n{}",
-            content
-        );
+        let summarize_prompt = Self::default_summarize_prompt(&content);
 
-        let mut mini_conv = crate::conversation::Conversation::new();
-        mini_conv.add_user_message(&summarize_prompt);
-        let msgs = mini_conv
-            .to_provider_messages("You are a conversation summarizer. Output ONLY the summary.");
+        let summary = self.run_llm_summary(&summarize_prompt).await;
+        let final_summary = if summary.trim().is_empty() { content } else { summary };
 
-        let mut summary = String::new();
-        if let Ok(mut stream) = self.turn_runner.provider.chat_stream(&msgs, None) {
-            use futures::StreamExt;
-            // 30s first token + 30s between tokens. OpenRouter can be slow.
-            let first_timeout = std::time::Duration::from_secs(30);
-            let stream_timeout = std::time::Duration::from_secs(30);
-            let mut got_token = false;
-            loop {
-                let timeout = if got_token {
-                    stream_timeout
-                } else {
-                    first_timeout
-                };
-                match tokio::time::timeout(timeout, stream.next()).await {
-                    Ok(Some(Ok(crate::stream::StreamEvent::Delta(text)))) => {
-                        got_token = true;
-                        // Strip model thinking tags (compression doesn't go through TurnRunner)
-                        let clean = text
-                            .replace("<think>", "")
-                            .replace("</think>", "")
-                            .replace("<|im_start|>", "")
-                            .replace("<|im_end|>", "");
-                        summary.push_str(&clean);
-                    }
-                    Ok(Some(Ok(crate::stream::StreamEvent::Done { .. }))) => break,
-                    Ok(Some(Ok(_))) => continue,
-                    _ => break,
-                }
-            }
-        }
-
-        // Fallback: if LLM failed, use mechanical compression
-        if summary.trim().is_empty() {
-            summary = content; // mechanical one-liners from build_compression_content
-        }
-
-        self.conversation.apply_compression(n_turns, summary);
-        self.inject_post_compress_state();
+        let _ = self.try_apply_compression(system_prompt, n_turns, final_summary, true);
     }
 
     /// Emit a full ContextStats snapshot for the `/context` command.
@@ -2059,6 +2267,61 @@ impl AgentLoop {
         }
     }
 
+    fn rendered_token_count(&self, system_prompt: &str) -> usize {
+        self.ctx
+            .build_messages(&self.conversation, system_prompt, "")
+            .0
+            .iter()
+            .map(|m| m.estimate_tokens())
+            .sum()
+    }
+
+    /// Apply a compression candidate only when it reduces the next request
+    /// payload. This is the single success criterion for all compression
+    /// entry points: manual `/compact`, threshold-driven auto-compression,
+    /// and task-boundary cleanup.
+    fn try_apply_compression(
+        &mut self,
+        system_prompt: &str,
+        remove_count: usize,
+        summary: String,
+        inject_state: bool,
+    ) -> CompressionOutcome {
+        let before_msg_count = self.conversation.messages.len();
+        let before_tokens = self.rendered_token_count(system_prompt);
+
+        let msgs_snapshot = self.conversation.messages.clone();
+        let cold_snapshot = self.conversation.cold_summaries.clone();
+        let turns_snapshot = self.conversation.turn_tracker.clone();
+
+        self.conversation.apply_compression(remove_count, summary);
+        if inject_state {
+            self.inject_post_compress_state();
+        }
+
+        let after_tokens = self.rendered_token_count(system_prompt);
+        let removed_messages = before_msg_count.saturating_sub(self.conversation.messages.len());
+
+        if after_tokens >= before_tokens {
+            self.conversation.messages = msgs_snapshot;
+            self.conversation.cold_summaries = cold_snapshot;
+            self.conversation.turn_tracker = turns_snapshot;
+            CompressionOutcome {
+                applied: false,
+                before_tokens,
+                after_tokens,
+                removed_messages: 0,
+            }
+        } else {
+            CompressionOutcome {
+                applied: true,
+                before_tokens,
+                after_tokens,
+                removed_messages,
+            }
+        }
+    }
+
     /// Manual `/compact` entry point. Mechanical only — reuses the active
     /// ctx strategy's `compression_plan` (same path as the task-boundary
     /// cleanup in `handle_send_message`) so behavior stays consistent with
@@ -2075,59 +2338,45 @@ impl AgentLoop {
     /// projection was tried first but too many render-pipeline branches
     /// made it unreliable.
     async fn run_compact(&mut self, prompt: Option<String>) {
-        if prompt.is_some() {
-            let _ = self.event_tx.send(AgentEvent::TextDelta(
-                "(note: custom compaction prompt accepted but not yet implemented — running mechanical compact)\n"
-                    .to_string(),
-            ));
-        }
         let system_prompt = self.build_system_prompt();
-        let before_msg_count = self.conversation.messages.len();
-        let before_tokens: usize = self
-            .ctx
-            .build_messages(&self.conversation, &system_prompt, "")
-            .0
-            .iter()
-            .map(|m| m.estimate_tokens())
-            .sum();
-        let Some((content, n_msgs)) = self.ctx.compression_plan(&self.conversation) else {
+        let Some((mechanical_content, n_msgs)) = self.ctx.compression_plan(&self.conversation) else {
             let _ = self.event_tx.send(AgentEvent::TextDelta(
                 "(nothing to compact — conversation is short)\n".to_string(),
             ));
             return;
         };
 
-        // Rollback snapshot. Only the three fields `apply_compression` +
-        // `inject_post_compress_state` mutate need to survive — the
-        // stream / tool_call buffers are ephemeral and always None
-        // between turns, so we skip them.
-        let msgs_snapshot = self.conversation.messages.clone();
-        let cold_snapshot = self.conversation.cold_summaries.clone();
-        let turns_snapshot = self.conversation.turn_tracker.clone();
+        let _ = self.event_tx.send(AgentEvent::TextDelta(
+            "(compacting with LLM summary...)\n".to_string(),
+        ));
 
-        self.conversation.apply_compression(n_msgs, content);
-        self.inject_post_compress_state();
+        // Try LLM summarization (with optional custom prompt)
+        let summarize_prompt = if let Some(ref custom) = prompt {
+            format!(
+                "Summarize this conversation history, focusing on: {}.\n\
+                 Keep: file names, what was changed, key decisions, errors encountered.\n\
+                 Drop: exact code content, tool arguments, line numbers.\n\n{}",
+                custom, mechanical_content
+            )
+        } else {
+            Self::default_summarize_prompt(&mechanical_content)
+        };
 
-        let after_tokens: usize = self
-            .ctx
-            .build_messages(&self.conversation, &system_prompt, "")
-            .0
-            .iter()
-            .map(|m| m.estimate_tokens())
-            .sum();
+        let summary = self.run_llm_summary(&summarize_prompt).await;
+        let content = if summary.trim().is_empty() {
+            mechanical_content
+        } else {
+            summary
+        };
 
-        if after_tokens >= before_tokens {
-            self.conversation.messages = msgs_snapshot;
-            self.conversation.cold_summaries = cold_snapshot;
-            self.conversation.turn_tracker = turns_snapshot;
+        let outcome = self.try_apply_compression(&system_prompt, n_msgs, content, true);
+
+        if !outcome.applied {
             let _ = self.event_tx.send(AgentEvent::TextDelta(format!(
                 "(nothing to compact — would not save tokens: {} → {})\n",
-                fmt_k_tokens(before_tokens),
-                fmt_k_tokens(after_tokens),
+                fmt_k_tokens(outcome.before_tokens),
+                fmt_k_tokens(outcome.after_tokens),
             )));
-            // Still refresh stats so `/context` reports the current
-            // (unchanged, now-correct) state and the user doesn't think
-            // the abort left them with stale numbers.
             let (msgs, _) =
                 self.ctx
                     .build_messages(&self.conversation, &system_prompt, "");
@@ -2135,25 +2384,61 @@ impl AgentLoop {
             return;
         }
 
-        // Report the actually-removed count measured from before/after,
-        // not from n_msgs, so the UI count stays accurate if
-        // apply_compression's clamping or retention policy changes.
-        let removed = before_msg_count.saturating_sub(self.conversation.messages.len());
         let _ = self.event_tx.send(AgentEvent::TextDelta(format!(
             "(compacted — dropped {} message{}, {} → {} tokens)\n",
-            removed,
-            if removed == 1 { "" } else { "s" },
-            fmt_k_tokens(before_tokens),
-            fmt_k_tokens(after_tokens),
+            outcome.removed_messages,
+            if outcome.removed_messages == 1 { "" } else { "s" },
+            fmt_k_tokens(outcome.before_tokens),
+            fmt_k_tokens(outcome.after_tokens),
         )));
 
-        // Refresh the cached ContextStats so `/context` reflects the new
-        // post-compaction shape. Without this, TUI still shows the
-        // pre-compact numbers until the next user turn fires build_messages.
         let (msgs, _) = self
             .ctx
             .build_messages(&self.conversation, &system_prompt, "");
         self.emit_rich_context_stats(&self.conversation, &msgs).await;
+    }
+
+    fn default_summarize_prompt(content: &str) -> String {
+        format!(
+            "Summarize this conversation history in 3-5 concise sentences. \
+             Keep: file names, what was changed, key decisions, errors encountered. \
+             Drop: exact code content, tool arguments, line numbers.\n\n{}",
+            content
+        )
+    }
+
+    /// Run a lightweight LLM call to summarize content. Returns empty string on failure.
+    async fn run_llm_summary(&self, prompt: &str) -> String {
+        let mut mini_conv = crate::conversation::Conversation::new();
+        mini_conv.add_user_message(prompt);
+        let msgs = mini_conv
+            .to_provider_messages("You are a conversation summarizer. Output ONLY the summary.");
+
+        let mut summary = String::new();
+        if let Ok(mut stream) = self.turn_runner.provider.chat_stream(&msgs, None) {
+            use futures::StreamExt;
+            let first_timeout = std::time::Duration::from_secs(30);
+            let stream_timeout = std::time::Duration::from_secs(30);
+            let mut got_token = false;
+            loop {
+                let timeout = if got_token { stream_timeout } else { first_timeout };
+                match tokio::time::timeout(timeout, stream.next()).await {
+                    Ok(Some(Ok(crate::stream::StreamEvent::Delta(text)))) => {
+                        got_token = true;
+                        let clean = text
+                            .replace("<think>", "")
+                            .replace("</think>", "")
+                            .replace("<|im_start|>", "")
+                            .replace("<|im_end|>", "");
+                        summary.push_str(&clean);
+                    }
+                    Ok(Some(Ok(crate::stream::StreamEvent::Done { .. }))) => break,
+                    Ok(Some(Ok(_))) => continue,
+                    _ => break,
+                }
+            }
+        }
+        summary
     }
 
     fn finish_turn(&mut self, stop_reason: TurnStopReason) {
@@ -2174,6 +2459,36 @@ impl AgentLoop {
             self.conversation.cancel_current_turn();
         } else {
             self.conversation.turn_tracker.complete_current();
+        }
+
+        // Auto-commit edited files if enabled
+        if self.config.auto_commit
+            && !matches!(stop_reason, TurnStopReason::Error)
+            && !self.files_edited_this_turn.is_empty()
+        {
+            let wd = self
+                .turn_runner
+                .context
+                .working_dir
+                .try_read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            match git_auto_commit::auto_commit_edited_files(&wd, &self.files_edited_this_turn) {
+                git_auto_commit::AutoCommitOutcome::Committed { sha, message } => {
+                    let notice = format!("\n[auto-commit {sha}] {message}\n");
+                    self.datalog.log_model_text(&notice);
+                    let _ = self.event_tx.send(AgentEvent::TextDelta(notice));
+                }
+                git_auto_commit::AutoCommitOutcome::Failed { reason } => {
+                    let notice = format!("\n[auto-commit skipped] {reason}\n");
+                    self.datalog.log_error(&notice);
+                    let _ = self.event_tx.send(AgentEvent::TextDelta(notice));
+                }
+                git_auto_commit::AutoCommitOutcome::Skipped { reason } => {
+                    self.datalog
+                        .log_model_text(&format!("[auto-commit skipped] {reason}"));
+                }
+            }
         }
 
         // Flush datalog with final stats
@@ -2211,314 +2526,154 @@ impl AgentLoop {
 
     // change_dir → services.rs
 
-    /// Try to dispatch sub-agents for parallel multi-file editing.
-    /// Returns Some(summary_text) if dispatch succeeded, None if it should
-    /// fall back to serial subtask execution.
-    async fn try_sub_agent_dispatch(&mut self, _plan_text: &str) -> Option<String> {
-        // Sub-agent disabled: 8 次实测全败，等 Phase 4 用 fork 模式重建。
-        // 当前 fallback 到 serial subtask execution（主 agent 串行编辑）。
-        return None;
+    // try_sub_agent_dispatch → REMOVED. Fork sub-agent dispatch is now
+    // ACTIVE: the model invokes `parallel_edit_files` (see
+    // `crate::tool::parallel_edit`) when it judges parallel edit is the
+    // right move. The framework no longer parses plan text or guesses
+    // intent — eliminating ~250 lines of heuristics, ~70 hardcoded
+    // intent-keywords across two iterations of failed gate logic, and
+    // an entire class of mis-fire failures (read-only turns dispatching
+    // 6 fork sub-agents that fake edits or no-op).
+}
 
-        #[allow(unreachable_code)]
-        let wd = self
-            .turn_runner
-            .context
-            .working_dir
-            .try_read()
-            .map(|g| g.clone())
-            .ok()?;
 
-        let subtasks = &self.subtask_driver.subtasks;
-        if subtasks.len() < 2 {
-            return None;
-        }
-
-        // Bug fix tasks should NOT use sub-agents — need serial diagnosis.
-        // Only feature development (create/implement/add/beautify) benefits from parallel.
-        let task_lower = self.current_task.to_lowercase();
-        let is_bugfix = task_lower.contains("报错")
-            || task_lower.contains("错误")
-            || task_lower.contains("修复")
-            || task_lower.contains("修一下")
-            || task_lower.contains("不行")
-            || task_lower.contains("fix")
-            || task_lower.contains("error")
-            || task_lower.contains("broken")
-            || task_lower.contains("bug")
-            || task_lower.contains("还是");
-        if is_bugfix {
-            return None;
-        }
-
-        let _ = self.event_tx.send(AgentEvent::TextDelta(format!(
-            "\n\n**Dispatching {} sub-agents in parallel...**\n",
-            subtasks.len()
-        )));
-
-        // Read all target files. If any file can't be found, fall back to serial.
-        let mut tasks = Vec::new();
-        let mut all_file_contents: Vec<(String, String)> = Vec::new();
-
-        for subtask in subtasks {
-            // Try to find the file: first check direct path, then walk the tree.
-            let file_path = {
-                let direct = wd.join(&subtask.file);
-                if direct.exists() {
-                    direct
-                } else {
-                    // Walk directory tree to find the file by name
-                    match find_file_recursive(&wd, &subtask.file) {
-                        Some(p) => p,
-                        None => {
-                            let _ = self.event_tx.send(AgentEvent::TextDelta(format!(
-                                "  Cannot find {}. Falling back to serial mode.\n",
-                                subtask.file
-                            )));
-                            return None;
-                        }
-                    }
-                }
-            };
-
-            let content = match std::fs::read_to_string(&file_path) {
-                Ok(c) => c,
-                Err(_) => {
-                    let _ = self.event_tx.send(AgentEvent::TextDelta(format!(
-                        "  Cannot read {}. Falling back to serial mode.\n",
-                        subtask.file
-                    )));
-                    return None;
-                }
-            };
-
-            all_file_contents.push((file_path.to_string_lossy().to_string(), content));
-        }
-
-        // Generate sibling skeletons: compact view of other files
-        for i in 0..all_file_contents.len() {
-            let (ref file_path, ref _content) = all_file_contents[i];
-            let mut siblings = String::new();
-            for (j, (ref sib_path, ref sib_content)) in all_file_contents.iter().enumerate() {
-                if i == j {
-                    continue;
-                }
-                let short = std::path::Path::new(sib_path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| sib_path.clone());
-                // Take first 30 lines as skeleton
-                let skeleton: String = sib_content.lines().take(30).collect::<Vec<_>>().join("\n");
-                siblings.push_str(&format!("### {}\n```\n{}\n```\n\n", short, skeleton));
-            }
-
-            // Extract the task instruction for this file from the plan
-            let file_name = &subtasks[i].file;
-            let task_instr = extract_file_instruction(_plan_text, file_name);
-
-            tasks.push(sub_agent::SubAgentTask {
-                file_path: file_path.clone(),
-                file_content: all_file_contents[i].1.clone(),
-                task_instruction: task_instr,
-                contract: extract_contract(_plan_text),
-                sibling_skeletons: siblings,
-            });
-        }
-
-        // Dispatch
-        let pool = sub_agent::SubAgentPool::new(tasks);
-        let provider = self.turn_runner.provider.clone();
-        let tools = self.tool_registry.clone();
-        let config = self.config.clone();
-
-        let results = pool
-            .execute_all(provider, tools, &config, &wd, &self.event_tx)
-            .await;
-
-        // Build summary
-        let mut summary = String::from("\n**Sub-agent results:**\n");
-        let mut all_success = true;
-        for r in &results {
-            let status = if r.success { "OK" } else { "FAILED" };
-            let short = std::path::Path::new(&r.file_path)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| r.file_path.clone());
-            summary.push_str(&format!(
-                "| {} | {} | {} turns | {} |\n",
-                short, status, r.turns_used, r.summary,
-            ));
-            if !r.success {
-                all_success = false;
-                for err in &r.errors {
-                    summary.push_str(&format!("  Error: {}\n", err));
-                }
-            }
-            // Track edited files
-            if r.success {
-                let short_name = std::path::Path::new(&r.file_path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                if !self.files_edited_this_turn.contains(&short_name) {
-                    self.files_edited_this_turn.push(short_name);
-                }
-            }
-        }
-
-        if all_success {
-            summary.push_str(&format!(
-                "\nAll {} sub-agents completed successfully.\n",
-                results.len()
-            ));
-        } else {
-            let failed: Vec<_> = results.iter().filter(|r| !r.success).collect();
-            summary.push_str(&format!(
-                "\n{}/{} sub-agents failed.\n",
-                failed.len(),
-                results.len()
-            ));
-        }
-
-        // Merge verification: compile/build to catch cross-file errors.
-        // Search up to 2 levels deep for build markers (handles nested project dirs).
-        let build_cmd_and_dir = find_build_command(&wd);
-
-        if let Some((cmd, build_dir)) = build_cmd_and_dir {
-            let output = tokio::process::Command::new("sh")
-                .args(["-c", &cmd])
-                .current_dir(&build_dir)
-                .output()
-                .await;
-            if let Ok(out) = output {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let combined = format!("{}{}", stdout, stderr);
-                if !out.status.success() || combined.to_lowercase().contains("error") {
-                    let err_lines: String =
-                        combined.lines().take(10).collect::<Vec<_>>().join("\n");
-                    summary.push_str(&format!(
-                        "\n⚠ BUILD ERRORS after sub-agent merge:\n{}\nFix these errors before proceeding.\n",
-                        err_lines
-                    ));
-                } else {
-                    summary.push_str("\n✓ Build verification passed.\n");
-                }
-            }
-        }
-
-        Some(summary)
+fn track_tool_modified_files(
+    tool_name: &str,
+    bash_command: &str,
+    output: &str,
+    edited_files: &mut Vec<String>,
+) {
+    if tool_name == "bash" {
+        track_bash_modified_files(bash_command, output, edited_files);
+    } else if tool_name == "search_replace" {
+        track_search_replace_files(output, edited_files);
     }
 }
 
-/// Recursively search for a file by name under the given directory.
-/// Returns the first match. Skips hidden dirs, node_modules, target, etc.
-fn find_file_recursive(dir: &std::path::Path, file_name: &str) -> Option<std::path::PathBuf> {
-    let walker = ignore::WalkBuilder::new(dir)
-        .hidden(true) // skip hidden
-        .git_ignore(true) // respect .gitignore
-        .max_depth(Some(10))
-        .build();
+fn track_bash_modified_files(command: &str, output: &str, edited_files: &mut Vec<String>) {
+    let Some(cwd) = bash_output_cwd(output) else {
+        return;
+    };
 
-    for entry in walker {
-        if let Ok(e) = entry {
-            if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                if let Some(name) = e.path().file_name() {
-                    if name.to_string_lossy() == file_name {
-                        return Some(e.into_path());
-                    }
-                }
+    for file in rm_file_targets(command, &cwd) {
+        push_edited_file(edited_files, file);
+    }
+    for file in bash_workspace_modified_files(output, &cwd) {
+        push_edited_file(edited_files, file);
+    }
+}
+
+fn bash_output_cwd(output: &str) -> Option<PathBuf> {
+    output.lines().rev().find_map(|line| {
+        line.strip_prefix("[cwd: ")
+            .and_then(|rest| rest.strip_suffix(']'))
+            .map(PathBuf::from)
+    })
+}
+
+fn bash_workspace_modified_files(output: &str, cwd: &std::path::Path) -> Vec<String> {
+    let Some(line) = output
+        .lines()
+        .find(|line| line.starts_with("[workspace modified via bash: "))
+    else {
+        return Vec::new();
+    };
+    let Some(rest) = line.strip_prefix("[workspace modified via bash: ") else {
+        return Vec::new();
+    };
+    let changed = rest.split(". If ").next().unwrap_or(rest);
+    changed
+        .split(',')
+        .map(str::trim)
+        .filter(|file| !file.is_empty() && !file.starts_with('+'))
+        .map(|file| {
+            let path = std::path::Path::new(file);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                cwd.join(path)
             }
-        }
-    }
-    None
+            .to_string_lossy()
+            .to_string()
+        })
+        .collect()
 }
 
-/// Extract the instruction for a specific file from the plan text.
-/// Looks for lines mentioning the file name and returns them as context.
-fn extract_file_instruction(plan_text: &str, file_name: &str) -> String {
-    let mut relevant_lines = Vec::new();
-    for line in plan_text.lines() {
-        if line.contains(file_name) {
-            relevant_lines.push(line.trim().to_string());
+fn track_search_replace_files(output: &str, edited_files: &mut Vec<String>) {
+    for line in output.lines() {
+        let trimmed = line.trim_start();
+        let Some((path, _summary)) = trimmed.split_once(" (") else {
+            continue;
+        };
+        if path.is_empty() {
+            continue;
         }
-    }
-    if relevant_lines.is_empty() {
-        format!("Edit {} according to the plan.", file_name)
-    } else {
-        relevant_lines.join("\n")
+        push_edited_file(edited_files, path.to_string());
     }
 }
 
-/// Extract contract/interface information from the plan text.
-/// Looks for "Contract", "Interface", "API" sections.
-fn extract_contract(plan_text: &str) -> String {
-    let mut in_contract = false;
-    let mut contract_lines = Vec::new();
-    for line in plan_text.lines() {
-        let lower = line.to_lowercase();
-        if lower.contains("contract") || lower.contains("interface") || lower.contains("api") {
-            in_contract = true;
+fn rm_file_targets(command: &str, cwd: &std::path::Path) -> Vec<String> {
+    let tokens = shell_words(command);
+    let mut targets = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i] != "rm" {
+            i += 1;
+            continue;
         }
-        if in_contract {
-            contract_lines.push(line.to_string());
-            // Stop after a blank line following contract section
-            if line.trim().is_empty() && contract_lines.len() > 1 {
+
+        i += 1;
+        let mut rm_targets = Vec::new();
+        let mut recursive = false;
+        while i < tokens.len() {
+            let token = &tokens[i];
+            if matches!(token.as_str(), "&&" | "||" | ";" | "|") {
                 break;
             }
-        }
-    }
-    if contract_lines.is_empty() {
-        "No explicit contract defined. Follow the plan.".to_string()
-    } else {
-        contract_lines.join("\n")
-    }
-}
-
-/// LEGACY: Hardcoded build marker detection. Used only by sub-agent merge verification.
-fn find_build_command(wd: &std::path::Path) -> Option<(String, std::path::PathBuf)> {
-    let markers: &[(&str, &str)] = &[
-        ("package.json", "npm run build 2>&1 | head -30"),
-        ("Cargo.toml", "cargo check 2>&1 | tail -20"),
-        ("pom.xml", "mvn compile -q 2>&1 | tail -20"),
-        ("go.mod", "go build ./... 2>&1 | tail -20"),
-    ];
-
-    // Check wd itself first
-    for &(marker, cmd) in markers {
-        if wd.join(marker).exists() {
-            return Some((cmd.to_string(), wd.to_path_buf()));
-        }
-    }
-
-    // Check immediate subdirectories (depth 1)
-    if let Ok(entries) = std::fs::read_dir(wd) {
-        for entry in entries.flatten() {
-            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                let sub = entry.path();
-                // Skip hidden dirs, node_modules, target, etc.
-                let name = sub.file_name().unwrap_or_default().to_string_lossy();
-                if name.starts_with('.') || name == "node_modules" || name == "target" {
-                    continue;
+            if token.starts_with('-') {
+                if token.contains('r') || token.contains('R') {
+                    recursive = true;
                 }
-                for &(marker, cmd) in markers {
-                    if sub.join(marker).exists() {
-                        return Some((cmd.to_string(), sub));
-                    }
-                }
+                i += 1;
+                continue;
             }
+
+            let path = std::path::Path::new(token);
+            let full_path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                cwd.join(path)
+            };
+            rm_targets.push(full_path.to_string_lossy().to_string());
+            i += 1;
+        }
+
+        if !recursive {
+            targets.extend(rm_targets);
         }
     }
-
-    None
+    targets
 }
 
-fn short_path(path: &str) -> String {
-    let parts: Vec<&str> = path.rsplitn(3, '/').collect();
-    match parts.len() {
-        0 | 1 => path.to_string(),
-        2 => format!("{}/{}", parts[1], parts[0]),
-        _ => format!(".../{}/{}", parts[1], parts[0]),
+fn push_edited_file(edited_files: &mut Vec<String>, file: String) {
+    if !edited_files.contains(&file) {
+        edited_files.push(file);
     }
+}
+
+fn shell_words(raw: &str) -> Vec<String> {
+    raw.split_whitespace()
+        .map(|token| {
+            token.trim_matches(|c| {
+                matches!(
+                    c,
+                    '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ','
+                )
+            })
+        })
+        .filter(|token| !token.is_empty())
+        .map(|token| token.to_string())
+        .collect()
 }
 
 /// Whether a `ReloadConfig` should wipe the existing conversation history.
@@ -2795,11 +2950,14 @@ mod classifier_tests {
 
     #[test]
     fn stream_timeout_is_summarized() {
+        // public_error_message defers to ATOMCODE_SHOW_RAW_API_ERROR (raw by
+        // default), so the user-facing string can't be tested deterministically
+        // without env-var manipulation that races other parallel tests.
+        // public_error_reason covers the routing logic regardless of env state.
         assert_eq!(
             public_error_reason("Stream timeout: no event for 300s"),
             "模型响应超时"
         );
-        assert!(public_error_message("Stream timeout: no event for 300s").contains("超时"));
     }
 
     #[test]
@@ -2949,3 +3107,68 @@ mod fmt_k_tokens_tests {
         assert_eq!(fmt_k_tokens(64000), "64.0K");
     }
 }
+
+#[cfg(test)]
+mod bash_deleted_file_tracking_tests {
+    use super::{
+        bash_workspace_modified_files, rm_file_targets, track_search_replace_files,
+        track_tool_modified_files,
+    };
+    use std::path::Path;
+
+    #[test]
+    fn tracks_simple_rm_target_from_cwd() {
+        let targets = rm_file_targets("rm numbers.txt", Path::new("/tmp/project"));
+        assert_eq!(targets, vec!["/tmp/project/numbers.txt"]);
+    }
+
+    #[test]
+    fn skips_recursive_rm_targets() {
+        let targets = rm_file_targets("rm -rf dist", Path::new("/tmp/project"));
+        assert!(targets.is_empty());
+    }
+
+    #[test]
+    fn tracks_successful_bash_rm_from_output_cwd() {
+        let mut edited = Vec::new();
+        track_tool_modified_files(
+            "bash",
+            "rm numbers.txt",
+            "[elapsed: 0.0s, exit: 0]\n[cwd: /tmp/project]",
+            &mut edited,
+        );
+        assert_eq!(edited, vec!["/tmp/project/numbers.txt"]);
+    }
+
+    #[test]
+    fn tracks_workspace_modified_bash_output() {
+        let files = bash_workspace_modified_files(
+            "[workspace modified via bash: src/a.rs, /tmp/project/b.txt. If you meant to edit source, use edit_file next time]\n[cwd: /tmp/project]",
+            Path::new("/tmp/project"),
+        );
+        assert_eq!(
+            files,
+            vec![
+                "/tmp/project/src/a.rs".to_string(),
+                "/tmp/project/b.txt".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn tracks_search_replace_output_files() {
+        let mut edited = Vec::new();
+        track_search_replace_files(
+            "Replaced 'old' -> 'new': 2 replacements across 2 files.\n  /tmp/project/a.rs (1 replacements)\n  /tmp/project/b.rs (1 replacements)",
+            &mut edited,
+        );
+        assert_eq!(
+            edited,
+            vec![
+                "/tmp/project/a.rs".to_string(),
+                "/tmp/project/b.rs".to_string()
+            ]
+        );
+    }
+}
+
