@@ -34,3 +34,31 @@ pub fn create_checkpoint(working_dir: &Path) -> Option<String> {
         Some(sha)
     }
 }
+
+/// Restore a checkpoint. Returns Ok(()) on success.
+pub fn restore_checkpoint(working_dir: &Path, sha: &str) -> Result<(), String> {
+    // Check if git repo
+    let is_git = Command::new("git")
+        .args(["rev-parse", "--git-dir"])
+        .current_dir(working_dir)
+        .output()
+        .ok()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !is_git {
+        return Err("not a git repository".to_string());
+    }
+
+    let output = Command::new("git")
+        .args(["stash", "apply", "--index", sha])
+        .current_dir(working_dir)
+        .output()
+        .map_err(|e| format!("git stash apply failed: {}", e))?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(format!("git stash apply failed: {}", stderr))
+    }
+}
