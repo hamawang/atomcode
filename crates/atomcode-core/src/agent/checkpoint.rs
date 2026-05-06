@@ -56,6 +56,7 @@ impl CheckpointManager {
 
     /// Restore files from a checkpoint.
     /// Also resets git HEAD if the checkpoint has a head_sha.
+    /// Removes files that were created AFTER this checkpoint.
     pub fn restore_files(&self, turn: usize, working_dir: &Path) -> Result<()> {
         let cp_dir = self.base_dir.join(turn.to_string());
         if !cp_dir.exists() {
@@ -65,7 +66,7 @@ impl CheckpointManager {
         let meta_path = cp_dir.join("meta.json");
         let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
 
-        let files: Vec<String> = meta["files"]
+        let checkpoint_files: Vec<String> = meta["files"]
             .as_array()
             .unwrap_or(&vec![])
             .iter()
@@ -81,7 +82,7 @@ impl CheckpointManager {
         }
 
         // Restore snapshot files
-        for rel_path in &files {
+        for rel_path in &checkpoint_files {
             let src = cp_dir.join(rel_path);
             let dst = working_dir.join(rel_path);
             if src.exists() {
@@ -92,16 +93,44 @@ impl CheckpointManager {
             }
         }
 
-        // Remove files that were created AFTER this checkpoint
-        // (files in working tree but not in checkpoint and not in git at head_sha)
-        // This is handled by git reset --hard for tracked files.
-        // For untracked files created by AI, we need to check.
-        // Simple approach: if a file exists in working tree but not in checkpoint
-        // and not tracked by git at the checkpoint's HEAD, remove it.
-        // Actually, git reset --hard handles tracked files. For untracked files
-        // created by AI, we can't easily detect them without comparing.
+        // Remove files that were created AFTER this checkpoint.
+        // These are untracked files that exist now but weren't in the checkpoint
+        // and aren't tracked by git at the checkpoint's HEAD.
+        let current_files = Self::get_all_files(working_dir)?;
+        let checkpoint_set: std::collections::HashSet<&str> =
+            checkpoint_files.iter().map(|s| s.as_str()).collect();
+
+        for file in current_files {
+            if checkpoint_set.contains(file.as_str()) {
+                continue; // File was in checkpoint, keep it
+            }
+            // Check if file is tracked by git at the checkpoint's HEAD
+            let tracked = Command::new("git")
+                .args(["ls-files", "--error-unmatch", &file])
+                .current_dir(working_dir)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if !tracked {
+                // File was created after checkpoint, remove it
+                let _ = std::fs::remove_file(working_dir.join(&file));
+            }
+        }
 
         Ok(())
+    }
+
+    /// Get all files in the working directory (relative paths).
+    fn get_all_files(working_dir: &Path) -> Result<Vec<String>> {
+        let output = Command::new("git")
+            .args(["ls-files", "--cached", "--others", "--exclude-standard"])
+            .current_dir(working_dir)
+            .output()?;
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| l.to_string())
+            .collect())
     }
 
     /// Check if a checkpoint exists for the given turn.
