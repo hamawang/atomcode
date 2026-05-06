@@ -11,6 +11,30 @@ pub struct SseEvent {
     pub id: Option<String>,
 }
 
+use eventsource_stream::Eventsource;
+use futures::stream::StreamExt;
+
+pub fn parse_sse_stream<S, E>(
+    byte_stream: S,
+) -> impl Stream<Item = Result<SseEvent>> + Send + 'static
+where
+    S: Stream<Item = Result<Bytes, E>> + Send + 'static,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    byte_stream.eventsource().map(|res| match res {
+        Ok(ev) => Ok(SseEvent {
+            event: if ev.event.is_empty() {
+                "message".to_string()
+            } else {
+                ev.event
+            },
+            data: ev.data,
+            id: if ev.id.is_empty() { None } else { Some(ev.id) },
+        }),
+        Err(e) => Err(anyhow::anyhow!("SSE parse error: {}", e)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
