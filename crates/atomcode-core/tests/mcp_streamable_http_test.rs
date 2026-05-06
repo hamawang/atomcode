@@ -34,3 +34,19 @@ async fn test_json_response() {
     assert_eq!(result.protocol_version, "2024-11-05");
     assert_eq!(result.server_info.name, "mock");
 }
+
+#[tokio::test]
+async fn test_sse_response_single_event() {
+    let sse_body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sse-mock\",\"version\":\"0.1\"}}}\n\n";
+    let server = MockMcpServer::start(MockResponse::Sse(sse_body.to_string())).await;
+
+    let mut client = HttpClient::new(
+        "sse-test".to_string(),
+        server.url.clone(),
+        BTreeMap::new(),
+        Some(5_000),
+    );
+
+    let result = client.initialize().await.expect("SSE initialize should succeed");
+    assert_eq!(result.server_info.name, "sse-mock");
+}

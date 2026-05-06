@@ -160,8 +160,55 @@ impl HttpClient {
                 .result
                 .ok_or_else(|| anyhow::anyhow!("MCP response missing result"))
         } else if content_type.starts_with("text/event-stream") {
-            // SSE response path — implemented in next task.
-            bail!("SSE response handling not yet implemented");
+            // SSE response path: read events until we see the response with our id.
+            use futures::StreamExt;
+            let mut events = Box::pin(super::sse_parser::parse_sse_stream(
+                response.bytes_stream(),
+            ));
+
+            while let Some(event) = events.next().await {
+                let event = event.context("Failed reading SSE stream")?;
+                if event.event != "message" && !event.event.is_empty() {
+                    continue;
+                }
+                let msg: super::types::JsonRpcMessage = match serde_json::from_str(&event.data) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!(
+                            "[mcp] {} ignoring malformed SSE event: {}",
+                            self.server_name, e
+                        );
+                        continue;
+                    }
+                };
+                match msg {
+                    super::types::JsonRpcMessage::Response(parsed) => {
+                        if parsed.id != id {
+                            continue;
+                        }
+                        if let Some(err) = parsed.error {
+                            bail!(
+                                "MCP error {} (code {}): {}",
+                                err.message,
+                                err.code,
+                                ""
+                            );
+                        }
+                        return parsed
+                            .result
+                            .ok_or_else(|| anyhow::anyhow!("MCP response missing result"));
+                    }
+                    super::types::JsonRpcMessage::Notification(_) => {
+                        continue;
+                    }
+                }
+            }
+
+            bail!(
+                "MCP SSE stream from {} closed before response for id={}",
+                self.server_name,
+                id
+            )
         } else {
             bail!(
                 "MCP server {} returned unexpected Content-Type: {}",
