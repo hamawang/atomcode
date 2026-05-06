@@ -2141,6 +2141,16 @@ impl AgentLoop {
         let duration = self.turn_start.map(|t| t.elapsed()).unwrap_or_default();
         self.turn_start = None;
         self.phase = AgentPhase::Idle;
+
+        // Update checkpoint with current state (captures AI-made changes)
+        if let Some(ref mgr) = self.checkpoint_mgr {
+            let wd = self.turn_runner.context.working_dir.try_read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let current_turn = self.turn_counter.saturating_sub(1);
+            let _ = mgr.update(current_turn, &wd);
+        }
+
         let _ = self.event_tx.send(AgentEvent::TurnComplete {
             duration,
             total_tokens: self.turn_tokens,

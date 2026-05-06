@@ -133,6 +133,61 @@ impl CheckpointManager {
             .collect())
     }
 
+    /// Update a checkpoint with the current working tree state.
+    /// Called after a turn completes to capture AI-made changes.
+    pub fn update(&self, turn: usize, working_dir: &Path) -> Result<()> {
+        let cp_dir = self.base_dir.join(turn.to_string());
+        if !cp_dir.exists() {
+            // No checkpoint yet, create one
+            return self.create(turn, working_dir);
+        }
+
+        // Get current modified + untracked files
+        let modified = Self::get_modified_files(working_dir)?;
+        let untracked = Self::get_untracked_files(working_dir)?;
+        let mut all_files = modified;
+        all_files.extend(untracked);
+
+        // Copy each file to checkpoint (overwrite existing)
+        for rel_path in &all_files {
+            let src = working_dir.join(rel_path);
+            let dst = cp_dir.join(rel_path);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            if src.exists() {
+                std::fs::copy(&src, &dst)?;
+            }
+        }
+
+        // Update meta (keep original head_sha)
+        let meta_path = cp_dir.join("meta.json");
+        let mut meta: serde_json::Value = if meta_path.exists() {
+            serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?
+        } else {
+            serde_json::json!({})
+        };
+
+        // Merge files (don't lose files from the original checkpoint)
+        let existing_files: std::collections::HashSet<String> = meta["files"]
+            .as_array()
+            .unwrap_or(&vec![])
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect();
+        let mut merged_files: Vec<String> = existing_files.into_iter().collect();
+        for f in &all_files {
+            if !merged_files.contains(f) {
+                merged_files.push(f.clone());
+            }
+        }
+
+        meta["files"] = serde_json::json!(merged_files);
+        std::fs::write(meta_path, serde_json::to_string_pretty(&meta)?)?;
+
+        Ok(())
+    }
+
     /// Check if a checkpoint exists for the given turn.
     pub fn has_checkpoint(&self, turn: usize) -> bool {
         self.base_dir.join(turn.to_string()).join("meta.json").exists()
