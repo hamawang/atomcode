@@ -98,6 +98,14 @@ impl McpRegistry {
                         let tx = combined_tx.clone();
                         async move {
                             let name = config.name.clone();
+                            let transport_kind = match &config.config {
+                                super::config::McpTransportConfig::Stdio { .. } => "stdio",
+                                super::config::McpTransportConfig::Http { .. } => "http",
+                            };
+                            eprintln!(
+                                "[mcp] connecting server={} transport={}",
+                                name, transport_kind
+                            );
                             let mut client: Box<dyn McpClient> = match &config.config {
                                 super::config::McpTransportConfig::Stdio {
                                     command,
@@ -178,6 +186,14 @@ impl McpRegistry {
 
     /// Add a server to the registry.
     pub async fn add_server(&self, config: McpServerConfig) -> Result<()> {
+        let transport_kind = match &config.config {
+            super::config::McpTransportConfig::Stdio { .. } => "stdio",
+            super::config::McpTransportConfig::Http { .. } => "http",
+        };
+        eprintln!(
+            "[mcp] connecting server={} transport={}",
+            config.name, transport_kind
+        );
         let mut client: Box<dyn McpClient> = match &config.config {
             super::config::McpTransportConfig::Stdio {
                 command,
