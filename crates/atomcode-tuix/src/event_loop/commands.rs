@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 
 use super::{save_and_reload, LoopCtx};
-use crate::modals::{DirPicker, IssueWizard, Modal, ModelPicker, ProviderWizard, SessionPicker};
+use crate::modals::{DirPicker, IssueWizard, Modal, ModelPicker, ProviderWizard, SessionPicker, TurnPicker};
 use crate::render::{Renderer, UiLine};
 use crate::state::UiState;
 use anyhow::Result;
@@ -227,6 +227,18 @@ pub(super) fn execute_slash_command(
                 renderer.flush();
             }
         },
+        "branch" => {
+            let name = arg.trim().to_string();
+            let turns = crate::modals::turn_picker::build_turns(&ctx.current_session.messages);
+            if turns.len() < 2 {
+                renderer.render(UiLine::CommandOutput(
+                    "  Need at least 2 turns to branch. Start a conversation first.\n".into(),
+                ));
+                renderer.flush();
+            } else {
+                *active_modal = Some(Box::new(TurnPicker::open(turns, name)));
+            }
+        }
         "provider" => {
             *active_modal = Some(Box::new(ProviderWizard::MainMenu { selected: 0 }));
             renderer.render(UiLine::CommandOutput(
