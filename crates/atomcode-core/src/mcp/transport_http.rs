@@ -92,6 +92,11 @@ impl HttpClient {
             req = req.header("Accept", MCP_HTTP_ACCEPT);
         }
 
+        // Replay session id if server assigned one earlier.
+        if let Some(sid) = self.session_id.lock().await.clone() {
+            req = req.header("Mcp-Session-Id", sid);
+        }
+
         for (key, value) in &self.headers {
             req = req.header(key, value);
         }
@@ -118,23 +123,52 @@ impl HttpClient {
             );
         }
 
-        let result: super::types::JsonRpcResponse = response
-            .json()
-            .await
-            .context("Failed to parse MCP HTTP response")?;
-
-        if let Some(error) = result.error {
-            bail!(
-                "MCP error {} (code {}): {}",
-                error.message,
-                error.code,
-                ""
-            );
+        // Capture and persist Mcp-Session-Id (server may assign on any response).
+        if let Some(sid) = response
+            .headers()
+            .get("Mcp-Session-Id")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+        {
+            *self.session_id.lock().await = Some(sid);
         }
 
-        result
-            .result
-            .ok_or_else(|| anyhow::anyhow!("MCP response missing result"))
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_lowercase();
+
+        if content_type.starts_with("application/json") {
+            // Legacy JSON path — unchanged behavior.
+            let parsed: super::types::JsonRpcResponse = response
+                .json()
+                .await
+                .context("Failed to parse MCP HTTP JSON response")?;
+
+            if let Some(error) = parsed.error {
+                bail!(
+                    "MCP error {} (code {}): {}",
+                    error.message,
+                    error.code,
+                    ""
+                );
+            }
+
+            parsed
+                .result
+                .ok_or_else(|| anyhow::anyhow!("MCP response missing result"))
+        } else if content_type.starts_with("text/event-stream") {
+            // SSE response path — implemented in next task.
+            bail!("SSE response handling not yet implemented");
+        } else {
+            bail!(
+                "MCP server {} returned unexpected Content-Type: {}",
+                self.server_name,
+                if content_type.is_empty() { "(missing)" } else { &content_type }
+            )
+        }
     }
 }
 
