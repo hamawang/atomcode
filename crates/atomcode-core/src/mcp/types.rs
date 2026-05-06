@@ -30,6 +30,23 @@ pub struct JsonRpcError {
     pub message: String,
 }
 
+/// JSON-RPC notification: server-initiated message without an `id`.
+#[derive(Debug, Deserialize)]
+pub struct JsonRpcNotification {
+    pub jsonrpc: String,
+    pub method: String,
+    #[serde(default)]
+    pub params: Option<serde_json::Value>,
+}
+
+/// Either a response (has `id`) or a notification (has `method`, no `id`).
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum JsonRpcMessage {
+    Response(JsonRpcResponse),
+    Notification(JsonRpcNotification),
+}
+
 /// MCP initialize result.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,6 +140,36 @@ impl std::fmt::Display for ServerStatus {
             ServerStatus::Connected => write!(f, "connected"),
             ServerStatus::Failed(e) => write!(f, "failed: {}", e),
             ServerStatus::Disconnected => write!(f, "disconnected"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+
+    #[test]
+    fn deserialize_response() {
+        let raw = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
+        let msg: JsonRpcMessage = serde_json::from_str(raw).unwrap();
+        match msg {
+            JsonRpcMessage::Response(r) => {
+                assert_eq!(r.id, 1);
+                assert!(r.result.is_some());
+            }
+            JsonRpcMessage::Notification(_) => panic!("expected Response"),
+        }
+    }
+
+    #[test]
+    fn deserialize_notification() {
+        let raw = r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{}}"#;
+        let msg: JsonRpcMessage = serde_json::from_str(raw).unwrap();
+        match msg {
+            JsonRpcMessage::Notification(n) => {
+                assert_eq!(n.method, "notifications/tools/list_changed");
+            }
+            JsonRpcMessage::Response(_) => panic!("expected Notification"),
         }
     }
 }
