@@ -80,6 +80,8 @@ pub enum AgentCommand {
     RewindCode { turn_index: usize },
     /// Rewind only conversation to a turn (keeps code).
     RewindDialog { turn_index: usize },
+    /// Rewind both conversation and code to a checkpoint (in-place, no new session).
+    RewindBoth { turn_index: usize },
 }
 
 /// Reason the agent's turn loop stopped. Carried on TurnComplete so downstream
@@ -799,6 +801,9 @@ impl AgentLoop {
                 AgentCommand::BranchSession { name, turn_index } => {
                     // 1. Truncate conversation
                     let msg_count = self.conversation.truncate_to_turn(turn_index);
+                    // Rebuild turn_tracker to match truncated messages
+                    self.conversation.turn_tracker =
+                        crate::conversation::turn::TurnTracker::rebuild(&self.conversation.messages);
 
                     // 1b. Revert code using file-level checkpoint
                     if let Some(ref mgr) = self.checkpoint_mgr {
@@ -873,6 +878,9 @@ impl AgentLoop {
                 AgentCommand::RewindDialog { turn_index } => {
                     // Dialog-only rewind: truncate conversation, keep code as-is.
                     let msg_count = self.conversation.truncate_to_turn(turn_index);
+                    // Rebuild turn_tracker to match truncated messages
+                    self.conversation.turn_tracker =
+                        crate::conversation::turn::TurnTracker::rebuild(&self.conversation.messages);
                     let _ = self.event_tx.send(AgentEvent::Rewound {
                         turn_index,
                         scope: "dialog".to_string(),
@@ -880,6 +888,40 @@ impl AgentLoop {
                     // Also update session messages so TUI state stays consistent.
                     self.current_session.messages = self.conversation.messages.clone();
                     let _ = msg_count;
+                }
+                AgentCommand::RewindBoth { turn_index } => {
+                    // 1. Truncate conversation
+                    self.conversation.truncate_to_turn(turn_index);
+                    self.conversation.turn_tracker =
+                        crate::conversation::turn::TurnTracker::rebuild(&self.conversation.messages);
+                    self.current_session.messages = self.conversation.messages.clone();
+
+                    // 2. Restore code from checkpoint
+                    if let Some(ref mgr) = self.checkpoint_mgr {
+                        let wd = self.turn_runner.context.working_dir.read().await.clone();
+                        if let Err(e) = mgr.restore_files(turn_index, &wd) {
+                            let _ = self.event_tx.send(AgentEvent::Error(format!(
+                                "Warning: could not revert code: {}", e
+                            )));
+                        }
+                    }
+
+                    // 3. Update session on disk
+                    self.current_session.updated_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs();
+                    if let Err(e) = self.session_manager.save(&self.current_session) {
+                        let _ = self.event_tx.send(AgentEvent::Error(format!(
+                            "Failed to save session: {}", e
+                        )));
+                    }
+
+                    // 4. Notify TUI
+                    let _ = self.event_tx.send(AgentEvent::Rewound {
+                        turn_index,
+                        scope: "both".to_string(),
+                    });
                 }
                 AgentCommand::SetMessages(messages) => {
                     // Set messages from a resumed session.
