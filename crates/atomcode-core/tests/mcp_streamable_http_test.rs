@@ -89,3 +89,28 @@ async fn test_sse_response_with_notifications() {
         .expect("response after notifications should be found");
     assert_eq!(result.server_info.name, "notify");
 }
+
+#[tokio::test]
+async fn test_sse_stream_closed_no_response() {
+    // Server closes after only sending notifications — no response with our id.
+    let sse_body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/log\",\"params\":{\"msg\":\"hi\"}}\n\n";
+    let server = MockMcpServer::start(MockResponse::Sse(sse_body.to_string())).await;
+
+    let mut client = HttpClient::new(
+        "closed".to_string(),
+        server.url.clone(),
+        BTreeMap::new(),
+        Some(5_000),
+    );
+
+    let err = client
+        .initialize()
+        .await
+        .expect_err("should fail when stream closes without response");
+    let msg = format!("{:#}", err);
+    assert!(
+        msg.contains("closed before response"),
+        "expected 'closed before response' in error, got: {}",
+        msg
+    );
+}
