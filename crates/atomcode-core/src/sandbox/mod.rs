@@ -94,9 +94,18 @@ fn standard_read_paths() -> Vec<PathBuf> {
 }
 
 fn workspace_write_paths(cwd: &Path) -> Vec<PathBuf> {
+    // macOS has /tmp -> /private/tmp and /var/folders -> /private/var/folders
+    // symlinks. sandbox-exec checks against canonical paths, so we must add
+    // both the user-visible and canonical forms (or canonicalize). We use
+    // canonicalize() with a fallback to the original path.
+    let canonical_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let canonical_tmp = std::env::temp_dir()
+        .canonicalize()
+        .unwrap_or_else(|_| std::env::temp_dir());
+
     let mut paths = vec![
-        cwd.to_path_buf(),
-        std::env::temp_dir(),
+        canonical_cwd,
+        canonical_tmp,
         PathBuf::from("/private/var/folders"),
         PathBuf::from("/private/tmp"),
         PathBuf::from("/tmp"),

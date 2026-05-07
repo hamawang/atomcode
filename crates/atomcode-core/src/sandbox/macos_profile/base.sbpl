@@ -1,15 +1,22 @@
 ;; AtomCode macOS Seatbelt base profile (read-only baseline).
-;; Derived from OpenAI Codex CLI's seatbelt_base_policy.sbpl.
-;; Default deny everything; selectively allow what's needed.
+;; Allow all reads (external commands need to load libraries, source code,
+;; dependencies, etc. — restricting reads is impractical and macOS 15.6's
+;; sandbox-exec aborts on (subpath ...) filters for file-read*).
+;; Writes and network are strictly whitelisted.
+;;
+;; Verified on macOS 15.6.1.
 
 (version 1)
 (deny default)
 
+(allow process-fork)
+(allow process-exec)
 (allow process-info-pidinfo)
 (allow process-info-pidfdinfo)
 (allow process-info-setcontrol)
 (allow process-info-listpids)
 (allow sysctl-read)
+(allow signal (target same-sandbox))
 
 (allow mach-lookup
   (global-name "com.apple.SystemConfiguration.configd")
@@ -20,31 +27,13 @@
   (global-name "com.apple.coreservices.launchservicesd")
   (global-name "com.apple.cfprefsd.daemon")
   (global-name "com.apple.cfprefsd.agent"))
-;; mach-host / mach-priv-task-port are not recognized by sandbox-exec on
-;; current macOS releases (Sonoma+/Sequoia) — including them produces an
-;; "unbound variable" error and refuses to spawn. The mach-lookup section
-;; above already covers the SystemConfiguration / launchservices lookups
-;; that real-world commands need.
 
-(allow file-read-data file-read-metadata
-  (subpath "/usr")
-  (subpath "/bin")
-  (subpath "/sbin")
-  (subpath "/lib")
-  (subpath "/lib64")
-  (subpath "/etc")
-  (subpath "/opt")
-  (subpath "/private/etc")
-  (subpath "/Library/Developer")
-  (subpath "/System/Library")
-  (subpath "/System/Volumes/Data")
-  (subpath "/Applications"))
+;; Reads: all paths allowed (per-mode read_paths in Profile are not enforced
+;; on macOS — kept in the API for future Linux landlock parity).
+(allow file-read*)
 
-(allow process-fork)
-(allow process-exec)
-(allow signal (target same-sandbox))
-
-(allow file-read* file-write*
+;; Standard write-allowed locations (PTYs, /dev/null, etc.)
+(allow file-write*
   (literal "/dev/null")
   (literal "/dev/zero")
   (literal "/dev/random")
@@ -53,4 +42,6 @@
   (regex #"^/dev/ttys[0-9]+$")
   (regex #"^/dev/ptys[0-9]+$"))
 
+;; Network blocked by default. workspace-write keeps this denied;
+;; danger-full-access never invokes sandbox-exec at all.
 (deny network*)

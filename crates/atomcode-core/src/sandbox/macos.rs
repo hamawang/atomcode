@@ -17,12 +17,13 @@ impl MacosSandbox {
         let mut sbpl = String::from(SBPL_BASE);
         sbpl.push('\n');
 
-        for p in &profile.read_paths {
-            sbpl.push_str(&format!(
-                "(allow file-read-data file-read-metadata (subpath {}))\n",
-                sbpl_escape_path(p),
-            ));
-        }
+        // Note: read_paths are kept in the Profile API for cross-platform
+        // parity (Linux landlock will enforce them in PR-2), but on macOS
+        // the base.sbpl already grants all reads. macOS sandbox-exec on
+        // 15.6+ aborts when given (subpath ...) filters on file-read*, and
+        // restricting reads breaks legitimate tool startup (linker loading
+        // dyld caches, locale lookup, etc.) anyway.
+        let _ = &profile.read_paths;
 
         if !profile.write_paths.is_empty() {
             sbpl.push_str(SBPL_WORKSPACE_WRITE);
