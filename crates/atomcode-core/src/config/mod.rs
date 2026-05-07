@@ -94,6 +94,10 @@ pub struct Config {
     /// Only applies when working inside a git repository.
     #[serde(default)]
     pub auto_commit: bool,
+    /// Sandbox / approval policy. CLI flags (`--sandbox-mode`,
+    /// `--ask-for-approval`, `--yolo`) take precedence over this section.
+    #[serde(default)]
+    pub sandbox: crate::sandbox::config::SandboxConfig,
 }
 
 /// Controls the per-turn markdown datalog writer.
@@ -544,6 +548,7 @@ mod tests {
             telemetry: Default::default(),
             lsp: Default::default(),
             auto_commit: false,
+            sandbox: Default::default(),
         };
         cfg.providers.insert(
             "p".to_string(),

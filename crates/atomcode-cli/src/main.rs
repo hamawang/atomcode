@@ -436,6 +436,18 @@ struct Cli {
     #[arg(long, value_delimiter = ',', value_name = "NAMES")]
     disable_tools: Vec<String>,
 
+    /// Sandbox mode: read-only / workspace-write (default) / danger-full-access
+    #[arg(long, value_name = "MODE")]
+    pub sandbox_mode: Option<String>,
+
+    /// Approval policy: untrusted / on-failure / on-request (default) / never
+    #[arg(long, value_name = "POLICY")]
+    pub ask_for_approval: Option<String>,
+
+    /// Disable sandbox AND skip all approvals (= danger-full-access + never)
+    #[arg(long, short = 'y')]
+    pub yolo: bool,
+
     /// Disable telemetry for this invocation.
     #[arg(long = "no-telemetry", default_value_t = false, global = true)]
     pub no_telemetry: bool,
@@ -848,6 +860,7 @@ async fn run() -> Result<i32> {
                 telemetry: Default::default(),
                 lsp: Default::default(),
                 auto_commit: false,
+                sandbox: Default::default(),
             }
         })
     } else {
@@ -863,6 +876,7 @@ async fn run() -> Result<i32> {
             telemetry: Default::default(),
             lsp: Default::default(),
             auto_commit: false,
+            sandbox: Default::default(),
         }
     };
 
@@ -1065,10 +1079,53 @@ async fn run() -> Result<i32> {
         tool_registry.register_sync(Box::new(DiagnosticsTool));
     }
 
+    // Resolve sandbox mode + approval policy. Precedence: --yolo > explicit
+    // CLI flag > config.sandbox section. CLI flags use kebab-case strings to
+    // match the user-facing docs and config.toml serialization.
+    use atomcode_core::sandbox::{ApprovalPolicy, SandboxMode};
+    let sandbox_mode = if cli.yolo {
+        SandboxMode::DangerFullAccess
+    } else if let Some(s) = cli.sandbox_mode.as_deref() {
+        match s {
+            "read-only" => SandboxMode::ReadOnly,
+            "workspace-write" => SandboxMode::WorkspaceWrite,
+            "danger-full-access" => SandboxMode::DangerFullAccess,
+            other => anyhow::bail!(
+                "invalid --sandbox-mode '{}'; expected read-only / workspace-write / danger-full-access",
+                other
+            ),
+        }
+    } else {
+        config.sandbox.mode
+    };
+
+    let approval_policy = if cli.yolo {
+        ApprovalPolicy::Never
+    } else if let Some(s) = cli.ask_for_approval.as_deref() {
+        match s {
+            "untrusted" => ApprovalPolicy::Untrusted,
+            "on-failure" => ApprovalPolicy::OnFailure,
+            "on-request" => ApprovalPolicy::OnRequest,
+            "never" => ApprovalPolicy::Never,
+            other => anyhow::bail!(
+                "invalid --ask-for-approval '{}'; expected untrusted / on-failure / on-request / never",
+                other
+            ),
+        }
+    } else {
+        config.sandbox.approval_policy
+    };
+
+    let sandbox_arc: std::sync::Arc<dyn atomcode_core::sandbox::Sandbox> =
+        std::sync::Arc::from(atomcode_core::sandbox::build(sandbox_mode));
+
     // Pass the already-initialized telemetry handle into ToolContext.
     let mut tool_context =
         ToolContext::with_telemetry(working_dir.clone(), "default", telemetry.clone());
     tool_context.lsp = lsp_manager;
+    tool_context.sandbox = sandbox_arc;
+    tool_context.sandbox_mode = sandbox_mode;
+    tool_context.approval_policy = approval_policy;
 
     // Auto-continue the latest session for this working directory.
     // Same behavior as Claude Code: re-entering a project resumes where you left off.
@@ -1672,6 +1729,7 @@ fn run_codingplan_core(
             telemetry: Default::default(),
             lsp: Default::default(),
             auto_commit: false,
+            sandbox: Default::default(),
         },
     };
 
