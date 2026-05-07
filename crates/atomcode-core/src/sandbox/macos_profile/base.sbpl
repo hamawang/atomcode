@@ -20,8 +20,11 @@
   (global-name "com.apple.coreservices.launchservicesd")
   (global-name "com.apple.cfprefsd.daemon")
   (global-name "com.apple.cfprefsd.agent"))
-(allow mach-host)
-(allow mach-priv-task-port)
+;; mach-host / mach-priv-task-port are not recognized by sandbox-exec on
+;; current macOS releases (Sonoma+/Sequoia) — including them produces an
+;; "unbound variable" error and refuses to spawn. The mach-lookup section
+;; above already covers the SystemConfiguration / launchservices lookups
+;; that real-world commands need.
 
 (allow file-read-data file-read-metadata
   (subpath "/usr")

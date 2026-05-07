@@ -328,60 +328,89 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
 
     let wd = ctx.working_dir.read().await.clone();
 
-    // Platform-aware shell: cmd.exe on Windows, bash on Unix
+    // Platform-aware shell: cmd.exe on Windows, bash on Unix.
+    // Build the Command with program/args/cwd, then hand it to the sandbox
+    // wrapper, then attach stdio and pre_exec on the (possibly rewritten)
+    // wrapper command. Keeping this order is intentional: macos seatbelt's
+    // `wrap` rebuilds the Command around `sandbox-exec`, so any stdio /
+    // pre_exec set before wrap would be discarded.
     #[cfg(target_os = "windows")]
-    let mut child = Command::new("cmd.exe")
-        .args(&["/C", &parsed.command])
-        .current_dir(&wd)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
+    let cmd = {
+        let mut c = Command::new("cmd.exe");
+        c.args(&["/C", &parsed.command]).current_dir(&wd);
+        c
+    };
 
     #[cfg(not(target_os = "windows"))]
-    let mut child = {
-        let mut cmd = Command::new("bash");
-        cmd.arg("-c")
-            .arg(&parsed.command)
-            .current_dir(&wd)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        // Detach child from the controlling terminal so neither it nor any
-        // grandchild (ssh, git credential helpers, server-side hook output
-        // rendered by git) can write directly to /dev/tty.  Without this,
-        // programs that open /dev/tty bypass our piped stdout/stderr and
-        // scribble ANSI escape sequences onto the TUI — producing artifacts
-        // like the [PASSED] box from AtomGit push hooks.
-        unsafe {
-            cmd.pre_exec(|| {
-                extern "C" {
-                    fn setsid() -> i32;
-                    fn open(path: *const u8, oflag: i32) -> i32;
-                    fn close(fd: i32) -> i32;
-                    fn ioctl(fd: i32, request: u64, ...) -> i32;
-                }
-                // Create a new session — detaches from the controlling
-                // terminal so /dev/tty opens fail.
-                setsid();
-                // Belt-and-suspenders: also try to explicitly detach using
-                // TIOCNOTTY, which works even when setsid alone doesn't
-                // fully sever the connection on some macOS versions.
-                const O_RDWR: i32 = 2;
-                #[cfg(target_os = "macos")]
-                const TIOCNOTTY: u64 = 0x20007471;
-                #[cfg(not(target_os = "macos"))]
-                const TIOCNOTTY: u64 = 0x5422;
-                let tty_fd = open(b"/dev/tty\0".as_ptr(), O_RDWR);
-                if tty_fd >= 0 {
-                    ioctl(tty_fd, TIOCNOTTY);
-                    close(tty_fd);
-                }
-                Ok(())
+    let cmd = {
+        let mut c = Command::new("bash");
+        c.arg("-c").arg(&parsed.command).current_dir(&wd);
+        c
+    };
+
+    // Sandbox wrap. On Linux this returns an error (PR-2 stub) — surface a
+    // user-actionable message instead of bubbling up an opaque anyhow error.
+    let profile = crate::sandbox::Profile::from_mode(ctx.sandbox_mode, &wd);
+    let mut cmd = match ctx.sandbox.wrap(cmd, &profile) {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(ToolResult {
+                call_id: ctx.current_call_id.clone().unwrap_or_default(),
+                output: format!(
+                    "Sandbox unavailable: {}\n\nRe-run with --sandbox-mode danger-full-access to bypass.",
+                    e
+                ),
+                success: false,
             });
         }
-        cmd.spawn()?
     };
+
+    // Attach stdio after wrapping so they apply to whichever Command (raw or
+    // sandbox-exec wrapper) actually gets spawned.
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    // Detach child from the controlling terminal so neither it nor any
+    // grandchild (ssh, git credential helpers, server-side hook output
+    // rendered by git) can write directly to /dev/tty.  Without this,
+    // programs that open /dev/tty bypass our piped stdout/stderr and
+    // scribble ANSI escape sequences onto the TUI — producing artifacts
+    // like the [PASSED] box from AtomGit push hooks.
+    //
+    // Note: when running under sandbox-exec (macOS sandbox modes), the
+    // pre_exec runs inside the sandbox and ioctl(TIOCNOTTY) may be denied.
+    // setsid() should still succeed and is usually sufficient on its own.
+    #[cfg(not(target_os = "windows"))]
+    unsafe {
+        cmd.pre_exec(|| {
+            extern "C" {
+                fn setsid() -> i32;
+                fn open(path: *const u8, oflag: i32) -> i32;
+                fn close(fd: i32) -> i32;
+                fn ioctl(fd: i32, request: u64, ...) -> i32;
+            }
+            // Create a new session — detaches from the controlling
+            // terminal so /dev/tty opens fail.
+            setsid();
+            // Belt-and-suspenders: also try to explicitly detach using
+            // TIOCNOTTY, which works even when setsid alone doesn't
+            // fully sever the connection on some macOS versions.
+            const O_RDWR: i32 = 2;
+            #[cfg(target_os = "macos")]
+            const TIOCNOTTY: u64 = 0x20007471;
+            #[cfg(not(target_os = "macos"))]
+            const TIOCNOTTY: u64 = 0x5422;
+            let tty_fd = open(b"/dev/tty\0".as_ptr(), O_RDWR);
+            if tty_fd >= 0 {
+                ioctl(tty_fd, TIOCNOTTY);
+                close(tty_fd);
+            }
+            Ok(())
+        });
+    }
+
+    let mut child = cmd.spawn()?;
 
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
@@ -502,6 +531,24 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
 
     match result {
         Ok(Some((success, code))) => {
+            // Sandbox denial detection: surface a clear, actionable error
+            // instead of an opaque non-zero exit. Only applies when the
+            // command actually failed AND the stderr matches sandbox-deny
+            // signatures (Sandbox: deny / Operation not permitted / exit 153).
+            if !success
+                && crate::sandbox::is_sandbox_denial(&stderr_str, code)
+            {
+                let elapsed_marker = format_exit_marker(elapsed_secs, code);
+                return Ok(ToolResult {
+                    call_id: ctx.current_call_id.clone().unwrap_or_default(),
+                    output: format!(
+                        "{}\nSandbox denied this command (mode: {:?}).\nstderr:\n{}\n\nOptions:\n  1. Re-run with --sandbox-mode danger-full-access\n  2. Re-run with --ask-for-approval on-failure",
+                        elapsed_marker, ctx.sandbox_mode, stderr_str
+                    ),
+                    success: false,
+                });
+            }
+
             let mut combined = format_output(&stdout_str, &stderr_str);
             // For background/pkill commands: non-empty output = success
             let effective_success =

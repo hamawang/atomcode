@@ -700,6 +700,14 @@ pub struct ToolContext {
     pub event_tx: Option<Arc<tokio::sync::mpsc::UnboundedSender<crate::turn::event::TurnEvent>>>,
     /// Current tool call ID for event correlation.
     pub current_call_id: Option<String>,
+    /// OS-level sandbox impl for the current platform.
+    pub sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox>,
+
+    /// Active sandbox mode (read-only / workspace-write / danger-full-access).
+    pub sandbox_mode: crate::sandbox::SandboxMode,
+
+    /// Approval policy (untrusted / on-failure / on-request / never).
+    pub approval_policy: crate::sandbox::ApprovalPolicy,
 }
 
 impl ToolContext {
@@ -733,6 +741,14 @@ impl ToolContext {
             lsp: None,
             event_tx: None,
             current_call_id: None,
+            // Default to a noop sandbox here so test fixtures and sub-agents
+            // (which inherit the parent process's permissions) don't get
+            // wrapped in sandbox-exec by accident. The CLI overrides this
+            // when --sandbox-mode is set or when the resolved policy from
+            // config requests OS-level enforcement; see crates/atomcode-cli.
+            sandbox: std::sync::Arc::from(crate::sandbox::build(crate::sandbox::SandboxMode::DangerFullAccess)),
+            sandbox_mode: crate::sandbox::SandboxMode::DangerFullAccess,
+            approval_policy: crate::sandbox::ApprovalPolicy::default(),
         }
     }
 
@@ -744,6 +760,9 @@ impl ToolContext {
         ctx.graph = self.graph.clone();
         ctx.telemetry = self.telemetry.clone();
         ctx.lsp = self.lsp.clone();
+        ctx.sandbox = std::sync::Arc::clone(&self.sandbox);
+        ctx.sandbox_mode = self.sandbox_mode;
+        ctx.approval_policy = self.approval_policy;
         ctx
     }
 
