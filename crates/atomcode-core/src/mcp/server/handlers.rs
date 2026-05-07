@@ -21,7 +21,7 @@ const ALLOWED_TOOLS: &[&str] = &[
     "trace_callees",
     "trace_chain",
     "blast_radius",
-    "file_deps",
+    "file_dependencies",
     "diagnostics",
 ];
 

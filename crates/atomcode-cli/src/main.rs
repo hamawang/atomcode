@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
+mod mcp_server_cmd;
 mod telemetry_cmd;
 
 use atomcode_core::agent::{AgentCommand, AgentEvent, AgentLoop};
@@ -166,6 +167,7 @@ fn should_try_sync_upgrade() -> bool {
                 | "upgrade"
                 | "rollback"
                 | "mcp"
+                | "mcp-server"
                 | "telemetry"
                 | "--version"
                 | "-V"
@@ -476,6 +478,12 @@ enum Commands {
         #[arg(long, default_value = "13456")]
         port: u16,
     },
+    /// Run as an MCP server over stdio (for IDE integration)
+    McpServer {
+        /// Working directory for the project
+        #[arg(long, default_value = ".")]
+        cwd: PathBuf,
+    },
     /// Telemetry controls
     Telemetry {
         #[command(subcommand)]
@@ -773,6 +781,15 @@ async fn run() -> Result<i32> {
                         return Ok(1);
                     }
                 }
+            }
+            Commands::McpServer { cwd } => {
+                HEADLESS_MODE.store(true, Ordering::Relaxed);
+                let cwd = if cwd == PathBuf::from(".") {
+                    std::env::current_dir().context("failed to get current dir")?
+                } else {
+                    cwd.canonicalize().unwrap_or(cwd)
+                };
+                return mcp_server_cmd::run(cwd).await.map(|_| 0);
             }
             Commands::Daemon { port } => {
                 HEADLESS_MODE.store(true, Ordering::Relaxed);
@@ -1520,6 +1537,9 @@ async fn handle_command(cmd: Commands) -> Result<()> {
         }
         Commands::Telemetry { .. } => {
             unreachable!("Telemetry is handled inline in run() before handle_command")
+        }
+        Commands::McpServer { .. } => {
+            unreachable!("McpServer is handled inline in run() before handle_command")
         }
         Commands::Daemon { .. } => {
             unreachable!("Daemon is handled inline in run() before handle_command")
