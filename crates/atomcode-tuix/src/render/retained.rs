@@ -395,11 +395,27 @@ impl<W: Write + Send> RetainedRenderer<W> {
         // commands) from producing hundreds of terminal lines.
         // This is a rendering safeguard only — the actual command
         // execution uses the original, untruncated arguments.
-        let body_str = truncate_body_str(&body_str, 500);
-        // Remove previously rendered inflight tool rows.
+        let body_str = truncate_body_str(&body_str, 200);
+
+        // Remove previously rendered inflight tool rows
+        // this does NOT erase terminal lines
         let remove = self.inflight_tool_rows.min(self.body_lines.len());
         self.body_lines.truncate(self.body_lines.len() - remove);
-        self.inflight_tool_rows = 0;
+        // this is so unnecessary
+        // it gets updated in the end anyway
+        // self.inflight_tool_rows = 0;
+
+        // Now erase terminal lines
+        if self.inflight_tool_rows > 0
+        {
+            let seq = format!(
+                "\x1b[{};1H\x1b[{}T",
+                self.body_bottom_row(),
+                self.inflight_tool_rows
+            );
+            let _ = self.out.write_all(seq.as_bytes());
+        }
+
         let before = self.body_lines.len();
         self.push_body_prefixed(
             &format!("{} ", icon),
@@ -1084,25 +1100,33 @@ impl<W: Write + Send> RetainedRenderer<W> {
             };
             // Safety cap: prevent degenerate bodies (e.g. multi-KB bash
             // commands) from producing hundreds of terminal lines.
-            let body_str = truncate_body_str(&body_str, 500);
+            let body_str = truncate_body_str(&body_str, 200);
             // Clear any previously rendered inflight tool rows so
             // push_body_prefixed appends fresh committed lines.
             self.live_spinner_active = false;
             let remove = self.inflight_tool_rows.min(self.body_lines.len());
             self.body_lines.truncate(self.body_lines.len() - remove);
-            self.inflight_tool_rows = 0;
-            self.ensure_scroll_region();
-            let bottom = self.body_bottom_row();
-            if bottom > 0 {
-                let seq = format!("\x1b[{};1H\x1b[K", bottom);
+            // Erase tool lines
+            // idk if this is necessary
+            // self.ensure_scroll_region();
+            {
+                let seq = format!(
+                    "\x1b[{};1H\x1b[{}T",
+                    self.body_bottom_row(),
+                    self.inflight_tool_rows
+                );
                 let _ = self.out.write_all(seq.as_bytes());
             }
+
             self.push_body_prefixed(
                 "\u{25b8} ",
                 &self.style_for(Role::Muted),
                 &body_str,
                 &self.style_bold(Role::ToolName),
             );
+
+            self.inflight_tool_rows = 0;
+            self.inflight_tool = None;
         }
     }
 
