@@ -1,0 +1,53 @@
+;; AtomCode macOS Seatbelt base profile (read-only baseline).
+;; Derived from OpenAI Codex CLI's seatbelt_base_policy.sbpl.
+;; Default deny everything; selectively allow what's needed.
+
+(version 1)
+(deny default)
+
+(allow process-info-pidinfo)
+(allow process-info-pidfdinfo)
+(allow process-info-setcontrol)
+(allow process-info-listpids)
+(allow sysctl-read)
+
+(allow mach-lookup
+  (global-name "com.apple.SystemConfiguration.configd")
+  (global-name "com.apple.lsd.mapdb")
+  (global-name "com.apple.lsd.modifydb")
+  (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.distributed_notifications.api-v1")
+  (global-name "com.apple.coreservices.launchservicesd")
+  (global-name "com.apple.cfprefsd.daemon")
+  (global-name "com.apple.cfprefsd.agent"))
+(allow mach-host)
+(allow mach-priv-task-port)
+
+(allow file-read-data file-read-metadata
+  (subpath "/usr")
+  (subpath "/bin")
+  (subpath "/sbin")
+  (subpath "/lib")
+  (subpath "/lib64")
+  (subpath "/etc")
+  (subpath "/opt")
+  (subpath "/private/etc")
+  (subpath "/Library/Developer")
+  (subpath "/System/Library")
+  (subpath "/System/Volumes/Data")
+  (subpath "/Applications"))
+
+(allow process-fork)
+(allow process-exec)
+(allow signal (target same-sandbox))
+
+(allow file-read* file-write*
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/random")
+  (literal "/dev/urandom")
+  (literal "/dev/tty")
+  (regex #"^/dev/ttys[0-9]+$")
+  (regex #"^/dev/ptys[0-9]+$"))
+
+(deny network*)
