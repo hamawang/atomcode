@@ -201,16 +201,19 @@ pub(crate) async fn codingplan_status() -> impl IntoResponse {
     };
 
     if logged_in {
-        let remote_result = tokio::task::spawn_blocking(move || {
-            let client = Client::from_stored_auth()?;
-            let status = client.status();
-            let model_count = client.list_models().map(|m| m.len());
-            Ok::<_, anyhow::Error>((status, model_count))
-        })
+        let remote_result = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            tokio::task::spawn_blocking(move || {
+                let client = Client::from_stored_auth()?;
+                let status = client.status();
+                let model_count = client.list_models().map(|m| m.len());
+                Ok::<_, anyhow::Error>((status, model_count))
+            }),
+        )
         .await;
 
         match remote_result {
-            Ok(Ok((status_result, model_count_result))) => {
+            Ok(Ok(Ok((status_result, model_count_result)))) => {
                 remote_status = match status_result {
                     Ok(status) => StepInfo {
                         status: "ok".to_string(),
@@ -232,7 +235,7 @@ pub(crate) async fn codingplan_status() -> impl IntoResponse {
                     },
                 };
             }
-            Ok(Err(e)) => {
+            Ok(Ok(Err(e))) => {
                 remote_status = StepInfo {
                     status: "error".to_string(),
                     message: format!("{:#}", e),
@@ -242,7 +245,7 @@ pub(crate) async fn codingplan_status() -> impl IntoResponse {
                     message: "unable to build CodingPlan client".to_string(),
                 };
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 remote_status = StepInfo {
                     status: "error".to_string(),
                     message: format!("status task failed: {:#}", e),
@@ -250,6 +253,16 @@ pub(crate) async fn codingplan_status() -> impl IntoResponse {
                 models = StepInfo {
                     status: "error".to_string(),
                     message: "status task failed".to_string(),
+                };
+            }
+            Err(_) => {
+                remote_status = StepInfo {
+                    status: "timeout".to_string(),
+                    message: "status request timed out".to_string(),
+                };
+                models = StepInfo {
+                    status: "timeout".to_string(),
+                    message: "model list request timed out".to_string(),
                 };
             }
         }

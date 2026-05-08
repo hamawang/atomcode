@@ -30,9 +30,9 @@ use atomcode_core::conversation::Conversation;
 use atomcode_core::lsp::manager::build_lsp_manager;
 use atomcode_core::mcp::{register_mcp_tools, McpRegistry};
 use atomcode_core::provider;
-use atomcode_core::tool::resolve_workspace_path;
 use atomcode_core::session::{Session, SessionId, SessionManager, SessionMeta};
 use atomcode_core::tool::diagnostics::DiagnosticsTool;
+use atomcode_core::tool::resolve_workspace_path;
 use atomcode_core::tool::{ToolContext, ToolRegistry};
 use atomcode_core::turn::event::{TurnEvent, TurnResult};
 use atomcode_core::turn::permission::{AutoPermissionDecider, AutoPermissionMode};
@@ -1214,11 +1214,15 @@ async fn create_session(
 /// POST /handoff - Create an AtomCode session from mobile/client task context.
 async fn create_handoff_session(
     State(state): State<AppState>,
-    Json(req): Json<HandoffRequest>,
+    Json(mut req): Json<HandoffRequest>,
 ) -> impl IntoResponse {
     if req.task.trim().is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "handoff task cannot be empty").into_response();
     }
+    if let Err(msg) = validate_handoff_url(&req.return_url) {
+        return json_error(StatusCode::BAD_REQUEST, msg).into_response();
+    }
+    req.return_url = normalize_optional_text(req.return_url);
 
     let project_root = {
         let project = state.project.read().await;
@@ -1230,7 +1234,9 @@ async fn create_handoff_session(
             let raw = dir.to_string_lossy().to_string();
             match resolve_workspace_path(&raw, &project_root) {
                 Ok(path) => path,
-                Err(e) => return json_error(StatusCode::BAD_REQUEST, format!("{:#}", e)).into_response(),
+                Err(e) => {
+                    return json_error(StatusCode::BAD_REQUEST, format!("{:#}", e)).into_response()
+                }
             }
         }
         None => project_root,
@@ -1276,7 +1282,12 @@ async fn create_handoff_session(
 }
 
 /// GET /handoff - Preview a mobile/manual handoff link without creating a session.
-async fn preview_handoff(Query(query): Query<HandoffPreviewQuery>) -> impl IntoResponse {
+async fn preview_handoff(Query(mut query): Query<HandoffPreviewQuery>) -> impl IntoResponse {
+    if let Err(msg) = validate_handoff_url(&query.return_url) {
+        return json_error(StatusCode::BAD_REQUEST, msg).into_response();
+    }
+    query.return_url = normalize_optional_text(query.return_url);
+
     let auth_info = atomcode_core::auth::get_stored_auth();
     let atomcode_username = auth_info.as_ref().map(|a| a.user.username.clone());
     let has_task = query
@@ -1314,6 +1325,7 @@ async fn preview_handoff(Query(query): Query<HandoffPreviewQuery>) -> impl IntoR
         atomcode_username,
         next: "POST /handoff with JSON HandoffRequest to create a persisted session".to_string(),
     })
+    .into_response()
 }
 
 fn handoff_title(req: &HandoffRequest) -> String {
@@ -1363,6 +1375,35 @@ fn push_optional_line(lines: &mut Vec<String>, label: &str, value: &Option<Strin
     if let Some(v) = value.as_ref().filter(|v| !v.trim().is_empty()) {
         lines.push(format!("{}: {}", label, v.trim()));
     }
+}
+
+fn normalize_optional_text(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn validate_handoff_url(value: &Option<String>) -> Result<(), String> {
+    let Some(url) = value.as_ref().map(|v| v.trim()).filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https://gitcode.com/")
+        || lower.starts_with("https://atomgit.com/")
+        || lower == "https://gitcode.com"
+        || lower == "https://atomgit.com"
+        || lower.starts_with("http://localhost/")
+        || lower.starts_with("http://localhost:")
+        || lower == "http://localhost"
+        || lower.starts_with("http://127.0.0.1/")
+        || lower.starts_with("http://127.0.0.1:")
+        || lower == "http://127.0.0.1"
+        || lower.starts_with("atomgit://")
+        || lower.starts_with("gitcode://")
+    {
+        return Ok(());
+    }
+    Err("Unsupported handoff return_url scheme".to_string())
 }
 
 /// Search sessions by name across all projects

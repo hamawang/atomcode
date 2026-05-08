@@ -92,9 +92,12 @@ pub(crate) async fn auth_status() -> impl IntoResponse {
     match auth::get_stored_auth() {
         Some(info) => {
             let has_refresh = info.refresh_token.is_some();
-            let expires_at = info.expires_in.map(|v| info.created_at + v);
+            let expires_at = info.expires_in.and_then(|v| info.created_at.checked_add(v));
             let now = current_unix_secs();
-            let token_expiring = expires_at.map(|v| now >= v - 300).unwrap_or(false);
+            let token_expiring = match (expires_at, now) {
+                (Some(expires_at), Some(now)) => now >= expires_at.saturating_sub(300),
+                _ => false,
+            };
             Json(AuthStatusResponse {
                 logged_in: true,
                 auth_path: auth_path_str,
@@ -141,11 +144,11 @@ pub(crate) async fn auth_status() -> impl IntoResponse {
     }
 }
 
-fn current_unix_secs() -> i64 {
+fn current_unix_secs() -> Option<i64> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
+        .ok()
+        .map(|d| d.as_secs() as i64)
 }
 
 /// POST /auth/login/start - Starts OAuth login and returns URL + login_id.
