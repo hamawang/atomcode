@@ -30,6 +30,7 @@ use atomcode_core::conversation::Conversation;
 use atomcode_core::lsp::manager::build_lsp_manager;
 use atomcode_core::mcp::{register_mcp_tools, McpRegistry};
 use atomcode_core::provider;
+use atomcode_core::tool::resolve_workspace_path;
 use atomcode_core::session::{Session, SessionId, SessionManager, SessionMeta};
 use atomcode_core::tool::diagnostics::DiagnosticsTool;
 use atomcode_core::tool::{ToolContext, ToolRegistry};
@@ -1219,12 +1220,20 @@ async fn create_handoff_session(
         return json_error(StatusCode::BAD_REQUEST, "handoff task cannot be empty").into_response();
     }
 
+    let project_root = {
+        let project = state.project.read().await;
+        project.working_dir.clone()
+    };
+
     let working_dir = match req.working_dir.clone() {
-        Some(dir) => dir,
-        None => {
-            let project = state.project.read().await;
-            project.working_dir.clone()
+        Some(dir) => {
+            let raw = dir.to_string_lossy().to_string();
+            match resolve_workspace_path(&raw, &project_root) {
+                Ok(path) => path,
+                Err(e) => return json_error(StatusCode::BAD_REQUEST, format!("{:#}", e)).into_response(),
+            }
         }
+        None => project_root,
     };
 
     if !working_dir.exists() {
