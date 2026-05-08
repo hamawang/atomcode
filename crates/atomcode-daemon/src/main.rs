@@ -1387,23 +1387,55 @@ fn validate_handoff_url(value: &Option<String>) -> Result<(), String> {
     let Some(url) = value.as_ref().map(|v| v.trim()).filter(|v| !v.is_empty()) else {
         return Ok(());
     };
-    let lower = url.to_ascii_lowercase();
-    if lower.starts_with("https://gitcode.com/")
-        || lower.starts_with("https://atomgit.com/")
-        || lower == "https://gitcode.com"
-        || lower == "https://atomgit.com"
-        || lower.starts_with("http://localhost/")
-        || lower.starts_with("http://localhost:")
-        || lower == "http://localhost"
-        || lower.starts_with("http://127.0.0.1/")
-        || lower.starts_with("http://127.0.0.1:")
-        || lower == "http://127.0.0.1"
-        || lower.starts_with("atomgit://")
-        || lower.starts_with("gitcode://")
-    {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err("Unsupported handoff return_url scheme".to_string());
+    };
+
+    let scheme = scheme.to_ascii_lowercase();
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Err("Unsupported handoff return_url scheme".to_string());
+    }
+
+    if scheme == "atomgit" || scheme == "gitcode" {
+        if rest.contains('@') {
+            return Err("Unsupported handoff return_url scheme".to_string());
+        }
         return Ok(());
     }
-    Err("Unsupported handoff return_url scheme".to_string())
+
+    if scheme != "https" && scheme != "http" {
+        return Err("Unsupported handoff return_url scheme".to_string());
+    }
+
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return Err("Unsupported handoff return_url scheme".to_string());
+    }
+
+    let host = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority)
+        .rsplit_once(':')
+        .map(|(host, port)| {
+            if port.chars().all(|c| c.is_ascii_digit()) {
+                host
+            } else {
+                authority
+            }
+        })
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+
+    match (scheme.as_str(), host.as_str()) {
+        ("https", "gitcode.com") => Ok(()),
+        ("https", "atomgit.com") => Ok(()),
+        ("http", "localhost") => Ok(()),
+        ("http", "127.0.0.1") => Ok(()),
+        _ => Err("Unsupported handoff return_url scheme".to_string()),
+    }
 }
 
 /// Search sessions by name across all projects
@@ -2757,5 +2789,43 @@ mod tests {
         assert!(prompt.contains("Comment draft: Looks good"));
         assert!(prompt.contains("- Opened pull request #42"));
         assert!(prompt.contains("verify changes"));
+    }
+
+    #[test]
+    fn handoff_url_allows_known_hosts_and_deep_links() {
+        for url in [
+            "https://gitcode.com",
+            "https://gitcode.com/",
+            "https://gitcode.com/XiaYuanOwO/atomcode",
+            "https://atomgit.com",
+            "https://atomgit.com/atomgit_atomcode/atomcode",
+            "http://localhost:13456/handoff",
+            "http://127.0.0.1:13456/handoff",
+            "atomgit://pulls/42",
+            "gitcode://repo/XiaYuanOwO/atomcode",
+        ] {
+            assert!(
+                validate_handoff_url(&Some(url.to_string())).is_ok(),
+                "expected allowed url: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn handoff_url_rejects_prefix_bypass_hosts() {
+        for url in [
+            "https://gitcode.com.evil.example",
+            "https://atomgit.com.evil.example",
+            "https://gitcode.com@evil.example",
+            "https://atomgit.com@evil.example",
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "https://evil.example/gitcode.com",
+        ] {
+            assert!(
+                validate_handoff_url(&Some(url.to_string())).is_err(),
+                "expected rejected url: {url}"
+            );
+        }
     }
 }
