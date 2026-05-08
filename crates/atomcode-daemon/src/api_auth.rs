@@ -10,6 +10,8 @@ use atomcode_core::auth;
 
 use crate::{api_config::cleanup_expired_sessions, json_error, AppState, LoginSessionEntry};
 
+const AUTH_PROVIDER: &str = "atomgit";
+
 pub(crate) enum LoginPollStep {
     Pending,
     Authorized(auth::UserInfo),
@@ -93,10 +95,10 @@ pub(crate) async fn auth_status() -> impl IntoResponse {
             let expires_at = info.expires_in.map(|v| info.created_at + v);
             let now = current_unix_secs();
             let token_expiring = expires_at.map(|v| now >= v - 300).unwrap_or(false);
-            Json(AuthStatusResponse {
+                Json(AuthStatusResponse {
                 logged_in: true,
                 auth_path: auth_path_str,
-                provider: "atomgit".to_string(),
+                provider: AUTH_PROVIDER.to_string(),
                 account_id: Some(info.user.id.clone()),
                 username: Some(info.user.username.clone()),
                 user: Some(info.user),
@@ -122,7 +124,7 @@ pub(crate) async fn auth_status() -> impl IntoResponse {
         None => Json(AuthStatusResponse {
             logged_in: false,
             auth_path: auth_path_str,
-            provider: "atomgit".to_string(),
+            provider: AUTH_PROVIDER.to_string(),
             account_id: None,
             username: None,
             user: None,
