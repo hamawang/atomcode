@@ -309,8 +309,8 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ projectHash, sessionId, s
         setStreamMessage(prev => prev + chunk);
         streamContentRef.current += chunk;
         break;
-      case 'thinking':
-        const thinkingChunk = event.content || event.thinking || '';
+      case 'reasoning':
+        const thinkingChunk = event.content || event.reasoning || '';
         streamThinkingRef.current += thinkingChunk;
         setStreamThinking(prev => prev + thinkingChunk);
         break;

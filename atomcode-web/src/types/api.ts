@@ -138,7 +138,7 @@ export interface ChatEvent {
   tool_calls?: number;
   message?: string;
   // thinking/reasoning content
-  thinking?: string;
+  reasoning?: string;
 }
 
 // Config types
