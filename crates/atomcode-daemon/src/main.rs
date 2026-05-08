@@ -1236,8 +1236,8 @@ async fn create_handoff_session(
         None => project_root,
     };
 
-    if !working_dir.exists() {
-        let msg = format!("Working directory does not exist: {:?}", working_dir);
+    if !working_dir.exists() || !working_dir.is_dir() {
+        let msg = format!("Working directory is invalid: {:?}", working_dir);
         return json_error(StatusCode::BAD_REQUEST, msg).into_response();
     }
 

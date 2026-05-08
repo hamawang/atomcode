@@ -95,7 +95,7 @@ pub(crate) async fn auth_status() -> impl IntoResponse {
             let expires_at = info.expires_in.map(|v| info.created_at + v);
             let now = current_unix_secs();
             let token_expiring = expires_at.map(|v| now >= v - 300).unwrap_or(false);
-                Json(AuthStatusResponse {
+            Json(AuthStatusResponse {
                 logged_in: true,
                 auth_path: auth_path_str,
                 provider: AUTH_PROVIDER.to_string(),
@@ -247,7 +247,7 @@ pub(crate) async fn auth_logout() -> impl IntoResponse {
             Json(AuthStatusResponse {
                 logged_in: false,
                 auth_path: auth_path.to_string_lossy().to_string(),
-                provider: "atomgit".to_string(),
+                provider: AUTH_PROVIDER.to_string(),
                 account_id: None,
                 username: None,
                 user: None,
