@@ -1837,7 +1837,6 @@ async fn chat_stream(
             });
             let _ = task_tx.send(ChatEvent::Done { tokens: 0, tool_calls: 0 });
         }
-        }
 
         // Cleanup: remove from chat_tasks
         if let Some(sid) = session_id {
