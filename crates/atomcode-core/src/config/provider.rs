@@ -53,28 +53,28 @@ pub struct ProviderConfig {
     /// Default: 10000 when thinking is enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_budget: Option<u32>,
-        /// If true, this provider was added at runtime (e.g. OAuth /login)
-        /// and should NOT be persisted to config.toml on save.
-        #[serde(skip)]
-        pub ephemeral: bool,
-        /// Controls randomness of the output. 0.0 = deterministic, 1.0 = chaotic.
-        /// Default: model-specific (usually 0.7-1.0).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub temperature: Option<f32>,
-        /// Nucleus sampling: cumulative probability threshold. 0.9 means "consider
-        /// tokens whose cumulative probability reaches 90%". Lower = more focused.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub top_p: Option<f32>,
-        /// Top-k sampling: consider only the k most likely tokens. Lower = more
-        /// deterministic. Gemini: typical range 1-40.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub top_k: Option<i32>,
-        /// Sequences where the model will stop generating. When any string in this
-        /// list is encountered, generation stops and the response is returned.
-        /// Gemini maps to `stopSequences` in generationConfig.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub stop_sequences: Option<Vec<String>>,
-    }
+    /// If true, this provider was added at runtime (e.g. OAuth /login)
+    /// and should NOT be persisted to config.toml on save.
+    #[serde(skip)]
+    pub ephemeral: bool,
+    /// Controls randomness of the output. 0.0 = deterministic, 1.0 = chaotic.
+    /// Default: model-specific (usually 0.7-1.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    /// Nucleus sampling: cumulative probability threshold. 0.9 means "consider
+    /// tokens whose cumulative probability reaches 90%". Lower = more focused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    /// Top-k sampling: consider only the k most likely tokens. Lower = more
+    /// deterministic. Gemini: typical range 1-40.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<i32>,
+    /// Sequences where the model will stop generating. When any string in this
+    /// list is encountered, generation stops and the response is returned.
+    /// Gemini maps to `stopSequences` in generationConfig.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_sequences: Option<Vec<String>>,
+}
 
 fn default_context_window() -> usize {
     128000
