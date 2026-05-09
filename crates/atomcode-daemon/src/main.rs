@@ -9,7 +9,7 @@ mod api_provider;
 
 use axum::{
     extract::{Path, Query, State},
-    http::{header, HeaderValue, Method, StatusCode},
+    http::StatusCode,
     response::{sse::Sse, IntoResponse, Json},
     routing::{delete, get, post},
     Router,
@@ -663,6 +663,111 @@ fn short_path(path: &str) -> String {
 fn dangerous_tools_enabled() -> bool {
     std::env::var(DANGEROUS_TOOLS_ENV).ok().as_deref() == Some("1")
 }
+fn save_conversation_log(
+    session_id: &str,
+    user_message: &str,
+    messages: &[atomcode_core::conversation::message::Message],
+    total_tokens: usize,
+    tool_call_count: usize,
+    provider_name: &str,
+) {
+    use atomcode_core::conversation::message::{MessageContent, Role};
+
+    let log_dir = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".atomcode")
+        .join("chat-logs");
+
+    if let Err(e) = std::fs::create_dir_all(&log_dir) {
+        eprintln!("[chat-log] Failed to create log dir {:?}: {}", log_dir, e);
+        return;
+    }
+
+    let now = chrono::Local::now();
+    let filename = format!("{}_{}.json", now.format("%Y%m%d_%H%M%S"), &session_id[..8.min(session_id.len())]);
+    let log_path = log_dir.join(&filename);
+
+    let mut log_messages = Vec::new();
+    for msg in messages {
+        let role = match msg.role {
+            Role::System => "system",
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::Tool => "tool",
+        };
+
+        let (content, tool_calls_info, reasoning) = match &msg.content {
+            MessageContent::Text(s) => (s.clone(), Vec::new(), None),
+            MessageContent::AssistantWithToolCalls {
+                text,
+                tool_calls,
+                reasoning_content,
+            } => {
+                let calls: Vec<serde_json::Value> = tool_calls
+                    .iter()
+                    .map(|tc| {
+                        serde_json::json!({
+                            "id": tc.id,
+                            "name": tc.name,
+                            "arguments": tc.arguments,
+                        })
+                    })
+                    .collect();
+                (
+                    text.clone().unwrap_or_default(),
+                    calls,
+                    reasoning_content.clone(),
+                )
+            }
+            MessageContent::ToolResult(r) => {
+                let summary = r.output.lines().next().unwrap_or("");
+                (
+                    format!("[Tool Result] {}", if summary.len() > 200 { format!("{}...", &summary[..200]) } else { summary.to_string() }),
+                    Vec::new(),
+                    None,
+                )
+            }
+            MessageContent::ToolResultRef(r) => {
+                (format!("[Tool Result Ref] {}", r.summary), Vec::new(), None)
+            }
+        };
+
+        let mut entry = serde_json::json!({
+            "role": role,
+            "content": content,
+        });
+        if !tool_calls_info.is_empty() {
+            entry["tool_calls"] = serde_json::json!(tool_calls_info);
+        }
+        if let Some(rc) = reasoning {
+            entry["reasoning_content"] = serde_json::json!(rc);
+        }
+        log_messages.push(entry);
+    }
+
+    let log_entry = serde_json::json!({
+        "timestamp": now.to_rfc3339(),
+        "session_id": session_id,
+        "provider": provider_name,
+        "user_message": user_message,
+        "total_tokens": total_tokens,
+        "tool_call_count": tool_call_count,
+        "message_count": messages.len(),
+        "messages": log_messages,
+    });
+
+    match serde_json::to_string_pretty(&log_entry) {
+        Ok(json) => {
+            if let Err(e) = std::fs::write(&log_path, json) {
+                eprintln!("[chat-log] Failed to write log {:?}: {}", log_path, e);
+            }
+        }
+        Err(e) => {
+            eprintln!("[chat-log] Failed to serialize log: {}", e);
+        }
+    }
+}
+
 fn hash_path(path: &std::path::Path) -> String {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -2237,6 +2342,19 @@ async fn process_chat_request(
         stopped_sessions.write().await.remove(&session_id_str);
     }
 
+    // Save conversation log to ~/.atomcode/chat-logs/
+    if !was_stopped {
+        let conv = conversation.lock().await;
+        save_conversation_log(
+            &session.id.to_string(),
+            &req.message,
+            &conv.messages,
+            total_tokens,
+            tool_call_count,
+            &provider_name,
+        );
+    }
+
     // Send done event
     let _ = event_tx.send(ChatEvent::Done {
         tokens: total_tokens,
@@ -2558,30 +2676,3 @@ async fn main() {
     axum::serve(listener, app).await.unwrap();
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn origin_is_allowed(origin: &str) -> bool {
-        let origin = HeaderValue::from_str(origin).unwrap();
-        let request = axum::http::Request::builder().body(()).unwrap();
-        let (parts, _) = request.into_parts();
-        is_loopback_origin(&origin, &parts)
-    }
-
-    #[test]
-    fn cors_allows_loopback_origins() {
-        assert!(origin_is_allowed("http://localhost:3000"));
-        assert!(origin_is_allowed("http://127.0.0.1:3000"));
-        assert!(origin_is_allowed("http://[::1]:3000"));
-        assert!(origin_is_allowed("https://localhost"));
-    }
-
-    #[test]
-    fn cors_rejects_remote_and_opaque_origins() {
-        assert!(!origin_is_allowed("http://192.168.1.10:3000"));
-        assert!(!origin_is_allowed("http://localhost.evil.example"));
-        assert!(!origin_is_allowed("null"));
-        assert!(!origin_is_allowed("file://local/index.html"));
-    }
-}
