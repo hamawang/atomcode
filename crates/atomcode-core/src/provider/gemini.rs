@@ -42,7 +42,7 @@ impl GeminiProvider {
         }
 
         Ok(Self {
-            client: super::build_http_client(config.user_agent.as_deref()),
+            client: super::build_http_client(config.user_agent.as_deref(), config.skip_tls_verify),
             model: config.model.clone(),
             api_key,
             base_url,
@@ -702,6 +702,7 @@ mod tests {
             top_p: None,
             top_k: None,
             stop_sequences: None,
+            skip_tls_verify: false,
             ephemeral: false,
         }
     }

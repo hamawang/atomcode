@@ -554,6 +554,7 @@ fn build_codingplan_provider(model: &str) -> ProviderConfig {
         top_p: None,
         top_k: None,
         stop_sequences: None,
+        skip_tls_verify: false,
         ephemeral: false,
     }
 }
@@ -574,6 +575,7 @@ mod tests {
             notifications: Default::default(),
             telemetry: Default::default(),
             lsp: Default::default(),
+            auto_commit: false,
         }
     }
 

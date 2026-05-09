@@ -70,6 +70,7 @@ mod tests {
             top_p: None,
             top_k: None,
             stop_sequences: None,
+            skip_tls_verify: false,
             ephemeral: false,
         }
     }

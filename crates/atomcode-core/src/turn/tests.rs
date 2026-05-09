@@ -208,6 +208,7 @@ fn test_config() -> Config {
             top_p: None,
             top_k: None,
             stop_sequences: None,
+            skip_tls_verify: false,
             ephemeral: false,
         },
     );
@@ -221,6 +222,7 @@ fn test_config() -> Config {
         reflection_cadence: 7,
         telemetry: Default::default(),
         lsp: Default::default(),
+        auto_commit: false,
     }
 }
 
@@ -253,6 +255,7 @@ fn make_runner(
         top_p: None,
         top_k: None,
         stop_sequences: None,
+        skip_tls_verify: false,
         ephemeral: true,
     };
     let test_ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =
@@ -268,6 +271,9 @@ fn make_runner(
         recently_edited_files: Vec::new(),
         recent_calls: Vec::new(),
         file_read_counts: std::collections::HashMap::new(),
+        hook_executor: std::sync::Arc::new(
+            crate::hook::executor::HookExecutor::empty()
+        ),
     }
 }
 
@@ -1335,7 +1341,8 @@ mod telemetry_tests {
             top_p: None,
             top_k: None,
             stop_sequences: None,
-            ephemeral: true,
+            skip_tls_verify: false,
+            ephemeral: false,
         };
         let test_ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =
             std::sync::Arc::new(crate::ctx::DefaultCtx::new(&test_provider_cfg));
@@ -1350,6 +1357,9 @@ mod telemetry_tests {
             recently_edited_files: Vec::new(),
             recent_calls: Vec::new(),
             file_read_counts: std::collections::HashMap::new(),
+            hook_executor: std::sync::Arc::new(
+                crate::hook::executor::HookExecutor::empty()
+            ),
         };
         (runner, captured)
     }
