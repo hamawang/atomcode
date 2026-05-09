@@ -9,7 +9,7 @@ mod api_provider;
 
 use axum::{
     extract::{Path, Query, State},
-    http::{header, request::Parts as RequestParts, HeaderValue, Method, StatusCode},
+    http::{header, HeaderValue, Method, StatusCode},
     response::{sse::Sse, IntoResponse, Json},
     routing::{delete, get, post},
     Router,
@@ -23,7 +23,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, RwLock};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_util::sync::CancellationToken;
-use tower_http::cors::{AllowOrigin, Any, CorsLayer};
+use tower_http::cors::{Any, CorsLayer};
 
 use atomcode_core::config::Config;
 use atomcode_core::conversation::Conversation;
@@ -662,37 +662,6 @@ fn short_path(path: &str) -> String {
 }
 fn dangerous_tools_enabled() -> bool {
     std::env::var(DANGEROUS_TOOLS_ENV).ok().as_deref() == Some("1")
-}
-
-fn cors_layer() -> CorsLayer {
-    CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(is_loopback_origin))
-        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
-        .allow_headers([header::CONTENT_TYPE])
-}
-
-fn is_loopback_origin(origin: &HeaderValue, _request_parts: &RequestParts) -> bool {
-    let Ok(origin) = origin.to_str() else {
-        return false;
-    };
-
-    let Some(authority) = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))
-    else {
-        return false;
-    };
-
-    is_loopback_authority(authority)
-}
-
-fn is_loopback_authority(authority: &str) -> bool {
-    if let Some(rest) = authority.strip_prefix("[::1]") {
-        return rest.is_empty() || rest.starts_with(':');
-    }
-
-    let host = authority.split(':').next().unwrap_or(authority);
-    matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 fn hash_path(path: &std::path::Path) -> String {
     use std::collections::hash_map::DefaultHasher;
@@ -1417,76 +1386,6 @@ impl From<ProviderConfigInfo> for atomcode_core::config::provider::ProviderConfi
 pub struct ConfigInfo {
     pub default_provider: String,
     pub providers: std::collections::HashMap<String, ProviderConfigInfo>,
-}
-
-/// GET /config - Get current configuration
-async fn get_config() -> impl IntoResponse {
-    let config_path = Config::default_path();
-    match Config::load(&config_path) {
-        Ok(config) => {
-            let info = ConfigInfo {
-                default_provider: config.default_provider.clone(),
-                providers: config.providers.iter()
-                    .filter(|(_, v)| !v.ephemeral)
-                    .map(|(k, v)| (k.clone(), ProviderConfigInfo::from(v)))
-                    .collect(),
-            };
-            (StatusCode::OK, Json(info)).into_response()
-        }
-        Err(e) => {
-            let msg = format!("Failed to load config: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(msg)).into_response()
-        }
-    }
-}
-
-/// PUT /config - Update configuration
-async fn update_config(Json(payload): Json<ConfigInfo>) -> impl IntoResponse {
-    let config_path = Config::default_path();
-    
-    // Load existing config to preserve datalog, notifications, etc.
-    let mut config = match Config::load(&config_path) {
-        Ok(c) => c,
-        Err(e) => {
-            let msg = format!("Failed to load existing config: {}", e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(msg)).into_response();
-        }
-    };
-
-    // Update default_provider
-    config.default_provider = payload.default_provider;
-
-    // Update providers - preserve ephemeral ones
-    let ephemeral_providers: Vec<(String, atomcode_core::config::provider::ProviderConfig)> = 
-        config.providers.drain()
-            .filter(|(_, v)| v.ephemeral)
-            .collect();
-    
-    config.providers = payload.providers.into_iter()
-        .map(|(k, v)| (k, atomcode_core::config::provider::ProviderConfig::from(v)))
-        .collect();
-    
-    // Restore ephemeral providers
-    for (k, v) in ephemeral_providers {
-        config.providers.insert(k, v);
-    }
-
-    match config.save(&config_path) {
-        Ok(()) => {
-            let info = ConfigInfo {
-                default_provider: config.default_provider.clone(),
-                providers: config.providers.iter()
-                    .filter(|(_, v)| !v.ephemeral)
-                    .map(|(k, v)| (k.clone(), ProviderConfigInfo::from(v)))
-                    .collect(),
-            };
-            (StatusCode::OK, Json(info)).into_response()
-        }
-        Err(e) => {
-            let msg = format!("Failed to save config: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(msg)).into_response()
-        }
-    }
 }
 
 // ============== Streaming Chat API ==============
@@ -2560,8 +2459,6 @@ async fn main() {
         .route("/projects/:hash/sessions/:id/rename", patch(rename_session))
         // Model API
         .route("/models", get(get_models))
-        // Config API
-        .route("/config", get(get_config).put(update_config))
         // Chat API
         .route("/chat", post(chat_stream))
         .route("/chat/stop", post(stop_chat))
