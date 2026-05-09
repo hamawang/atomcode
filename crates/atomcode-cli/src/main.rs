@@ -840,7 +840,11 @@ async fn run() -> Result<i32> {
                 reasoning_history: None,
                 thinking_enabled: None,
                 thinking_budget: None,
-                ephemeral: false,
+                temperature: None,
+            top_p: None,
+            top_k: None,
+            stop_sequences: None,
+            ephemeral: false,
             },
             String::new(),
         )

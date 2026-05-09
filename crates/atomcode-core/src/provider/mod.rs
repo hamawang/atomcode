@@ -128,6 +128,7 @@ pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> 
         "claude" => Ok(Box::new(claude::ClaudeProvider::new(&config)?)),
         "openai" => Ok(Box::new(openai::OpenAiProvider::new(&config)?)),
         "ollama" => Ok(Box::new(ollama::OllamaProvider::new(&config)?)),
+        "gemini" => Ok(Box::new(gemini::GeminiProvider::new(&config)?)),
         other => anyhow::bail!("Unknown provider type: {}", other),
     }
 }
@@ -338,6 +339,10 @@ mod tests {
             reasoning_history: None,
             thinking_enabled: None,
             thinking_budget: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            stop_sequences: None,
             ephemeral: false,
         }
     }

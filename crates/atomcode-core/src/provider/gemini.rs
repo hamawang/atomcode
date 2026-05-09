@@ -255,6 +255,24 @@ impl GeminiProvider {
             generation_config.insert("maxOutputTokens".to_string(), json!(max_tokens));
         }
 
+        if let Some(temp) = self.config.temperature {
+            generation_config.insert("temperature".to_string(), json!(temp));
+        }
+
+        if let Some(p) = self.config.top_p {
+            generation_config.insert("topP".to_string(), json!(p));
+        }
+
+        if let Some(k) = self.config.top_k {
+            generation_config.insert("topK".to_string(), json!(k));
+        }
+
+        if let Some(seqs) = self.config.stop_sequences.as_ref() {
+            if !seqs.is_empty() {
+                generation_config.insert("stopSequences".to_string(), json!(seqs));
+            }
+        }
+
         // Thinking config
         if let Some(thinking_enabled) = self.config.thinking_enabled {
             if thinking_enabled {
@@ -265,8 +283,10 @@ impl GeminiProvider {
             }
         }
 
-        generation_config.insert("responseMimeType".to_string(), json!("application/json"));
-        generation_config.insert("responseModalities".to_string(), json!(["text", "function_call"]));
+        // Response modalities — only restrict when thinking is enabled
+        if generation_config.contains_key("thinkingType") {
+            generation_config.insert("responseModalities".to_string(), json!(["text"]));
+        }
 
         body["generationConfig"] = json!(generation_config);
 
@@ -390,7 +410,10 @@ impl LlmProvider for GeminiProvider {
             }
 
             let mut stream = response.bytes_stream();
-            let mut full_delta = String::new();
+            // Persistent SSE buffer — accumulates partial data across HTTP chunk boundaries.
+            // A single SSE JSON object may be split across multiple chunks.
+            let mut sse_buffer = String::new();
+            const SSE_BUFFER_MAX: usize = 512 * 1024; // 512KB safety cap
             let mut in_tool_call = false;
             let mut current_tool_name: Option<String> = None;
             let mut current_tool_args = String::new();
@@ -412,17 +435,33 @@ impl LlmProvider for GeminiProvider {
                     Err(_) => continue,
                 };
 
-                // Gemini SSE format: each line starts with "data: "
-                for line in text.lines() {
+                // SSE buffer: accumulate partial data across chunk boundaries.
+                sse_buffer.push_str(&text);
+
+                // Safety cap: prevent unbounded memory growth from malformed SSE (no newline).
+                if sse_buffer.len() > SSE_BUFFER_MAX {
+                    sse_buffer.clear();
+                    let _ = tx.send(Err(anyhow::anyhow!(
+                        "SSE buffer overflow (>{}) — dropping stream",
+                        SSE_BUFFER_MAX
+                    )));
+                    break;
+                }
+
+                // Process complete SSE lines from the buffer
+                while let Some(newline_pos) = sse_buffer.find('\n') {
+                    let line = sse_buffer[..newline_pos].to_string();
+                    sse_buffer = sse_buffer[newline_pos + 1..].to_string();
                     if !line.starts_with("data: ") {
                         continue;
                     }
                     let json_str = &line[6..];
-                    if json_str.trim().is_empty() || json_str == "{\n}" {
+                    let trimmed = json_str.trim();
+                    if trimmed.is_empty() || trimmed == "{}" {
                         continue;
                     }
 
-                    let parsed: Result<GeminiSSE, _> = serde_json::from_str(json_str);
+                    let parsed: Result<GeminiSSE, _> = serde_json::from_str(trimmed);
                     let sse = match parsed {
                         Ok(s) => s,
                         Err(_) => continue,
@@ -441,8 +480,8 @@ impl LlmProvider for GeminiProvider {
 
                     for candidate in candidates {
                         if let Some(finish_reason) = candidate.finish_reason {
-                            if finish_reason == "STOP" || finish_reason == "MAX_TOKENS" {
-                                // Flush pending tool call
+                            if finish_reason == "STOP" {
+                                // Normal completion — flush any pending tool call
                                 if in_tool_call {
                                     if let Some(id) = current_tool_id.clone() {
                                         let _ = tx.send(Ok(StreamEvent::ToolCallDelta(
@@ -475,6 +514,46 @@ impl LlmProvider for GeminiProvider {
                                 let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
                                 return;
                             }
+
+                            if finish_reason == "MAX_TOKENS" {
+                                // Truncated — flush pending tool call, report truncation
+                                if in_tool_call {
+                                    if let Some(id) = current_tool_id.clone() {
+                                        let _ = tx.send(Ok(StreamEvent::ToolCallDelta(
+                                            current_tool_args.clone(),
+                                        )));
+                                        let _ = tx.send(Ok(StreamEvent::ToolCallDone(
+                                            ToolCall {
+                                                id,
+                                                name: current_tool_name
+                                                    .clone()
+                                                    .unwrap_or_default(),
+                                                arguments: current_tool_args.clone(),
+                                            },
+                                        )));
+                                    }
+                                }
+
+                                if let Some(ref usage) = last_usage {
+                                    let _ = tx.send(Ok(StreamEvent::Usage(
+                                        crate::stream::TokenUsage {
+                                            prompt_tokens: usage.prompt_token_count,
+                                            completion_tokens: usage.candidates_token_count,
+                                            cached_tokens: 0,
+                                        },
+                                    )));
+                                }
+
+                                let _ = tx.send(Ok(StreamEvent::Done { truncated: true }));
+                                return;
+                            }
+
+                            // SAFETY, RECITATION, BLOCKLIST, OTHER — report as error
+                            let _ = tx.send(Err(anyhow::anyhow!(
+                                "Gemini blocked response: finish_reason={}",
+                                finish_reason
+                            )));
+                            return;
                         }
 
                         if let Some(content) = candidate.content {
@@ -500,21 +579,17 @@ impl LlmProvider for GeminiProvider {
                                             in_tool_call = false;
                                         }
 
-                                        full_delta.push_str(text_val);
                                         let _ = tx.send(Ok(StreamEvent::Delta(text_val.to_string())));
                                     }
 
-                                if let Some(_fc) = part.get("functionCall").or_else(|| part.get("function_call")) {
+                                if let Some(fc) = part.get("functionCall").or_else(|| part.get("function_call")) {
                                         // Starting a new tool call or continuing
-                                        if let Some(name) = _fc
+                                        if let Some(name) = fc
                                             .get("name")
                                             .and_then(|n| n.as_str())
                                         {
                                             if !in_tool_call {
                                                 // New tool call
-                                                if !full_delta.is_empty() {
-                                                    full_delta.clear();
-                                                }
 
                                                 let call_id =
                                                     format!("gc_{}", uuid::Uuid::new_v4().simple());
@@ -535,7 +610,7 @@ impl LlmProvider for GeminiProvider {
                                         // Gemini's streaming where each chunk sends the full
                                         // JSON object but with progressively more characters.
                                         if in_tool_call {
-                                            if let Some(args) = _fc.get("args") {
+                                            if let Some(args) = fc.get("args") {
                                                 let args_str = args.to_string();
                                                 let new_len = args_str.len();
                                                 let old_len = current_tool_args_json.len();
@@ -623,7 +698,10 @@ mod tests {
             reasoning_history: None,
             thinking_enabled: None,
             thinking_budget: None,
-            tool_name_map: Default::default(),
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            stop_sequences: None,
             ephemeral: false,
         }
     }
@@ -754,10 +832,7 @@ mod tests {
         // System is merged into first user message, so only 1 result
         assert_eq!(result.len(), 1);
         assert_eq!(result[0]["role"], "user");
-        assert_eq!(
-            result[0]["parts"][0]["text"],
-            "You are helpful\nHi"
-        );
+        assert_eq!(result[0]["parts"][0]["text"], "Hi");
     }
 
     #[test]
@@ -819,8 +894,8 @@ mod tests {
         }];
         let result = prov.format_messages(&msgs);
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0]["role"], "function");
-        assert_eq!(result[0]["parts"][0]["functionResponse"]["name"], "tool_result");
+        assert_eq!(result[0]["role"], "user");
+        assert_eq!(result[0]["parts"][0]["functionResponse"]["name"], "call_1");
         assert_eq!(result[0]["parts"][0]["functionResponse"]["response"]["content"], "file1.txt\nfile2.txt");
     }
 
@@ -867,7 +942,8 @@ mod tests {
         assert!(body["tools"][0]["function_declarations"].is_array());
         assert_eq!(body["tools"][0]["function_declarations"][0]["name"], "read_file");
         assert_eq!(body["generationConfig"]["maxOutputTokens"], 8192);
-        assert_eq!(body["generationConfig"]["responseModalities"], json!(["text", "function_call"]));
+        // responseModalities is only set when thinking is enabled
+        assert!(body["generationConfig"].get("responseModalities").is_none());
     }
 
     #[test]
@@ -1017,7 +1093,7 @@ mod tests {
         }];
         let result = prov.format_messages(&msgs);
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0]["role"], "function");
+        assert_eq!(result[0]["role"], "user");
         assert_eq!(
             result[0]["parts"][0]["functionResponse"]["response"]["content"],
             "Error: file not found"

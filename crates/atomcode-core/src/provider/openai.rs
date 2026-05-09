@@ -890,6 +890,10 @@ mod tests {
             reasoning_history: Some("exclude".into()),
             thinking_enabled: None,
             thinking_budget: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            stop_sequences: None,
             ephemeral: false,
         };
         let p = OpenAiProvider::new(&cfg).expect("provider builds");
@@ -927,6 +931,10 @@ mod tests {
             reasoning_history: Some("always".into()),
             thinking_enabled: None,
             thinking_budget: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            stop_sequences: None,
             ephemeral: false,
         };
         let err = match OpenAiProvider::new(&cfg) {

@@ -113,6 +113,10 @@ impl DraftProvider {
             reasoning_history: None,
             thinking_enabled: None,
             thinking_budget: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            stop_sequences: None,
             ephemeral: false,
         }
     }

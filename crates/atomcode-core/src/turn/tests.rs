@@ -204,6 +204,10 @@ fn test_config() -> Config {
             reasoning_history: None,
             thinking_enabled: None,
             thinking_budget: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            stop_sequences: None,
             ephemeral: false,
         },
     );
@@ -245,6 +249,10 @@ fn make_runner(
         reasoning_history: None,
         thinking_enabled: None,
         thinking_budget: None,
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        stop_sequences: None,
         ephemeral: true,
     };
     let test_ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =
@@ -1323,6 +1331,10 @@ mod telemetry_tests {
             reasoning_history: None,
             thinking_enabled: None,
             thinking_budget: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            stop_sequences: None,
             ephemeral: true,
         };
         let test_ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =

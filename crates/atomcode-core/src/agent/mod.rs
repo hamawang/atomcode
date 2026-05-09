@@ -540,7 +540,11 @@ impl AgentLoop {
                     reasoning_history: None,
                     thinking_enabled: None,
                     thinking_budget: None,
-                    ephemeral: true,
+                    temperature: None,
+            top_p: None,
+            top_k: None,
+            stop_sequences: None,
+            ephemeral: true,
                 }),
             };
 
