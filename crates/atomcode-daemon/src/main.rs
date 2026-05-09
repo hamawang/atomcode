@@ -23,7 +23,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, RwLock};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_util::sync::CancellationToken;
-use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 use atomcode_core::config::Config;
 use atomcode_core::conversation::Conversation;
@@ -1362,6 +1362,12 @@ pub struct ProviderConfigInfo {
     pub context_window: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_budget: Option<u32>,
+    #[serde(default)]
+    pub skip_tls_verify: bool,
 }
 
 fn default_context_window() -> usize { 128000 }
@@ -1377,6 +1383,9 @@ impl From<&atomcode_core::config::provider::ProviderConfig> for ProviderConfigIn
             user_agent: p.user_agent.clone(),
             context_window: p.context_window,
             max_tokens: p.max_tokens,
+            thinking_enabled: p.thinking_enabled,
+            thinking_budget: p.thinking_budget,
+            skip_tls_verify: p.skip_tls_verify,
         }
     }
 }
@@ -1396,6 +1405,9 @@ impl From<ProviderConfigInfo> for atomcode_core::config::provider::ProviderConfi
             thinking_keep: None,
             reasoning_history: None,
             ephemeral: false,
+            thinking_enabled: p.thinking_enabled,
+            thinking_budget: p.thinking_budget,
+            skip_tls_verify: p.skip_tls_verify,
         }
     }
 }
@@ -1835,7 +1847,7 @@ async fn chat_stream(
             let _ = task_tx.send(ChatEvent::Error {
                 message: e.to_string(),
             });
-            let _ = task_tx.send(ChatEvent::Done { tokens: 0, tool_calls: 0 });
+            let _ = task_tx.send(ChatEvent::Done { tokens: 0, tool_calls: 0, session_id: session_id.clone().unwrap_or_default() });
         }
 
         // Cleanup: remove from chat_tasks
@@ -1851,11 +1863,11 @@ async fn chat_stream(
             if e.is_panic() {
                 eprintln!("[chat_stream] Task panicked!");
                 let _ = error_tx.send(ChatEvent::Error { message: "Internal server error: the chat task panicked. Check the daemon log for details.".to_string() });
-                let _ = error_tx.send(ChatEvent::Done { tokens: 0, tool_calls: 0 });
+                let _ = error_tx.send(ChatEvent::Done { tokens: 0, tool_calls: 0, session_id: String::new() });
             } else {
                 eprintln!("[chat_stream] Task cancelled");
                 let _ = error_tx.send(ChatEvent::Error { message: "Chat task was cancelled".to_string() });
-                let _ = error_tx.send(ChatEvent::Done { tokens: 0, tool_calls: 0 });
+                let _ = error_tx.send(ChatEvent::Done { tokens: 0, tool_calls: 0, session_id: String::new() });
             }
         }
     });
