@@ -132,81 +132,93 @@ export const streamChat = async (
     let buffer = '';
     let eventCount = 0;
 
-    const processStream = async () => {
-      try {
+    const parseSseEvents = (chunk: string) => {
+      buffer += chunk;
+
+      const parts = buffer.split(/\n\n|\r\n\r\n/);
+      buffer = parts.pop() || '';
+
+      for (const eventBlock of parts) {
+        if (eventBlock.trim() === '') continue;
+
+        const lines = eventBlock.split(/\n|\r\n/);
+        for (const line of lines) {
+          if (line.trim() === '') continue;
+
+          let data: string | null = null;
+          if (line.startsWith('data: ')) {
+            data = line.substring(6);
+          } else if (line.startsWith('data:')) {
+            data = line.substring(5);
+            if (data.startsWith(' ')) {
+              data = data.substring(1);
+            }
+          }
+
+          if (data !== null) {
+            if (data.trim() === 'ping') continue;
+
+            try {
+              const event: ChatEvent = JSON.parse(data);
+              eventCount++;
+              onEvent(event);
+            } catch (error) {
+              console.error('[API] Error parsing SSE data:', error, 'data:', data);
+            }
+          }
+        }
+      }
+    };
+
+    const flushBuffer = () => {
+      if (buffer.trim()) {
+        const lines = buffer.split(/\n|\r\n/);
+        for (const line of lines) {
+          if (line.trim() === '') continue;
+          let data: string | null = null;
+          if (line.startsWith('data: ')) {
+            data = line.substring(6);
+          } else if (line.startsWith('data:')) {
+            data = line.substring(5);
+            if (data.startsWith(' ')) data = data.substring(1);
+          }
+          if (data !== null && data.trim() !== 'ping') {
+            try {
+              const event: ChatEvent = JSON.parse(data);
+              eventCount++;
+              onEvent(event);
+            } catch (error) {
+              console.error('[API] Error parsing remaining SSE data:', error);
+            }
+          }
+        }
+        buffer = '';
+      }
+    };
+
+    try {
+      // eslint-disable-next-line no-constant-condition
+      while (true) {
         const { done, value } = await reader.read();
-        
+
         if (done) {
+          flushBuffer();
           console.log(`[API] Stream done, received ${eventCount} events total`);
           onComplete();
           return;
         }
 
         const chunk = decoder.decode(value, { stream: true });
-        console.log('[API] Raw chunk:', JSON.stringify(chunk));
-        buffer += chunk;
-        
-        // Split buffer by double newlines (SSE event separator)
-        // Also handle single newlines for compatibility
-        const events = buffer.split(/\n\n|\r\n\r\n/);
-        buffer = events.pop() || '';
-        
-        for (const eventBlock of events) {
-          if (eventBlock.trim() === '') continue;
-          
-          // Parse each line in the event block
-          const lines = eventBlock.split(/\n|\r\n/);
-          for (const line of lines) {
-            if (line.trim() === '') continue;
-            
-            // Handle SSE data line - support both "data: " and "data:" formats
-            let data: string | null = null;
-            if (line.startsWith('data: ')) {
-              data = line.substring(6);
-            } else if (line.startsWith('data:')) {
-              data = line.substring(5);
-              // Remove optional leading space
-              if (data.startsWith(' ')) {
-                data = data.substring(1);
-              }
-            }
-            
-            if (data !== null) {
-              // Handle keep-alive ping
-              if (data.trim() === 'ping') continue;
-              
-              try {
-                const event: ChatEvent = JSON.parse(data);
-                eventCount++;
-                console.log('[API] SSE event #' + eventCount + ':', event.type, event);
-                onEvent(event);
-              } catch (error) {
-                console.error('[API] Error parsing SSE data:', error, 'data:', data);
-              }
-            } else if (line.startsWith('event:')) {
-              // SSE event type line, ignore - we use the type field in the JSON data
-            } else if (line.startsWith('id:')) {
-              // SSE event ID, ignore
-            } else if (line.startsWith('retry:')) {
-              // SSE retry directive, ignore
-            } else if (line.trim()) {
-              console.warn('[API] Unrecognized SSE line:', line);
-            }
-          }
-        }
-
-        processStream();
-      } catch (err: any) {
-        if (err.name === 'AbortError') {
-          console.log('[API] Stream aborted by user');
-          return;
-        }
-        console.error('[API] Stream read error:', err);
-        onError(err);
+        parseSseEvents(chunk);
       }
-    };
-
-    processStream();
+    } catch (err: any) {
+      if (err.name === 'AbortError') {
+        console.log('[API] Stream aborted by user');
+        return;
+      }
+      console.error('[API] Stream read error:', err);
+      onError(err);
+    }
   } catch (error: any) {
     if (error.name === 'AbortError') {
       console.log('[API] Request aborted by user');

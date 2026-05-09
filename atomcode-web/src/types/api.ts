@@ -139,6 +139,7 @@ export interface ChatEvent {
   message?: string;
   // thinking/reasoning content
   reasoning?: string;
+  session_id?: string;
 }
 
 // Config types
