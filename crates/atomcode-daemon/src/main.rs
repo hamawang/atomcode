@@ -1415,9 +1415,6 @@ fn validate_handoff_url(value: &Option<String>) -> Result<(), String> {
     }
 
     let host = authority
-        .rsplit_once('@')
-        .map(|(_, host)| host)
-        .unwrap_or(authority)
         .rsplit_once(':')
         .map(|(host, port)| {
             if port.chars().all(|c| c.is_ascii_digit()) {
@@ -2740,6 +2737,26 @@ mod tests {
         assert!(!origin_is_allowed("file://local/index.html"));
     }
 
+    fn test_app_state(working_dir: PathBuf) -> AppState {
+        AppState {
+            sessions: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            project: Arc::new(RwLock::new(ProjectState {
+                working_dir: working_dir.clone(),
+                previous_dir: None,
+                recent_dirs: vec![],
+                name: "test-project".to_string(),
+            })),
+            chat_tasks: Arc::new(RwLock::new(HashMap::new())),
+            stopped_sessions: Arc::new(RwLock::new(HashSet::new())),
+            mcp_registry: Arc::new(RwLock::new(Arc::new(McpRegistry::new()))),
+            login_sessions: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    fn response_status(response: axum::response::Response) -> StatusCode {
+        response.status()
+    }
+
     fn sample_handoff_request() -> HandoffRequest {
         HandoffRequest {
             source: "pull_request".to_string(),
@@ -2799,6 +2816,8 @@ mod tests {
             "https://gitcode.com/XiaYuanOwO/atomcode",
             "https://atomgit.com",
             "https://atomgit.com/atomgit_atomcode/atomcode",
+            "https://gitcode.com:443/XiaYuanOwO/atomcode",
+            "https://atomgit.com:443/atomgit_atomcode/atomcode",
             "http://localhost:13456/handoff",
             "http://127.0.0.1:13456/handoff",
             "atomgit://pulls/42",
@@ -2818,6 +2837,8 @@ mod tests {
             "https://atomgit.com.evil.example",
             "https://gitcode.com@evil.example",
             "https://atomgit.com@evil.example",
+            "https://gitcode.com:bad/path",
+            "https://gitcode.com.evil.example:443/path",
             "http://localhost.evil.example",
             "http://127.0.0.1.evil.example",
             "https://evil.example/gitcode.com",
@@ -2827,5 +2848,80 @@ mod tests {
                 "expected rejected url: {url}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn preview_handoff_rejects_unsafe_return_url() {
+        let response = preview_handoff(Query(HandoffPreviewQuery {
+            source: Some("mobile".to_string()),
+            repo: None,
+            branch: None,
+            task: Some("Continue review".to_string()),
+            title: None,
+            record_id: None,
+            return_url: Some("https://gitcode.com.evil.example/path".to_string()),
+            account: None,
+            username: None,
+            pair: None,
+        }))
+        .await
+        .into_response();
+
+        assert_eq!(response_status(response), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn create_handoff_session_persists_mobile_context() {
+        let previous_home = std::env::var_os("ATOMCODE_HOME");
+        let temp_home = tempfile::tempdir().unwrap();
+        let project_dir = temp_home.path().join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::env::set_var("ATOMCODE_HOME", temp_home.path());
+        assert_eq!(Config::config_dir(), temp_home.path());
+
+        let state = test_app_state(project_dir.clone());
+        let mut req = sample_handoff_request();
+        req.working_dir = None;
+
+        let response = create_handoff_session(State(state), Json(req))
+            .await
+            .into_response();
+        assert_eq!(response_status(response), StatusCode::CREATED);
+
+        let manager = SessionManager::new(&project_dir);
+        let sessions = manager.list().unwrap();
+        if let Some(value) = previous_home {
+            std::env::set_var("ATOMCODE_HOME", value);
+        } else {
+            std::env::remove_var("ATOMCODE_HOME");
+        }
+        assert_eq!(sessions.len(), 1);
+
+        let session = manager.load(&sessions[0].id).unwrap();
+        assert_eq!(session.messages.len(), 1);
+        assert!(session.name.starts_with("pull_request: Review the diff"));
+        let content = format!("{:?}", session.messages[0]);
+        assert!(content.contains("Mobile handoff context from GitCode/GitCodeAlira."));
+        assert!(content.contains("Repository: atomgit_atomcode/atomcode"));
+        assert!(content.contains("Return URL: atomgit://pulls/42"));
+    }
+
+    #[tokio::test]
+    async fn create_handoff_session_rejects_path_outside_project() {
+        let temp_home = tempfile::tempdir().unwrap();
+        let project_dir = temp_home.path().join("project");
+        let outside_dir = temp_home.path().join("outside");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::env::set_var("ATOMCODE_HOME", temp_home.path());
+
+        let state = test_app_state(project_dir);
+        let mut req = sample_handoff_request();
+        req.working_dir = Some(outside_dir);
+
+        let response = create_handoff_session(State(state), Json(req))
+            .await
+            .into_response();
+        assert_eq!(response_status(response), StatusCode::BAD_REQUEST);
     }
 }
