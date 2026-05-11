@@ -669,7 +669,8 @@ fn snap_to_valid_boundary(messages: &[Message], idx: usize) -> usize {
 /// `build_messages` so small-window ctx (Ollama 8K) can compact at
 /// ~12K chars instead of waiting for 100K that never arrives.
 fn microcompact(msgs: &mut Vec<Message>, total_msg_count: usize, threshold_chars: usize) {
-    const OTHER_KEEP: usize = 20;
+    // R5: agent 模式单轮可能 30+ 条消息，20 太激进
+    const OTHER_KEEP: usize = 40;
 
     let total_chars: usize = msgs
         .iter()
@@ -707,11 +708,6 @@ fn microcompact(msgs: &mut Vec<Message>, total_msg_count: usize, threshold_chars
 
     for i in cold_msgs..condense_end.min(msgs.len()) {
         if let MessageContent::ToolResult(ref r) = msgs[i].content {
-            let _tool_name = call_id_to_tool
-                .get(&r.call_id)
-                .map(|s| s.as_str())
-                .unwrap_or("tool");
-
             let msg_idx = i.saturating_sub(cold_msgs);
             if msg_idx >= other_cutoff {
                 continue;
@@ -721,26 +717,56 @@ fn microcompact(msgs: &mut Vec<Message>, total_msg_count: usize, threshold_chars
                 continue;
             }
 
+            // R3: 已被 P1 pipeline 压缩过的 tool_result（含 XML 标记）跳过，避免双重压缩
+            if r.output.contains("<atomcode-ctx ") {
+                continue;
+            }
+
             let tool_name = call_id_to_tool
                 .get(&r.call_id)
                 .map(|s| s.as_str())
                 .unwrap_or("tool");
 
             let summary = match tool_name {
+                // R1: read_file 用 skeleton 保留代码结构（函数签名/struct/import），
+                // 而不是 one-liner。这样 agent 在长 session 后仍记得文件结构，
+                // 能正确执行 edit_file（用行号定位）。
                 "read_file" => {
                     let line_count = r.output.lines().count();
-                    let first_line = r.output.lines().next().unwrap_or("");
-                    let hint: String = first_line.chars().take(60).collect();
-                    format!("[Read file ({} lines): {}]", line_count, hint)
-                }
-                "bash" => {
-                    let first_line = r.output.lines().next().unwrap_or("(empty)");
-                    let line_count = r.output.lines().count();
-                    let short: String = first_line.chars().take(80).collect();
-                    if r.success {
-                        format!("[bash ({} lines): {}]", line_count, short)
+                    if line_count > 50 {
+                        crate::conversation::message::compress_file_to_skeleton(&r.output)
                     } else {
-                        format!("[bash FAILED ({} lines): {}]", line_count, short)
+                        r.output.clone()
+                    }
+                }
+                // R2: bash 失败时保留所有 error/FAILED/panicked 关键行，
+                // 而不是只保留首行。agent 需要看到完整错误才能正确 debug。
+                "bash" => {
+                    let lines: Vec<&str> = r.output.lines().collect();
+                    let line_count = lines.len();
+                    if !r.success {
+                        let error_lines: Vec<&str> = lines
+                            .iter()
+                            .filter(|l| {
+                                l.contains("error") || l.contains("FAILED")
+                                    || l.contains("panicked") || l.contains("warning:")
+                                    || l.contains("^^^") || l.contains("test result:")
+                            })
+                            .copied()
+                            .collect();
+                        if error_lines.is_empty() {
+                            let first: String = lines[0].chars().take(80).collect();
+                            format!("[bash FAILED ({} lines): {}]", line_count, first)
+                        } else {
+                            format!(
+                                "[bash FAILED ({} lines) — key diagnostics:]\n{}",
+                                line_count,
+                                error_lines.join("\n")
+                            )
+                        }
+                    } else {
+                        let first: String = lines[0].chars().take(80).collect();
+                        format!("[bash ({} lines): {}]", line_count, first)
                     }
                 }
                 "grep" => {

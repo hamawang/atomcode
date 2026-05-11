@@ -173,7 +173,7 @@ impl Message {
 /// Compress a read_file result to a skeleton: keep import lines, function/class
 /// signatures, and section markers (template/script/style for Vue).
 /// Output is ~10% of the original but preserves structure + line numbers.
-fn compress_file_to_skeleton(output: &str) -> String {
+pub fn compress_file_to_skeleton(output: &str) -> String {
     let lines: Vec<&str> = output.lines().collect();
     let total = lines.len();
     let mut skeleton = Vec::new();
