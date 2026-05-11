@@ -42,6 +42,8 @@ sha2 = "0.10"
 globset = "0.4"
 dashmap = "6"
 lru = "0.12"
+thiserror = "1"
+tracing = "0.1"
 atomcode-telemetry = { path = "../atomcode-telemetry" }
 
 # Non-blocking poll on stdin in the OAuth callback path so the stdin
