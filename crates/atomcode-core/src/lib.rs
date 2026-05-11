@@ -19,12 +19,14 @@ pub mod provider;
 pub mod self_update;
 pub mod semantic;
 pub mod session;
+pub mod session_ctx;
 pub mod plugin;
 pub mod skill;
 pub mod stream;
 pub mod telemetry_bootstrap;
 pub mod tool;
 pub mod turn;
+pub mod turn_ctx;
 pub mod version_check;
 
 /// User-Agent identifier for every outbound HTTP request the app makes.
