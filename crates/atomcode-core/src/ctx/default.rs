@@ -1,11 +1,11 @@
-//! [`DefaultCtx`] — the fallback [`CtxBuilder`] implementation.
+//! [`DefaultRenderer`] — the fallback [`ContextRenderer`] implementation.
 //!
 //! Thin wrapper around [`crate::ctx::render`]: every method delegates
 //! to the default render/compression policy, parameterized only by
 //! `ctx_window`. Any model not matched by a rule in
 //! [`super::for_provider`] lands here.
 
-use super::CtxBuilder;
+use super::ContextRenderer;
 use crate::config::provider::ProviderConfig;
 use crate::conversation::message::Message;
 use crate::conversation::{ContextStats, Conversation};
@@ -13,7 +13,7 @@ use crate::tool::ToolResult;
 
 /// Fallback strategy — matches legacy behavior byte-for-byte.
 #[derive(Debug, Clone)]
-pub struct DefaultCtx {
+pub struct DefaultRenderer {
     /// Token budget for this provider (from `ProviderConfig.context_window`,
     /// clamped to a defensive minimum of 8000 to avoid divide-by-zero
     /// and thrashing in pathological configs).
@@ -27,8 +27,8 @@ pub struct DefaultCtx {
     model_id: String,
 }
 
-impl DefaultCtx {
-    /// Construct a `DefaultCtx` from a provider config.
+impl DefaultRenderer {
+    /// Construct a `DefaultRenderer` from a provider config.
     pub fn new(provider: &ProviderConfig) -> Self {
         Self {
             ctx_window: provider.context_window.max(8000),
@@ -37,7 +37,7 @@ impl DefaultCtx {
     }
 }
 
-impl CtxBuilder for DefaultCtx {
+impl ContextRenderer for DefaultRenderer {
     fn build_messages(
         &self,
         conv: &Conversation,
@@ -101,23 +101,23 @@ mod tests {
 
     #[test]
     fn name_is_default() {
-        let d = DefaultCtx::new(&test_provider(128_000));
+        let d = DefaultRenderer::new(&test_provider(128_000));
         assert_eq!(d.name(), "default");
     }
 
     #[test]
     fn ctx_window_clamped_to_8k_minimum() {
-        let d = DefaultCtx::new(&test_provider(0));
+        let d = DefaultRenderer::new(&test_provider(0));
         assert_eq!(d.ctx_window, 8000);
-        let d = DefaultCtx::new(&test_provider(4_000));
+        let d = DefaultRenderer::new(&test_provider(4_000));
         assert_eq!(d.ctx_window, 8000);
-        let d = DefaultCtx::new(&test_provider(32_000));
+        let d = DefaultRenderer::new(&test_provider(32_000));
         assert_eq!(d.ctx_window, 32_000);
     }
 
     #[test]
     fn build_messages_empty_conv_returns_system_only() {
-        let d = DefaultCtx::new(&test_provider(128_000));
+        let d = DefaultRenderer::new(&test_provider(128_000));
         let conv = Conversation::new();
         let (msgs, _stats) = d.build_messages(&conv, "SYS", "");
         assert_eq!(msgs.len(), 1);
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn compression_plan_none_below_threshold() {
-        let d = DefaultCtx::new(&test_provider(128_000));
+        let d = DefaultRenderer::new(&test_provider(128_000));
         let conv = Conversation::new();
         assert!(d.compression_plan(&conv).is_none());
     }

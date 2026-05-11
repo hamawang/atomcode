@@ -40,7 +40,7 @@ pub struct TurnRunner {
     /// logic like `apply_model_directives` lands on both paths.
     /// Rebuilt on `AgentCommand::ReloadConfig` alongside the agent's
     /// clone.
-    pub ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder>,
+    pub ctx: std::sync::Arc<dyn crate::ctx::ContextRenderer>,
     pub permission: Box<dyn PermissionDecider>,
     /// Files edited during the current session (tracked for context awareness).
     pub recently_edited_files: Vec<String>,
@@ -198,8 +198,8 @@ impl TurnRunner {
         // ToolContext 上同名字段（保留以兼容 Task 4 前的 tool 实现）。
         //
         // 初始 budget 用 ctx 防御 clamp 后的窗口（与下方 actual_tokens 计算
-        // 路径相同：`self.ctx.ctx_window()` 走 CtxBuilder trait，包含
-        // OllamaCtx 4K 下限、DefaultCtx 8K 下限等保护）。`ctx_budget_hint`
+        // 路径相同：`self.ctx.ctx_window()` 走 ContextRenderer trait，包含
+        // OllamaRenderer 4K 下限、DefaultRenderer 8K 下限等保护）。`ctx_budget_hint`
         // 取 ctx_window 作初值——run 内部 messages 构造完成后会立刻减去
         // actual_tokens 改写为真实剩余。`read_budget_tokens` 初值用
         // `ctx_window / 2` 是 P1 简化值（Config 没有 read_budget_per_turn

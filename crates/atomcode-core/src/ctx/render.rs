@@ -2,13 +2,13 @@
 //!
 //! [`build_messages`], [`needs_compression`], and
 //! [`build_compression_content`] implement the out-of-the-box context
-//! behavior. `DefaultCtx` is a thin wrapper over them; `OllamaCtx`
+//! behavior. `DefaultRenderer` is a thin wrapper over them; `OllamaRenderer`
 //! reuses `build_messages` / `build_compression_content` and overrides
 //! only the compression threshold (early trigger).
 //!
 //! Implementations wanting different behavior (different thresholds,
 //! different compression content format, different cold-zone layout)
-//! write their own `impl CtxBuilder` without touching this module.
+//! write their own `impl ContextRenderer` without touching this module.
 //!
 //! All functions here are free functions taking `&Conversation`,
 //! keeping `Conversation` as a pure data container — no render logic

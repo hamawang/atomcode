@@ -6,7 +6,7 @@ pub mod turn;
 /// `KEEP_MESSAGES` messages into a one-line-per-round summary.
 ///
 /// Consumed by `build_compression_content` (producer) and by any
-/// `CtxBuilder` impl that needs to preserve the same "keep recent"
+/// `ContextRenderer` impl that needs to preserve the same "keep recent"
 /// semantics when formulating its compression plan.
 pub(crate) const KEEP_MESSAGES: usize = 20;
 

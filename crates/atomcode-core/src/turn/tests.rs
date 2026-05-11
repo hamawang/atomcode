@@ -231,7 +231,7 @@ fn make_runner(
     tools: ToolRegistry,
     permission: Box<dyn super::permission::PermissionDecider>,
 ) -> TurnRunner {
-    // Tests don't set up real ProviderConfig, so construct a DefaultCtx
+    // Tests don't set up real ProviderConfig, so construct a DefaultRenderer
     // directly with a generous window (matches test_config's implicit budget).
     let test_provider = crate::config::provider::ProviderConfig {
         provider_type: "test".into(),
@@ -250,8 +250,8 @@ fn make_runner(
         skip_tls_verify: false,
         ephemeral: true,
     };
-    let test_ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =
-        std::sync::Arc::new(crate::ctx::DefaultCtx::new(&test_provider));
+    let test_ctx: std::sync::Arc<dyn crate::ctx::ContextRenderer> =
+        std::sync::Arc::new(crate::ctx::DefaultRenderer::new(&test_provider));
 
     TurnRunner {
         provider: std::sync::Arc::new(provider),
@@ -1334,8 +1334,8 @@ mod telemetry_tests {
             skip_tls_verify: false,
             ephemeral: true,
         };
-        let test_ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =
-            std::sync::Arc::new(crate::ctx::DefaultCtx::new(&test_provider_cfg));
+        let test_ctx: std::sync::Arc<dyn crate::ctx::ContextRenderer> =
+            std::sync::Arc::new(crate::ctx::DefaultRenderer::new(&test_provider_cfg));
 
         let runner = TurnRunner {
             provider: std::sync::Arc::new(provider),

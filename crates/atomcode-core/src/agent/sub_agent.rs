@@ -86,7 +86,7 @@ impl SubAgentTask {
 
         // Pick the same ctx strategy the parent AgentLoop would. Sub-agents
         // run on the same provider, so `for_provider` returns the matching
-        // builder (DefaultCtx / OllamaCtx / future per-model strategies).
+        // builder (DefaultRenderer / OllamaRenderer / future per-model strategies).
         // Falls back to a synthetic 128K-window config if the provider name
         // isn't in the config — matches AgentLoop::new's fallback.
         let build_ctx = match config.providers.get(&config.default_provider) {

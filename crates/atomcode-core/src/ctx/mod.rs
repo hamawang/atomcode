@@ -1,22 +1,22 @@
 //! Context construction strategies — one entry point per model/provider.
 //!
-//! This module owns the [`CtxBuilder`] trait (defined below) and the
+//! This module owns the [`ContextRenderer`] trait (defined below) and the
 //! registry function [`for_provider`] (in [`resolver`]). Each concrete
 //! builder lives in its own file to keep [`mod.rs`](self) thin:
 //!
 //! | File          | Role                                                  |
 //! |---------------|-------------------------------------------------------|
-//! | `mod.rs`      | `CtxBuilder` trait definition + re-exports            |
+//! | `mod.rs`      | `ContextRenderer` trait definition + re-exports            |
 //! | `resolver.rs` | `for_provider` dispatch (add new models here)         |
 //! | `render.rs`   | Default render / compression-plan policy              |
-//! | `default.rs`  | `DefaultCtx` — thin wrapper over `render`             |
-//! | `ollama.rs`   | `OllamaCtx` — small-window local models               |
+//! | `default.rs`  | `DefaultRenderer` — thin wrapper over `render`             |
+//! | `ollama.rs`   | `OllamaRenderer` — small-window local models               |
 //! | `truncate.rs` | Shared per-tool truncation helpers                    |
 //!
 //! Adding a new per-model ctx strategy:
 //!
 //! 1. Create `ctx/<name>.rs` with a `pub struct XxxCtx` and
-//!    `impl CtxBuilder for XxxCtx`. Keep all ctor + tests + impl
+//!    `impl ContextRenderer for XxxCtx`. Keep all ctor + tests + impl
 //!    methods in that single file.
 //! 2. Declare `pub mod <name>;` below.
 //! 3. Register in `resolver::for_provider`.
@@ -38,14 +38,14 @@ use crate::conversation::message::Message;
 use crate::conversation::{ContextStats, Conversation};
 use crate::tool::ToolResult;
 
-pub use default::DefaultCtx;
+pub use default::DefaultRenderer;
 pub use env::EnvSnapshot;
-pub use ollama::OllamaCtx;
+pub use ollama::OllamaRenderer;
 pub use resolver::for_provider;
 
 /// Per-session context construction strategy. Selected once at
 /// `AgentLoop::new` via [`for_provider`] and rebuilt on `ReloadConfig`.
-pub trait CtxBuilder: Send + Sync {
+pub trait ContextRenderer: Send + Sync {
     /// Build the messages array to send to the LLM for this turn.
     ///
     /// Implementations are free to:
@@ -85,7 +85,7 @@ pub trait CtxBuilder: Send + Sync {
 
     /// Effective token budget for this strategy.
     ///
-    /// Reflects any defensive clamps the impl applies (e.g. `OllamaCtx`
+    /// Reflects any defensive clamps the impl applies (e.g. `OllamaRenderer`
     /// floors at 4K even if `provider.context_window == 0`). Callers
     /// that need the actual budget — `ctx_budget_hint` reset, datalog,
     /// per-tool truncation — should use this instead of

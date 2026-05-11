@@ -136,7 +136,7 @@ impl AgentLoop {
         // NOTE: model-specific directives (CJK language lock for MiniMax/
         // Qwen/DeepSeek/Kimi, MiniMax thinking discipline) were here but
         // moved to `ctx::render::apply_model_directives`, invoked by each
-        // CtxBuilder impl in `build_messages`. Keeping them out of this
+        // ContextRenderer impl in `build_messages`. Keeping them out of this
         // function keeps agent::prompt free of `if model_id.contains(...)`
         // branches — per-model customization now lives in ctx.
 

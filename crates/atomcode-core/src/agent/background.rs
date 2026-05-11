@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::conversation::Conversation;
-use crate::ctx::CtxBuilder;
+use crate::ctx::ContextRenderer;
 use crate::provider::LlmProvider;
 use crate::tool::{ToolContext, ToolRegistry};
 use crate::turn::event::TurnResult;
@@ -30,7 +30,7 @@ pub async fn run_background_task(
     tools: Arc<ToolRegistry>,
     context: ToolContext,
     config: Config,
-    ctx: Arc<dyn CtxBuilder>,
+    ctx: Arc<dyn ContextRenderer>,
     _progress_tx: mpsc::UnboundedSender<AgentEvent>,
 ) -> AgentEvent {
     match tokio::time::timeout(
@@ -55,7 +55,7 @@ async fn run_background_inner(
     tools: Arc<ToolRegistry>,
     context: ToolContext,
     config: Config,
-    ctx: Arc<dyn CtxBuilder>,
+    ctx: Arc<dyn ContextRenderer>,
 ) -> AgentEvent {
     // Task 4: caller (`AgentLoop::run` 内 BackgroundTask 处理) 已经在
     // 提交给本函数前调过 `isolate()`，所以这里直接用 `context`。

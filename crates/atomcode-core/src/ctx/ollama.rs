@@ -1,6 +1,6 @@
-//! [`OllamaCtx`] — 为本地小窗口 Ollama 模型优化的上下文策略。
+//! [`OllamaRenderer`] — 为本地小窗口 Ollama 模型优化的上下文策略。
 //!
-//! ## 与 [`DefaultCtx`] 的三点差异
+//! ## 与 [`DefaultRenderer`] 的三点差异
 //!
 //! 1. **更早触发压缩**：总 tokens 超过窗口 35% 就压，而非默认的 50%。
 //!    8K 窗口下 ~2800 tokens 即启动压缩，给后续 turn 留呼吸空间。
@@ -25,7 +25,7 @@
 //!
 //! 需要以上行为时,在上层扩展相应模块,不在 ctx 里做。
 
-use super::CtxBuilder;
+use super::ContextRenderer;
 use crate::config::provider::ProviderConfig;
 use crate::conversation::message::Message;
 use crate::conversation::{ContextStats, Conversation};
@@ -33,7 +33,7 @@ use crate::tool::ToolResult;
 
 /// 本地 Ollama 模型的上下文策略。
 #[derive(Debug, Clone)]
-pub struct OllamaCtx {
+pub struct OllamaRenderer {
     /// Token budget, 至少 4K(再低就没意义了)
     ctx_window: usize,
 
@@ -43,7 +43,7 @@ pub struct OllamaCtx {
     model_id: String,
 }
 
-impl OllamaCtx {
+impl OllamaRenderer {
     pub fn new(provider: &ProviderConfig) -> Self {
         // Ollama 的默认 ctx 是 8000(见 default_context_window_for).
         // 再给一个硬下限防 0 / 配置漂移。
@@ -60,7 +60,7 @@ impl OllamaCtx {
     }
 }
 
-impl CtxBuilder for OllamaCtx {
+impl ContextRenderer for OllamaRenderer {
     fn build_messages(
         &self,
         conv: &Conversation,
@@ -71,7 +71,7 @@ impl CtxBuilder for OllamaCtx {
         // token 预算; cold zone / microcompact / hard-cut / turn_reminder
         // 注入的具体策略由 ctx::render 统一执行。
         // model_id 依赖的指令(CJK 语言锁 / MiniMax thinking 纪律)
-        // 在渲染管道前贴到 system prompt 上,与 DefaultCtx 一致。
+        // 在渲染管道前贴到 system prompt 上,与 DefaultRenderer 一致。
         let sys = crate::ctx::render::apply_model_directives(system_prompt, &self.model_id);
         crate::ctx::render::build_messages(conv, &sys, self.ctx_window, turn_reminder)
     }
@@ -120,7 +120,7 @@ impl CtxBuilder for OllamaCtx {
             result.output.truncate(boundary);
             result
                 .output
-                .push_str("\n[... truncated by OllamaCtx (small window) ...]");
+                .push_str("\n[... truncated by OllamaRenderer (small window) ...]");
         }
     }
 
@@ -161,24 +161,24 @@ mod tests {
 
     #[test]
     fn name_is_ollama() {
-        let o = OllamaCtx::new(&ollama_provider(8_000));
+        let o = OllamaRenderer::new(&ollama_provider(8_000));
         assert_eq!(o.name(), "ollama");
     }
 
     #[test]
     fn ctx_window_clamped_to_4k_minimum() {
         // 防御:context_window = 0 或缺失时 fallback 到 4000
-        let o = OllamaCtx::new(&ollama_provider(0));
+        let o = OllamaRenderer::new(&ollama_provider(0));
         assert_eq!(o.ctx_window, 4_000);
 
-        let o = OllamaCtx::new(&ollama_provider(2_000));
+        let o = OllamaRenderer::new(&ollama_provider(2_000));
         assert_eq!(o.ctx_window, 4_000);
 
         // 正常值不变
-        let o = OllamaCtx::new(&ollama_provider(8_000));
+        let o = OllamaRenderer::new(&ollama_provider(8_000));
         assert_eq!(o.ctx_window, 8_000);
 
-        let o = OllamaCtx::new(&ollama_provider(32_000));
+        let o = OllamaRenderer::new(&ollama_provider(32_000));
         assert_eq!(o.ctx_window, 32_000);
     }
 
@@ -186,29 +186,29 @@ mod tests {
     fn tool_output_cap_follows_spec() {
         // ctx=8K → 8000/8=1000, 被 max(2000) 抬到 2000
         assert_eq!(
-            OllamaCtx::new(&ollama_provider(8_000)).tool_output_cap(),
+            OllamaRenderer::new(&ollama_provider(8_000)).tool_output_cap(),
             2_000
         );
         // ctx=16K → 16000/8=2000, 正好等于下限
         assert_eq!(
-            OllamaCtx::new(&ollama_provider(16_000)).tool_output_cap(),
+            OllamaRenderer::new(&ollama_provider(16_000)).tool_output_cap(),
             2_000
         );
         // ctx=32K → 32000/8=4000, 在 [2K, 6K] 内
         assert_eq!(
-            OllamaCtx::new(&ollama_provider(32_000)).tool_output_cap(),
+            OllamaRenderer::new(&ollama_provider(32_000)).tool_output_cap(),
             4_000
         );
         // ctx=64K → 64000/8=8000, 被 min(6000) 压到 6000
         assert_eq!(
-            OllamaCtx::new(&ollama_provider(64_000)).tool_output_cap(),
+            OllamaRenderer::new(&ollama_provider(64_000)).tool_output_cap(),
             6_000
         );
     }
 
     #[test]
     fn truncate_result_enforces_small_cap() {
-        let o = OllamaCtx::new(&ollama_provider(8_000));
+        let o = OllamaRenderer::new(&ollama_provider(8_000));
         let mut r = ToolResult {
             call_id: "t1".into(),
             output: "x".repeat(50_000),
@@ -218,7 +218,7 @@ mod tests {
         // tool_output_cap() = 2000, 加上后缀消息大约 +50 字节
         assert!(
             r.output.len() <= 2_200,
-            "OllamaCtx truncate 后输出 {} 字节超过 cap 2200",
+            "OllamaRenderer truncate 后输出 {} 字节超过 cap 2200",
             r.output.len()
         );
     }
@@ -227,7 +227,7 @@ mod tests {
     fn truncate_result_utf8_safe_on_cjk_boundary() {
         // 回归:3 字节 CJK 字符重复,裁切点可能落在 char 中间,
         // String::truncate 本身会 panic。is_char_boundary 循环修正。
-        let o = OllamaCtx::new(&ollama_provider(8_000));
+        let o = OllamaRenderer::new(&ollama_provider(8_000));
         let mut r = ToolResult {
             call_id: "t1".into(),
             output: "中".repeat(5_000), // 15000 字节,远超 2K cap
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn needs_compression_triggers_earlier_than_default() {
-        let o = OllamaCtx::new(&ollama_provider(8_000));
+        let o = OllamaRenderer::new(&ollama_provider(8_000));
         // 空对话不触发
         let empty = Conversation::new();
         assert!(!o.needs_compression(&empty, 100));
@@ -267,20 +267,20 @@ mod tests {
         // 此时总 tokens 远超 2800
         assert!(
             o.needs_compression(&conv, 50),
-            "大对话下 OllamaCtx 应触发压缩(35% threshold)"
+            "大对话下 OllamaRenderer 应触发压缩(35% threshold)"
         );
     }
 
     #[test]
     fn compression_plan_none_below_threshold() {
-        let o = OllamaCtx::new(&ollama_provider(8_000));
+        let o = OllamaRenderer::new(&ollama_provider(8_000));
         let conv = Conversation::new();
         assert!(o.compression_plan(&conv).is_none());
     }
 
     #[test]
     fn build_messages_returns_nonempty_for_simple_conv() {
-        let o = OllamaCtx::new(&ollama_provider(8_000));
+        let o = OllamaRenderer::new(&ollama_provider(8_000));
         let mut conv = Conversation::new();
         conv.add_user_message("hello");
         let (msgs, stats) = o.build_messages(&conv, "SYS", "");

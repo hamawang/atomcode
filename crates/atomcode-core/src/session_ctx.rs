@@ -9,7 +9,7 @@
 //! - `working_dir`：与 `ToolContext.session.working_dir` 共享同一个 Arc。
 //! - `tool_registry`：`Arc<ToolRegistry>`。
 //! - `permission_store`：`Arc<std::sync::RwLock<PermissionStore>>`。
-//! - `ctx_renderer`：`Arc<dyn CtxBuilder>`（Task 5 改名 `ContextRenderer`）。
+//! - `ctx_renderer`：`Arc<dyn ContextRenderer>`（Task 5 改名 `ContextRenderer`）。
 //! - `event_tx`：`UnboundedSender<AgentEvent>`（送给 UI 的会话总线，clone
 //!   廉价）。**注意**这条总线是 session 维度（AgentEvent），跟 `CallMeta`
 //!   里那个 per-tool-call 的 `UnboundedSender<TurnEvent>` 不是同一个。
@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use lru::LruCache;
 use std::num::NonZeroUsize;
 
-use crate::ctx::CtxBuilder;
+use crate::ctx::ContextRenderer;
 use crate::tool::{file_history, PermissionStore, ReadCacheEntry, ReadCacheKey, ToolRegistry};
 
 /// Per-session 共享状态。AgentLoop 持 `Arc<SessionCtx>`。
@@ -42,9 +42,9 @@ pub struct SessionCtx {
     /// `try_read` / `try_write` 是同步路径，behavior 一致。
     pub permission_store: Arc<std::sync::RwLock<PermissionStore>>,
 
-    /// 上下文构造策略。原 AgentLoop 是 `Arc<dyn CtxBuilder>`，原 Arc 共享。
+    /// 上下文构造策略。原 AgentLoop 是 `Arc<dyn ContextRenderer>`，原 Arc 共享。
     /// 字段名先用 `ctx_renderer`（plan 过渡名）；Task 5 一并改 trait 名。
-    pub ctx_renderer: Arc<dyn CtxBuilder>,
+    pub ctx_renderer: Arc<dyn ContextRenderer>,
 
     /// 事件 tx → UI。原 AgentLoop 是 `mpsc::UnboundedSender<AgentEvent>`，
     /// clone 廉价（内部 Arc）。
@@ -81,7 +81,7 @@ impl SessionCtx {
         working_dir: Arc<RwLock<PathBuf>>,
         tool_registry: Arc<ToolRegistry>,
         permission_store: Arc<std::sync::RwLock<PermissionStore>>,
-        ctx_renderer: Arc<dyn CtxBuilder>,
+        ctx_renderer: Arc<dyn ContextRenderer>,
         event_tx: tokio::sync::mpsc::UnboundedSender<crate::agent::AgentEvent>,
         semantic: Arc<Mutex<crate::semantic::SemanticSearcher>>,
         file_history: Arc<Mutex<file_history::FileHistory>>,

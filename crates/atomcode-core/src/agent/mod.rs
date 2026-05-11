@@ -310,7 +310,7 @@ pub struct AgentLoop {
     /// `build_messages` call and runner's actual send go through the
     /// same instance. Rebuilds on `ReloadConfig` update both clones
     /// (see the reload handler below).
-    pub ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder>,
+    pub ctx: std::sync::Arc<dyn crate::ctx::ContextRenderer>,
 
     /// Session-start environment snapshot — git branch / HEAD / status.
     /// Captured once in `new()`, refreshed on `ChangeDir` (new working
@@ -556,7 +556,7 @@ impl AgentLoop {
 
         // Select the context-construction strategy once for this session.
         // Rebuilds on ReloadConfig when the provider changes.
-        let ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =
+        let ctx: std::sync::Arc<dyn crate::ctx::ContextRenderer> =
             match config.providers.get(&config.default_provider) {
                 Some(pc) => crate::ctx::for_provider(pc),
                 // Fallback for first-run / broken-config path: synthesize a
@@ -1176,7 +1176,7 @@ impl AgentLoop {
         // 670-line files to skeleton when there's plenty of room.
         //
         // Read from `self.ctx` not `self.config` — ctx applies defensive
-        // clamps (e.g. OllamaCtx floors at 4K) that config's raw
+        // clamps (e.g. OllamaRenderer floors at 4K) that config's raw
         // `context_window` doesn't reflect. Using config would tell
         // read_file "you have 128K" when actual budget is 4K.
         // Task 4: ctx_budget_hint 已迁到 `TurnCtx`；TurnRunner 持
@@ -1214,7 +1214,7 @@ impl AgentLoop {
         if self.conversation.messages.len() > 12 {
             // Task-boundary compression goes through the active ctx strategy.
             // No LLM call — the compressed content is already
-            // one-line-per-round summaries (DefaultCtx) compact enough
+            // one-line-per-round summaries (DefaultRenderer) compact enough
             // for cold zone.
             if let Some((content, n_msgs)) = self.ctx.compression_plan(&self.conversation) {
                 let system_prompt = self.build_system_prompt();
@@ -1274,7 +1274,7 @@ impl AgentLoop {
         {
             let model_name = self.turn_runner.provider.model_name().to_string();
             // Use ctx's effective window so datalog matches what build_messages
-            // actually renders with (OllamaCtx 4K floor, etc).
+            // actually renders with (OllamaRenderer 4K floor, etc).
             self.datalog
                 .begin_turn(&content, &model_name, self.ctx.ctx_window());
         }
