@@ -165,14 +165,35 @@ impl SessionCtx {
     }
 
     /// 把 normalized 内容按 sha256 哈希存入 raw_blob_store，返回 hash。
-    /// Task 6 才会有外部调用者；现在留下完整实现以便后续接入。
+    /// Task 6 起带 5MB 软上限：累加 store 内所有 value 字节，超 cap 即 pop_lru
+    /// 直到低于上限，再 put 新 blob。
     pub async fn store_raw_blob(&self, normalized: &str) -> [u8; 32] {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         hasher.update(normalized.as_bytes());
         let hash: [u8; 32] = hasher.finalize().into();
-        self.raw_blob_store.write().await.put(hash, Arc::from(normalized));
+        let mut store = self.raw_blob_store.write().await;
+
+        // 软上限：累加 store 内所有 value 字节，超 5MB 时 pop_lru 直到低于上限
+        let new_blob_len = normalized.len();
+        let mut current_size: usize = store.iter().map(|(_, v)| v.len()).sum();
+        while current_size + new_blob_len > RAW_BLOB_SIZE_CAP_BYTES && !store.is_empty() {
+            if let Some((_, v)) = store.pop_lru() {
+                current_size = current_size.saturating_sub(v.len());
+            }
+        }
+
+        store.put(hash, Arc::from(normalized));
         hash
+    }
+
+    /// 显式收缩：把 store 缩到 `keep_recent` 条以内（保留 LRU 头部）。
+    /// Compactor / 主动驱逐路径使用。
+    pub async fn drop_old_blobs(&self, keep_recent: usize) {
+        let mut store = self.raw_blob_store.write().await;
+        while store.len() > keep_recent {
+            store.pop_lru();
+        }
     }
 
     /// 取回 raw blob（命中即提到 LRU 头部）。
@@ -180,6 +201,9 @@ impl SessionCtx {
         self.raw_blob_store.write().await.get(sha).cloned()
     }
 }
+
+/// raw_blob_store 软上限（字节）。超过即按 LRU 顺序淘汰旧 blob。
+const RAW_BLOB_SIZE_CAP_BYTES: usize = 5 * 1024 * 1024;
 
 /// 构造一个 disabled (no-op) telemetry 句柄。测试与 `ToolContext::new`
 /// 这种没真实 telemetry 配置的场景使用。`crate::tool::disabled_telemetry`
@@ -217,5 +241,36 @@ mod tests {
         let hash = ctx.store_raw_blob("hello").await;
         let got = ctx.get_raw_blob(&hash).await.expect("blob present");
         assert_eq!(got.as_ref(), "hello");
+    }
+
+    #[tokio::test]
+    async fn raw_blob_size_cap_evicts_oldest() {
+        let ctx = SessionCtx::new_minimal(PathBuf::from("/"));
+        // 三个 2MB+1 的 blob，内容仅末位字节不同 → hash 互异；
+        // 累加 6MB+3 > 5MB 上限，触发 LRU 淘汰。
+        let big1 = format!("{}A", "x".repeat(2 * 1024 * 1024));
+        let big2 = format!("{}B", "x".repeat(2 * 1024 * 1024));
+        let big3 = format!("{}C", "x".repeat(2 * 1024 * 1024));
+
+        let h1 = ctx.store_raw_blob(&big1).await;
+        let h2 = ctx.store_raw_blob(&big2).await;
+        let h3 = ctx.store_raw_blob(&big3).await;
+
+        assert_ne!(h1, h2);
+        assert_ne!(h2, h3);
+
+        let store = ctx.raw_blob_store.read().await;
+        let total: usize = store.iter().map(|(_, v)| v.len()).sum();
+        assert!(total <= 5 * 1024 * 1024, "size {} exceeds cap", total);
+    }
+
+    #[tokio::test]
+    async fn drop_old_blobs_keeps_recent() {
+        let ctx = SessionCtx::new_minimal(PathBuf::from("/"));
+        for i in 0..10 {
+            ctx.store_raw_blob(&format!("blob-{}", i)).await;
+        }
+        ctx.drop_old_blobs(3).await;
+        assert_eq!(ctx.raw_blob_store.read().await.len(), 3);
     }
 }

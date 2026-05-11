@@ -6,6 +6,7 @@ pub mod commands;
 pub mod config;
 pub mod conversation;
 pub mod ctx;
+pub mod ctx_pipeline;
 pub mod git;
 pub mod graph;
 pub mod hook;
