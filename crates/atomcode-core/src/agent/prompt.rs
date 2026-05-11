@@ -133,6 +133,13 @@ impl AgentLoop {
             prompt.push('\n');
         }
 
+        // Tool-output truncation marker documentation — explains the
+        // `<atomcode-ctx dropped=...>` tags the LLM will see in tool
+        // observations. Placed AFTER RULES so it lives adjacent to other
+        // tool-related guidance; the section is static text (same bytes
+        // every turn) so prompt caching still hits a long stable prefix.
+        append_truncation_marker_doc(&mut prompt);
+
         // NOTE: model-specific directives (CJK language lock for MiniMax/
         // Qwen/DeepSeek/Kimi, MiniMax thinking discipline) were here but
         // moved to `ctx::render::apply_model_directives`, invoked by each
@@ -141,5 +148,44 @@ impl AgentLoop {
         // branches — per-model customization now lives in ctx.
 
         prompt
+    }
+}
+
+/// Append the tool-output truncation marker documentation to a system
+/// prompt under construction. Explains the `<atomcode-ctx dropped=... />`
+/// XML tag the pipeline injects when tool observations are compressed,
+/// and tells the LLM how to surface the env var escape hatch to the user.
+///
+/// Free function (not a method on `AgentLoop`) so unit tests can
+/// invariant-check the marker section without spinning up a full agent.
+pub(crate) fn append_truncation_marker_doc(prompt: &mut String) {
+    prompt.push_str("\n\n## Output truncation markers\n\n");
+    prompt.push_str("Tool output may contain XML tags like:\n");
+    prompt.push_str("  <atomcode-ctx dropped=\"N\" reason=\"...\" sha256=\"...\"/>\n\n");
+    prompt.push_str("These mean N lines were elided by the output pipeline. The visible portion is\n");
+    prompt.push_str("PARTIAL — do NOT claim totality (e.g., \"the file has X lines\", \"only N errors\n");
+    prompt.push_str("exist\", \"no instances of foo found\") based on truncated output.\n\n");
+    prompt.push_str("Decision-critical outputs (git diff, git log -p, cargo test failures, config\n");
+    prompt.push_str("files, security audits) are NEVER truncated — you always see them raw.\n\n");
+    prompt.push_str("If you need the full content of a truncated output, tell the user to set\n");
+    prompt.push_str("ATOMCODE_DISABLE_TOOL_COMPRESSION=1 and retry.\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_truncation_marker_doc;
+
+    /// 不调 `build_system_prompt`（需要构造一个完整 `AgentLoop`，依赖整个
+    /// runtime / provider / tool registry / config / pipeline），改为直接
+    /// 测 free function `append_truncation_marker_doc` 的输出契约——这是
+    /// `build_system_prompt` 注入该段的唯一来源，能等价覆盖 Step 10.2 的
+    /// 三条 invariant。
+    #[test]
+    fn system_prompt_contains_truncation_marker_doc() {
+        let mut prompt = String::new();
+        append_truncation_marker_doc(&mut prompt);
+        assert!(prompt.contains("Output truncation markers"));
+        assert!(prompt.contains("ATOMCODE_DISABLE_TOOL_COMPRESSION=1"));
+        assert!(prompt.contains("NEVER truncated"));
     }
 }

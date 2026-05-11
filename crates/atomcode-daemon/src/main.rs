@@ -2275,6 +2275,16 @@ fn daemon_port_from_args() -> u16 {
 async fn main() {
     use axum::routing::patch;
 
+    // Tool-output compression auto-disable. The daemon serves an HTTP API
+    // consumed by IDE extensions that perform their own context management;
+    // running our 5-stage pipeline on top would double-truncate and obscure
+    // raw tool observations the IDE needs. Set the env var BEFORE any
+    // `SessionCtx::new` / `ToolOutputPipeline::new` is reached so the
+    // pipeline initializes as `disabled = true` (the constructor reads
+    // `ATOMCODE_DISABLE_TOOL_COMPRESSION` once at build time).
+    std::env::set_var("ATOMCODE_DISABLE_TOOL_COMPRESSION", "1");
+    eprintln!("[ctx] tool compression disabled (daemon mode)");
+
     // Ensure legacy sessions (macOS pre-v4.16 ~/Library/Application Support/atomcode/sessions)
     // are migrated to the canonical location (~/.atomcode/sessions) before any handler reads it.
     SessionManager::migrate_from_legacy();
