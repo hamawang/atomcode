@@ -168,7 +168,13 @@ impl Tool for GlobTool {
             });
         }
 
-        let mut find_args = vec![search_dir.clone(), "-name".to_string(), name_pattern];
+        let mut find_args = vec![
+            search_dir.clone(),
+            "-type".to_string(),
+            "f".to_string(),
+            "-name".to_string(),
+            name_pattern,
+        ];
         for skip in super::SKIP_DIRS {
             find_args.push("-not".to_string());
             find_args.push("-path".to_string());
@@ -326,6 +332,26 @@ mod tests {
         assert!(
             !r.output.contains("Similar directories found"),
             "no hint should fire when dir exists: {}",
+            r.output
+        );
+    }
+
+    #[tokio::test]
+    async fn glob_returns_files_not_matching_directories() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/components/button.ts")).unwrap();
+        std::fs::write(dir.path().join("src/components/input.ts"), "export {};").unwrap();
+
+        let ctx = ToolContext::new(dir.path().to_path_buf());
+        let tool = GlobTool;
+        let args = r#"{"pattern":"src/components/*"}"#;
+
+        let r = tool.execute(args, &ctx).await.unwrap();
+        assert!(r.success);
+        assert!(r.output.contains("input.ts"), "output: {}", r.output);
+        assert!(
+            !r.output.contains("button.ts"),
+            "directories should not be returned as files. output:\n{}",
             r.output
         );
     }
