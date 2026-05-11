@@ -124,6 +124,9 @@ impl SubAgentTask {
             hook_executor: std::sync::Arc::new(
                 crate::hook::executor::HookExecutor::new(hooks)
             ),
+            // Task 3 占位 —— `run_with_filter` 入口会替换。
+            turn: std::sync::Arc::new(crate::turn_ctx::TurnCtx::placeholder()),
+            next_turn_id: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
         };
 
         // 4. Event channel (we drain but don't forward — sub-agent is silent)

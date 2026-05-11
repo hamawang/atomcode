@@ -92,6 +92,9 @@ async fn run_background_inner(
         hook_executor: std::sync::Arc::new(
             crate::hook::executor::HookExecutor::new(hooks)
         ),
+        // Task 3 占位 —— `run_with_filter` 入口会替换。
+        turn: Arc::new(crate::turn_ctx::TurnCtx::placeholder()),
+        next_turn_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
     };
 
     let mut conversation = Conversation::new();

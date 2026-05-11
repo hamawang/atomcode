@@ -266,6 +266,8 @@ fn make_runner(
         hook_executor: std::sync::Arc::new(
             crate::hook::executor::HookExecutor::empty()
         ),
+        turn: std::sync::Arc::new(crate::turn_ctx::TurnCtx::placeholder()),
+        next_turn_id: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
     }
 }
 
@@ -1348,6 +1350,8 @@ mod telemetry_tests {
             hook_executor: std::sync::Arc::new(
                 crate::hook::executor::HookExecutor::empty()
             ),
+            turn: std::sync::Arc::new(crate::turn_ctx::TurnCtx::placeholder()),
+            next_turn_id: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
         };
         (runner, captured)
     }

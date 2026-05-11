@@ -14,6 +14,7 @@ use crate::stream::StreamEvent;
 use crate::tool::{
     PermissionDecision, ToolCall, ToolCallBuffer, ToolContext, ToolRegistry, ToolResult,
 };
+use crate::turn_ctx::TurnCtx;
 
 use super::event::{TurnEvent, TurnResult};
 use super::permission::PermissionDecider;
@@ -57,6 +58,20 @@ pub struct TurnRunner {
     pub file_read_counts: std::collections::HashMap<(String, u64), u32>,
     /// Hook executor — runs user-configured lifecycle hooks at tool execution boundaries.
     pub hook_executor: std::sync::Arc<crate::hook::executor::HookExecutor>,
+    /// Per-turn 状态（cancel / ctx_budget_hint / read_budget_tokens /
+    /// first_error_signatures 等）。在每次 `run_with_filter` 入口被替换为
+    /// 一个新 `Arc<TurnCtx>`，turn 内部通过 `self.turn.X` 访问。
+    ///
+    /// `ToolContext` 上的同名字段（`ctx_budget_hint` / `read_budget_tokens` /
+    /// `first_error_signatures`）暂时保留——它们仍被 tool 实现（bash.rs 等）
+    /// 通过 `&ToolContext` 读取；Task 4 一并迁移并删除 ToolContext 上的副本。
+    /// Task 3 阶段：TurnRunner 内不再向 ToolContext 写这些字段，统一写到
+    /// `self.turn` 上。
+    pub turn: std::sync::Arc<TurnCtx>,
+    /// 单调递增的 turn id 计数器，从 1 开始（0 留给 `TurnCtx::placeholder`）。
+    /// 每次 `run_with_filter` 入口 `fetch_add(1, Relaxed)`，确保同一 TurnRunner
+    /// 上的多次 turn / pipeline_metrics 按 turn_id 做 key 不冲突。
+    pub next_turn_id: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Line-granularity of the read-region bucket used in `file_read_counts`.
@@ -144,6 +159,15 @@ fn lexical_normalize_for_loop_key(path: &Path) -> PathBuf {
 }
 
 impl TurnRunner {
+    /// Allocate the next monotonic turn id. Starts at 1 — id `0` is reserved
+    /// for `TurnCtx::placeholder` so an un-replaced placeholder is obvious.
+    /// `Relaxed` is sufficient: ids only need to be unique per TurnRunner,
+    /// not globally ordered across other atomics.
+    fn next_turn_id(&self) -> crate::turn_ctx::TurnId {
+        use std::sync::atomic::Ordering;
+        self.next_turn_id.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Execute one LLM turn: stream response, execute any tool calls, return result.
     pub async fn run(
         &mut self,
@@ -169,6 +193,37 @@ impl TurnRunner {
         cancel: CancellationToken,
         allowed_tools: Option<&[&str]>,
     ) -> TurnResult {
+        // Task 3: 重建 per-turn TurnCtx 并装到 `self.turn`。后续的 cancel /
+        // ctx_budget_hint / read_budget_tokens 走 `self.turn` 而不再写到
+        // ToolContext 上同名字段（保留以兼容 Task 4 前的 tool 实现）。
+        //
+        // 初始 budget 用 ctx 防御 clamp 后的窗口（与下方 actual_tokens 计算
+        // 路径相同：`self.ctx.ctx_window()` 走 CtxBuilder trait，包含
+        // OllamaCtx 4K 下限、DefaultCtx 8K 下限等保护）。`ctx_budget_hint`
+        // 取 ctx_window 作初值——run 内部 messages 构造完成后会立刻减去
+        // actual_tokens 改写为真实剩余。`read_budget_tokens` 初值用
+        // `ctx_window / 2` 是 P1 简化值（Config 没有 read_budget_per_turn
+        // getter）；tool_calls_buf 处理阶段会被 Layer B 公式覆盖
+        // (`ctx_budget / (5 * num_reads)`)。Task 12 可调。
+        //
+        // `token_budget = ctx_window * 0.4`（spec § 4.2 token 预算公式），
+        // 当前没有读者，预留给 Task 6+ 的 token compactor 使用。
+        //
+        // turn_id 由 `self.next_turn_id()` 分配，单调递增从 1 开始；同一
+        // TurnRunner 上的 multi-turn pipeline_metrics 按 turn_id 做 key
+        // 不冲突。
+        let ctx_window_now = self.ctx.ctx_window();
+        let token_budget_now = ((ctx_window_now as f64) * 0.4) as usize;
+        let read_budget_init = ctx_window_now / 2;
+        let allocated_turn_id = self.next_turn_id();
+        self.turn = std::sync::Arc::new(TurnCtx::new(
+            allocated_turn_id,
+            cancel.clone(),
+            ctx_window_now,
+            read_budget_init,
+            token_budget_now,
+        ));
+
         // Telemetry: build a per-turn context carrying turn_id / provider / model.
         // Emitted on every exit path via the `tel_return!` macro below.
         let turn_id = uuid::Uuid::new_v4();
@@ -216,7 +271,12 @@ impl TurnRunner {
 
         // Set budget hint for read_file dynamic threshold.
         // read_file checks this to decide full content vs skeleton.
-        self.context.ctx_budget_hint.store(
+        //
+        // Task 3: 写到 `self.turn.ctx_budget_hint`。ToolContext 上同名字段
+        // 现在不再由 TurnRunner 写——但 `AgentLoop::process_user_message`
+        // 仍会在 user message 入口写 `turn_runner.context.ctx_budget_hint`
+        // (agent/mod.rs:1136-1139)，那个 reset 路径属于 Task 4 一并清。
+        self.turn.ctx_budget_hint.store(
             context_window.saturating_sub(actual_tokens),
             std::sync::atomic::Ordering::Relaxed,
         );
@@ -740,12 +800,14 @@ impl TurnRunner {
                 .filter(|c| c.name == "read_file")
                 .count()
                 .max(1); // avoid division by zero
+            // Task 3: load/store 走 `self.turn` 上的 turn-local atomic。
+            // ToolContext 副本 Task 4 删除前不再被 TurnRunner 写。
             let budget = self
-                .context
+                .turn
                 .ctx_budget_hint
                 .load(std::sync::atomic::Ordering::Relaxed);
             let per_file = budget / (5 * num_reads);
-            self.context.read_budget_tokens.store(
+            self.turn.read_budget_tokens.store(
                 per_file.max(2000), // floor: ~170 lines always get full content
                 std::sync::atomic::Ordering::Relaxed,
             );

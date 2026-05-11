@@ -588,6 +588,11 @@ impl AgentLoop {
             recent_calls: Vec::new(),
             file_read_counts: std::collections::HashMap::new(),
             hook_executor: hook_executor.clone(),
+            // Task 3: 占位 TurnCtx —— 每次 `run_with_filter` 入口会被替换。
+            // 这里只为字段就位（TurnRunner struct 要求非 Option<Arc<TurnCtx>>）。
+            turn: std::sync::Arc::new(crate::turn_ctx::TurnCtx::placeholder()),
+            // turn_id 从 1 开始（0 留给 placeholder）。fetch_add 返回旧值。
+            next_turn_id: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
         };
 
         // Capture session-start env snapshot (git status, branch, HEAD).

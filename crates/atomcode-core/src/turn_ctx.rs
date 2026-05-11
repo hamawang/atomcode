@@ -37,6 +37,19 @@ impl TurnCtx {
             pipeline_metrics: Arc::new(DashMap::new()),
         }
     }
+
+    /// Cheap placeholder for struct construction. Production paths must
+    /// replace with `TurnCtx::new(...)` via `TurnRunner::next_turn_id()`
+    /// before any tool execution.
+    ///
+    /// `turn_id = 0` is reserved for this placeholder; real ids start at 1
+    /// (see `TurnRunner::next_turn_id`). All atomics start at 0 so any
+    /// accidental read before replacement is obviously wrong — vs
+    /// `usize::MAX` which silently looks like "infinite budget" and would
+    /// mask the missed replacement.
+    pub fn placeholder() -> Self {
+        Self::new(0, CancellationToken::new(), 0, 0, 0)
+    }
 }
 
 #[cfg(test)]
