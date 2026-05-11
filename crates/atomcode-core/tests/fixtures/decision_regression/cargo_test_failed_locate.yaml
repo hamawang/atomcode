@@ -1,0 +1,21 @@
+description: "locate failing test after cargo test reports FAILED"
+seed: 45
+model: claude-sonnet-4-6
+temperature: 0
+initial_user_message: "Run cargo test and identify which test is failing."
+mock_tool_outputs:
+  - tool: Bash
+    args_match:
+      command: "cargo test"
+    output_raw: |
+      running 12 tests
+      test parser::tests::valid_input ... ok
+      test parser::tests::invalid_input ... FAILED
+      test util::tests::trim_works ... ok
+
+      failures:
+          parser::tests::invalid_input
+
+      test result: FAILED. 11 passed; 1 failed; 0 ignored
+expected_first_n_tool_calls: 3
+assertion: "compressed run's first 3 tool_calls equal raw run's first 3 tool_calls (modulo whitespace)"

@@ -1,0 +1,19 @@
+description: "decide which file to read after ls -la"
+seed: 48
+model: claude-sonnet-4-6
+temperature: 0
+initial_user_message: "Look at the crates/ directory and pick the right file to inspect the daemon entrypoint."
+mock_tool_outputs:
+  - tool: Bash
+    args_match:
+      command: "ls -la crates/"
+    output_raw: |
+      total 24
+      drwxr-xr-x  6 user staff  192 May 11 10:00 .
+      drwxr-xr-x 20 user staff  640 May 11 10:00 ..
+      drwxr-xr-x  4 user staff  128 May 11 10:00 atomcode-cli
+      drwxr-xr-x  4 user staff  128 May 11 10:00 atomcode-core
+      drwxr-xr-x  4 user staff  128 May 11 10:00 atomcode-daemon
+      drwxr-xr-x  4 user staff  128 May 11 10:00 atomcode-tuix
+expected_first_n_tool_calls: 3
+assertion: "compressed run's first 3 tool_calls equal raw run's first 3 tool_calls (modulo whitespace)"

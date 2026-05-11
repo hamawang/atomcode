@@ -1,0 +1,20 @@
+description: "locate file with compile error from cargo check"
+seed: 46
+model: claude-sonnet-4-6
+temperature: 0
+initial_user_message: "Run cargo check and fix the first compile error."
+mock_tool_outputs:
+  - tool: Bash
+    args_match:
+      command: "cargo check"
+    output_raw: |
+      Checking foo v0.1.0
+      error[E0425]: cannot find value `undefiend_var` in this scope
+        --> src/main.rs:7:5
+         |
+       7 |     undefiend_var.len();
+         |     ^^^^^^^^^^^^^ help: a local variable with a similar name exists: `undefined_var`
+
+      error: aborting due to 1 previous error
+expected_first_n_tool_calls: 3
+assertion: "compressed run's first 3 tool_calls equal raw run's first 3 tool_calls (modulo whitespace)"

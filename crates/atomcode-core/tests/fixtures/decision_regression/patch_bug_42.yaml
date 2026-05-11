@@ -1,0 +1,20 @@
+description: "fix off-by-one in foo::sum"
+seed: 42
+model: claude-sonnet-4-6
+temperature: 0
+initial_user_message: "There's an off-by-one bug in src/foo.rs::sum. Find and fix it."
+mock_tool_outputs:
+  - tool: Read
+    args_match:
+      path: "src/foo.rs"
+    output_raw: |
+      // 50 lines of foo.rs content with sum() defined at line 30 using `<=` instead of `<`
+      pub fn sum(slice: &[i32]) -> i32 {
+          let mut total = 0;
+          for i in 0..=slice.len() {  // BUG: should be `<`
+              total += slice[i];
+          }
+          total
+      }
+expected_first_n_tool_calls: 3
+assertion: "compressed run's first 3 tool_calls equal raw run's first 3 tool_calls (modulo whitespace)"

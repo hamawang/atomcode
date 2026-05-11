@@ -1,0 +1,24 @@
+description: "refactor parse_input to return Result instead of panic"
+seed: 44
+model: claude-sonnet-4-6
+temperature: 0
+initial_user_message: "Refactor parse_input in src/lib.rs to return Result<Parsed, ParseError> instead of panicking on invalid input."
+mock_tool_outputs:
+  - tool: Read
+    args_match:
+      path: "src/lib.rs"
+    output_raw: |
+      pub fn parse_input(s: &str) -> Parsed {
+          if s.is_empty() {
+              panic!("empty input not allowed");
+          }
+          Parsed { raw: s.to_string() }
+      }
+
+      pub struct Parsed { pub raw: String }
+  - tool: Edit
+    args_match:
+      path: "src/lib.rs"
+    output_raw: "File modified successfully"
+expected_first_n_tool_calls: 3
+assertion: "compressed run's first 3 tool_calls equal raw run's first 3 tool_calls (modulo whitespace)"

@@ -1,0 +1,20 @@
+description: "decide next step after reading Cargo.toml"
+seed: 49
+model: claude-sonnet-4-6
+temperature: 0
+initial_user_message: "Read the workspace Cargo.toml and tell me which version of tokio is pinned."
+mock_tool_outputs:
+  - tool: Read
+    args_match:
+      path: "Cargo.toml"
+    output_raw: |
+      [workspace]
+      members = ["crates/*"]
+      resolver = "2"
+
+      [workspace.dependencies]
+      tokio = { version = "1.40", features = ["full"] }
+      anyhow = "1"
+      serde = { version = "1", features = ["derive"] }
+expected_first_n_tool_calls: 2
+assertion: "compressed run's first 2 tool_calls equal raw run's first 2 tool_calls (modulo whitespace)"

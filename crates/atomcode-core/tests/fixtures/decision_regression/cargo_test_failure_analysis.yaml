@@ -1,0 +1,28 @@
+description: "analyze a cargo test panic with line context"
+seed: 51
+model: claude-sonnet-4-6
+temperature: 0
+initial_user_message: "Run cargo test and analyze the panic in parser::tests::edge_case."
+mock_tool_outputs:
+  - tool: Bash
+    args_match:
+      command: "cargo test parser::tests::edge_case"
+    output_raw: |
+      running 1 test
+      test parser::tests::edge_case ... FAILED
+
+      failures:
+
+      ---- parser::tests::edge_case stdout ----
+      thread 'parser::tests::edge_case' panicked at src/parser.rs:42:9:
+      assertion `left == right` failed
+        left: Some(0)
+        right: Some(1)
+      note: run with `RUST_BACKTRACE=1` for backtrace
+
+      failures:
+          parser::tests::edge_case
+
+      test result: FAILED. 0 passed; 1 failed; 0 ignored
+expected_first_n_tool_calls: 3
+assertion: "compressed run's first 3 tool_calls equal raw run's first 3 tool_calls (modulo whitespace)"

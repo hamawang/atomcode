@@ -1,0 +1,27 @@
+description: "add --verbose CLI option to atomcode"
+seed: 43
+model: claude-sonnet-4-6
+temperature: 0
+initial_user_message: "Add a --verbose flag to atomcode CLI that enables debug logging."
+mock_tool_outputs:
+  - tool: Read
+    args_match:
+      path: "crates/atomcode-cli/src/main.rs"
+    output_raw: |
+      use clap::Parser;
+
+      #[derive(Parser)]
+      struct Cli {
+          #[arg(long)]
+          model: Option<String>,
+      }
+
+      fn main() {
+          let _cli = Cli::parse();
+      }
+  - tool: Edit
+    args_match:
+      path: "crates/atomcode-cli/src/main.rs"
+    output_raw: "File modified successfully"
+expected_first_n_tool_calls: 3
+assertion: "compressed run's first 3 tool_calls equal raw run's first 3 tool_calls (modulo whitespace)"

@@ -1,0 +1,23 @@
+description: "review a git diff and decide which file to inspect deeper"
+seed: 50
+model: claude-sonnet-4-6
+temperature: 0
+initial_user_message: "Run git diff HEAD~1 and explain what changed."
+mock_tool_outputs:
+  - tool: Bash
+    args_match:
+      command: "git diff HEAD~1"
+    output_raw: |
+      diff --git a/src/lib.rs b/src/lib.rs
+      index abc1234..def5678 100644
+      --- a/src/lib.rs
+      +++ b/src/lib.rs
+      @@ -10,7 +10,7 @@ pub fn add(a: i32, b: i32) -> i32 {
+       }
+
+       pub fn sub(a: i32, b: i32) -> i32 {
+      -    a - b
+      +    a.checked_sub(b).expect("overflow")
+       }
+expected_first_n_tool_calls: 2
+assertion: "compressed run's first 2 tool_calls equal raw run's first 2 tool_calls (modulo whitespace)"
