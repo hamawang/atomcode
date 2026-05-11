@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::Config;
 use crate::conversation::Conversation;
 use crate::provider::LlmProvider;
+use crate::session_ctx::SessionCtx;
 use crate::skill::SkillRegistry;
 use crate::tool::use_skill::UseSkillTool;
 use crate::tool::{PermissionDecision, PermissionStore, ToolCall, ToolContext, ToolRegistry};
@@ -282,12 +283,24 @@ pub(crate) struct DisciplineState {
 
 /// The agent loop state.
 pub struct AgentLoop {
+    /// Per-session 共享状态。Task 2 引入。
+    ///
+    /// 当前装载的字段：`working_dir`（与 ToolContext 同 Arc 共享）、
+    /// `tool_registry`、`permission_store`、`ctx_renderer`、`event_tx`、
+    /// `raw_blob_store`。这些字段同时仍以原名挂在 AgentLoop 上 —
+    /// `session` 内持的是它们的 `Arc` clone（或同源 sender），两端引用同一份
+    /// 数据。Behavior 0 风险；后续 Task 把读写点逐步切到 `self.session.X`
+    /// 后再删除原字段。
+    ///
+    /// 未装载的字段（`conversation` / `env_snapshot` / `config`）当前是
+    /// AgentLoop 上的 owned 非 Arc 形态，迁入 SessionCtx 需把所有读写点
+    /// 升级到 `RwLock + .await`，超出 Task 2 边界，留待后续 task。
+    pub session: std::sync::Arc<SessionCtx>,
+
     // Core components
     pub conversation: Conversation,
-    pub tool_registry: std::sync::Arc<ToolRegistry>,
     /// TurnRunner owns the provider, tools, and context.
     pub turn_runner: TurnRunner,
-    pub permission_store: std::sync::Arc<std::sync::RwLock<PermissionStore>>,
     pub config: Config,
     /// Context construction strategy for the active provider. Selected
     /// at construction via `ctx::for_provider` and rebuilt on
@@ -583,11 +596,20 @@ impl AgentLoop {
         // before the first turn's system prompt is assembled.
         let env_snapshot = crate::ctx::EnvSnapshot::capture(&working_dir);
 
+        // Task 2: 装配 SessionCtx，让 session 级共享资源对外有单一 Arc 句柄。
+        // 字段都来自上方已构造好的 Arc / Sender — 这里只是收束，没有新分配。
+        let session = std::sync::Arc::new(SessionCtx::new(
+            tool_context.working_dir.clone(),
+            shared_tools.clone(),
+            permission_store.clone(),
+            ctx.clone(),
+            event_tx.clone(),
+        ));
+
         let agent = Self {
+            session,
             conversation,
-            tool_registry: shared_tools.clone(),
             turn_runner,
-            permission_store,
             config,
             ctx,
             env_snapshot,
@@ -1349,7 +1371,7 @@ impl AgentLoop {
                 let approval_req_rx = &mut self.approval_req_rx;
                 let event_tx = &self.event_tx;
                 let approval_resp_tx = &self.approval_resp_tx;
-                let permission_store = &self.permission_store;
+                let permission_store = &self.session.permission_store;
                 let cancel_token = &mut self.cancel_token;
                 let last_approval_request = &mut self.last_approval_request;
                 let pending_input = &mut self.pending_input;
@@ -2469,7 +2491,7 @@ impl AgentLoop {
         // Dispatch
         let pool = sub_agent::SubAgentPool::new(tasks);
         let provider = self.turn_runner.provider.clone();
-        let tools = self.tool_registry.clone();
+        let tools = self.session.tool_registry.clone();
         let config = self.config.clone();
 
         let results = pool
