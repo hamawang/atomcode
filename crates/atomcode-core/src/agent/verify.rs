@@ -106,13 +106,13 @@ impl AgentLoop {
         let wd = self
             .turn_runner
             .context
-            .working_dir
+            .session.working_dir
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
 
         let mut warnings: Vec<String> = Vec::new();
-        let mut searcher = self.turn_runner.context.semantic.lock().await;
+        let mut searcher = self.turn_runner.context.session.semantic.lock().await;
 
         for file in &self.files_edited_this_turn {
             // Resolve to full path
@@ -153,7 +153,7 @@ impl AgentLoop {
         let wd = self
             .turn_runner
             .context
-            .working_dir
+            .session.working_dir
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
@@ -184,7 +184,7 @@ impl AgentLoop {
         let wd = self
             .turn_runner
             .context
-            .working_dir
+            .session.working_dir
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();

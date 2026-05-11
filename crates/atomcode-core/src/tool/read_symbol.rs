@@ -44,7 +44,7 @@ impl Tool for ReadSymbolTool {
             Ok(parsed) => parsed,
             Err(_) => return self.approval(args),
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return self.approval(args),
         };
@@ -60,7 +60,7 @@ impl Tool for ReadSymbolTool {
 
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: ReadSymbolArgs = serde_json::from_str(args)?;
-        let working_dir = ctx.working_dir.read().await.clone();
+        let working_dir = ctx.session.working_dir.read().await.clone();
         let path = match super::inspect_path_access(&parsed.file_path, &working_dir) {
             Ok(access) => access.path,
             Err(err) => {
@@ -80,7 +80,7 @@ impl Tool for ReadSymbolTool {
             });
         }
 
-        let mut searcher = ctx.semantic.lock().await;
+        let mut searcher = ctx.session.semantic.lock().await;
         match searcher.extract_symbol(&path, &parsed.symbol) {
             Some(slice) => {
                 let mut out = format!(

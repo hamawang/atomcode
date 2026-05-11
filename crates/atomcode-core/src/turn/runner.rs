@@ -364,7 +364,7 @@ impl TurnRunner {
         let pending_request_log = {
             let wd = self
                 .context
-                .working_dir
+                .session.working_dir
                 .try_read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
@@ -460,7 +460,7 @@ impl TurnRunner {
                     message_tokens,
                     messages_count,
                 };
-                let tel = self.context.telemetry.clone();
+                let tel = self.context.session.telemetry.clone();
                 let emit_ctx = scope_ctx.clone();
                 CurrentContext::scope(emit_ctx, || async move {
                     tel.track(event);
@@ -740,7 +740,7 @@ impl TurnRunner {
         let response_duration = stream_start.elapsed().as_millis() as u64;
         let wd = self
             .context
-            .working_dir
+            .session.working_dir
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
@@ -1156,11 +1156,15 @@ impl TurnRunner {
         // `ctx.working_dir` in place; we compare before/after to emit a
         // `WorkingDirChanged` event so the TUI footer can track the cwd
         // without polling the `Arc<RwLock<PathBuf>>` every frame.
-        let wd_before = self.context.working_dir.read().await.clone();
+        let wd_before = self.context.session.working_dir.read().await.clone();
 
-        // Set up event sender for real-time tool output streaming
-        self.context.event_tx = Some(std::sync::Arc::new(event_tx.clone()));
-        self.context.current_call_id = Some(call.id.clone());
+        // Set up event sender for real-time tool output streaming.
+        // Task 4: 改写 `self.context.call.{event_tx,call_id}` 而不是替换
+        // 字段 — ToolContext 不再 `derive Clone`，但 `call: CallMeta` 仍
+        // 可以独立 mutate。`call_id` 现在是非 Option `String`，空字符串
+        // 表示"未设置"（占位 ctx 测试场景）。
+        self.context.call.event_tx = Some(std::sync::Arc::new(event_tx.clone()));
+        self.context.call.call_id = call.id.clone();
 
         // Execute the tool. Race against `cancel` so Ctrl+C aborts a
         // long-running tool future instead of waiting for it to finish.
@@ -1173,8 +1177,8 @@ impl TurnRunner {
             r = tool.execute(&call.arguments, &self.context) => r,
             _ = cancel.cancelled() => {
                 // Clean up event sender
-                self.context.event_tx = None;
-                self.context.current_call_id = None;
+                self.context.call.event_tx = None;
+                self.context.call.call_id = String::new();
 
                 let duration = start.elapsed();
                 let output = "[Cancelled by user]".to_string();
@@ -1194,8 +1198,8 @@ impl TurnRunner {
         };
 
         // Clean up event sender after tool execution
-        self.context.event_tx = None;
-        self.context.current_call_id = None;
+        self.context.call.event_tx = None;
+        self.context.call.call_id = String::new();
 
         let duration = start.elapsed();
 
@@ -1203,7 +1207,7 @@ impl TurnRunner {
         // a TurnEvent so the TUI layer can keep its footer in sync. Emit
         // before ToolCallResult so consumers that redraw on result see
         // the new cwd in the same frame.
-        let wd_after = self.context.working_dir.read().await.clone();
+        let wd_after = self.context.session.working_dir.read().await.clone();
         if wd_after != wd_before {
             let _ = event_tx.send(TurnEvent::WorkingDirChanged(wd_after));
         }
@@ -1253,7 +1257,7 @@ impl TurnRunner {
     ) -> crate::hook::HookContext {
         let wd = self
             .context
-            .working_dir
+            .session.working_dir
             .try_read()
             .map(|g| g.display().to_string())
             .unwrap_or_default();
@@ -1292,7 +1296,7 @@ impl TurnRunner {
     /// a loop — only literal re-reads do.
     pub(super) fn detect_call_loop(&mut self, tool_name: &str, args: &str) -> Option<String> {
         // --- Pattern 1: per-region read saturation ----------------------------
-        let working_dir = self.context.working_dir.try_read().ok().map(|g| g.clone());
+        let working_dir = self.context.session.working_dir.try_read().ok().map(|g| g.clone());
         if tool_name == "read_file" {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
                 if let Some(fp) = v.get("file_path").and_then(|v| v.as_str()) {

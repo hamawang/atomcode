@@ -61,7 +61,7 @@ impl Tool for WriteFileTool {
             Ok(parsed) => parsed,
             Err(_) => return base,
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return base,
         };
@@ -111,7 +111,7 @@ impl Tool for WriteFileTool {
                 });
             }
         };
-        let working_dir = ctx.working_dir.read().await.clone();
+        let working_dir = ctx.session.working_dir.read().await.clone();
         let path = match super::inspect_path_access(&parsed.file_path, &working_dir) {
             Ok(access) => access.path,
             Err(err) => {
@@ -124,7 +124,7 @@ impl Tool for WriteFileTool {
         };
 
         // Backup before write (git checkpoint + file-level backup)
-        ctx.file_history
+        ctx.session.file_history
             .lock()
             .await
             .backup_before_write(&path.to_string_lossy())

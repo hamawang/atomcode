@@ -61,7 +61,7 @@ impl Tool for TraceCalleesTool {
         let parsed: TraceCalleesArgs = serde_json::from_str(args)?;
         let depth = parsed.depth.unwrap_or(3).min(5);
 
-        let graph = ctx.graph.read().await;
+        let graph = ctx.session.graph.read().await;
 
         if !graph.is_ready() {
             return Ok(ToolResult {

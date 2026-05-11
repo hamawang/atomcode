@@ -59,7 +59,7 @@ impl Tool for TraceChainTool {
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: TraceChainArgs = serde_json::from_str(args)?;
 
-        let graph = ctx.graph.read().await;
+        let graph = ctx.session.graph.read().await;
 
         if !graph.is_ready() {
             return Ok(ToolResult {

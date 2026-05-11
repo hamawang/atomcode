@@ -66,7 +66,7 @@ impl Tool for GrepTool {
             Ok(parsed) => parsed,
             Err(_) => return self.approval(args),
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return self.approval(args),
         };
@@ -87,7 +87,7 @@ impl Tool for GrepTool {
         let parsed: GrepArgs = serde_json::from_str(args)?;
         let path = parsed.path.as_deref().unwrap_or(".");
 
-        let wd = ctx.working_dir.read().await.clone();
+        let wd = ctx.session.working_dir.read().await.clone();
 
         // Graph enhancement: build a short header when pattern looks like an
         // identifier and no specific path is given (project-wide search).
@@ -241,7 +241,7 @@ impl Tool for GrepTool {
         }
 
         // Annotate matching lines with enclosing function name (tree-sitter)
-        let mut searcher = ctx.semantic.lock().await;
+        let mut searcher = ctx.session.semantic.lock().await;
         let mut annotated: Vec<String> = Vec::new();
         let mut sym_cache: std::collections::HashMap<String, Vec<crate::semantic::Symbol>> =
             std::collections::HashMap::new();
@@ -312,7 +312,7 @@ impl GrepTool {
         wd: &std::path::Path,
     ) -> Option<String> {
         let query_word = extract_graph_candidates(pattern)?;
-        let graph = ctx.graph.read().await;
+        let graph = ctx.session.graph.read().await;
         if !graph.is_ready() {
             return None;
         }

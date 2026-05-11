@@ -44,7 +44,7 @@ impl AgentLoop {
         let wd: PathBuf = self
             .turn_runner
             .context
-            .working_dir
+            .session.working_dir
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
@@ -145,7 +145,7 @@ impl AgentLoop {
         // This gives the model the actual broken code so it can edit directly in Turn 1.
         let diag_text = diagnostics.join("\n");
         let mut extracted_code = Vec::new();
-        let mut searcher = self.turn_runner.context.semantic.lock().await;
+        let mut searcher = self.turn_runner.context.session.semantic.lock().await;
 
         // Match patterns like "FileName.java:45" or "file.py:123" or "file.rs:45"
         let file_line_re = regex::Regex::new(r"(\w+\.\w+):(\d+)")
@@ -224,7 +224,7 @@ impl AgentLoop {
 
         // Phase 3: Auto-inject call chain from code graph.
         {
-            let graph = self.turn_runner.context.graph.read().await;
+            let graph = self.turn_runner.context.session.graph.read().await;
             if graph.is_ready() {
                 let mut injected_chains = Vec::new();
                 let mut fn_names: Vec<String> = Vec::new();

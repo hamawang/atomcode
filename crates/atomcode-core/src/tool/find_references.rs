@@ -45,7 +45,7 @@ impl Tool for FindReferencesTool {
             Ok(parsed) => parsed,
             Err(_) => return self.approval(args),
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return self.approval(args),
         };
@@ -58,7 +58,7 @@ impl Tool for FindReferencesTool {
 
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: FindReferencesArgs = serde_json::from_str(args)?;
-        let wd = ctx.working_dir.read().await.clone();
+        let wd = ctx.session.working_dir.read().await.clone();
         let search_dir =
             match super::inspect_path_access(parsed.path.as_deref().unwrap_or("."), &wd) {
                 Ok(access) => access.path.to_string_lossy().to_string(),
@@ -109,7 +109,7 @@ impl Tool for FindReferencesTool {
         }
 
         // Classify each match using tree-sitter
-        let mut searcher = ctx.semantic.lock().await;
+        let mut searcher = ctx.session.semantic.lock().await;
         let mut definitions = Vec::new();
         let mut references = Vec::new();
 

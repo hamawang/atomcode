@@ -53,7 +53,7 @@ impl Tool for DiagnosticsTool {
             severity: None,
         });
 
-        let lsp = match &ctx.lsp {
+        let lsp = match &ctx.session.lsp {
             Some(lsp) => lsp,
             None => {
                 return Ok(ToolResult {

@@ -12,7 +12,7 @@ impl AgentLoop {
             let wd: PathBuf = self
                 .turn_runner
                 .context
-                .working_dir
+                .session.working_dir
                 .try_read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
@@ -22,7 +22,7 @@ impl AgentLoop {
         let resolved = std::fs::canonicalize(&new_path).unwrap_or(new_path);
         if resolved.is_dir() {
             {
-                let mut wd = self.turn_runner.context.working_dir.write().await;
+                let mut wd = self.turn_runner.context.session.working_dir.write().await;
                 *wd = resolved.clone();
             }
             self.datalog.set_working_dir(&resolved);
@@ -46,7 +46,7 @@ impl AgentLoop {
             let new_graph = crate::graph::persist::load(&graph_path);
             // Swap graph data (reuse the same Arc, just replace contents)
             {
-                let mut g = self.turn_runner.context.graph.write().await;
+                let mut g = self.turn_runner.context.session.graph.write().await;
                 *g = new_graph;
             }
             // Cancel the previous indexer so rapid `/cd` chains don't
@@ -62,7 +62,7 @@ impl AgentLoop {
             // multi-MB tree-sitter walk pegging CPU for minutes.
             // `should_index` covers $HOME / `/` / umbrella cases.
             if crate::graph::indexer::should_index(&resolved) {
-                let graph_clone = self.turn_runner.context.graph.clone();
+                let graph_clone = self.turn_runner.context.session.graph.clone();
                 let wd_for_indexer = resolved.clone();
                 let cancel = self.indexer_cancel.clone();
                 tokio::spawn(async move {

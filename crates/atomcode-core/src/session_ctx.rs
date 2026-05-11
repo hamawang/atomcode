@@ -1,38 +1,37 @@
 //! SessionCtx — per-session 共享状态。详见 spec § 4.1。
 //!
-//! Task 2: 装配 AgentLoop 上**可共享**的 session 级字段（Arc / Sender /
-//! Clone 类型），让子组件（Task 3+ 引入的 TurnCtx、tool 调度回调）能通过单
-//! 一 `Arc<SessionCtx>` 句柄访问，而不再依赖 AgentLoop 的具体 fields。
+//! Task 4 起，SessionCtx 收下了原本错位挂在 `ToolContext` 上的 7 个 session
+//! 级字段（semantic / file_history / graph / read_cache / telemetry / lsp /
+//! 以及 working_dir 的 canonical 副本）。`ToolContext` 自此降级为三引用聚
+//! 合体 `{session, turn, call}`，不再 derive `Clone`（G2）。
 //!
-//! 注：spec § 4.1 草案中提到的若干字段当前在 atomcode 的实际位置：
-//! - `read_cache / semantic / file_history / graph / lsp / telemetry`：在
-//!   `crate::tool::ToolContext` 内。本 Task 不动 ToolContext。
-//! - `conversation / env_snapshot / config`：在 AgentLoop 内以 owned 非 Arc
-//!   形态持有，且有多处同步 mutation 路径。把它们迁入 `Arc<SessionCtx>`
-//!   需要把所有读写点升级到 `RwLock + .await`，这是 behavior 变更，超出
-//!   Task 2 "pure refactor" 边界。留待后续 task。
-//!
-//! 因此当前 SessionCtx 只装载下列**真正能共享**的字段：
-//! - `working_dir`：与 ToolContext 共享同一个 `Arc<RwLock<PathBuf>>`。
+//! Task 2 阶段挂入的字段：
+//! - `working_dir`：与 `ToolContext.session.working_dir` 共享同一个 Arc。
 //! - `tool_registry`：`Arc<ToolRegistry>`。
 //! - `permission_store`：`Arc<std::sync::RwLock<PermissionStore>>`。
 //! - `ctx_renderer`：`Arc<dyn CtxBuilder>`（Task 5 改名 `ContextRenderer`）。
-//! - `event_tx`：`UnboundedSender<AgentEvent>`（Clone 廉价）。
+//! - `event_tx`：`UnboundedSender<AgentEvent>`（送给 UI 的会话总线，clone
+//!   廉价）。**注意**这条总线是 session 维度（AgentEvent），跟 `CallMeta`
+//!   里那个 per-tool-call 的 `UnboundedSender<TurnEvent>` 不是同一个。
 //! - `raw_blob_store`：`RwLock<LruCache>`（Task 1 引入；Task 6 后正式启用）。
+//!
+//! Task 4 新挂入的 7 个 session 字段：semantic / file_history / graph /
+//! read_cache / first_error_signatures 之外的 first-class 数据源 — 详见
+//! 各字段 doc。
 
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use std::path::PathBuf;
 use lru::LruCache;
 use std::num::NonZeroUsize;
 
 use crate::ctx::CtxBuilder;
-use crate::tool::{PermissionStore, ToolRegistry};
+use crate::tool::{file_history, PermissionStore, ReadCacheEntry, ReadCacheKey, ToolRegistry};
 
 /// Per-session 共享状态。AgentLoop 持 `Arc<SessionCtx>`。
 pub struct SessionCtx {
-    /// Working directory snapshot — 与 `ToolContext.working_dir` 通过同一个
-    /// `Arc` 共享 storage。任何 `/cd` 写入都会反映在双方。
+    /// Working directory snapshot — 与 `ToolContext.session.working_dir`
+    /// 通过同一个 `Arc` 共享 storage。任何 `/cd` 写入都会反映在双方。
     pub working_dir: Arc<RwLock<PathBuf>>,
 
     /// 工具注册表。原 AgentLoop 用 `Arc<ToolRegistry>`，原 Arc 共享进来。
@@ -53,16 +52,43 @@ pub struct SessionCtx {
 
     /// Raw blob LRU — 工具输出归档（Task 1 引入；Task 6 后才正式使用）。
     pub raw_blob_store: RwLock<LruCache<[u8; 32], Arc<str>>>,
+
+    /// 语义搜索器。原 `ToolContext.semantic`，Task 4 迁入。
+    pub semantic: Arc<Mutex<crate::semantic::SemanticSearcher>>,
+
+    /// 文件读写历史，用于诊断 / 防回放。原 `ToolContext.file_history`，
+    /// Task 4 迁入。
+    pub file_history: Arc<Mutex<file_history::FileHistory>>,
+
+    /// 代码图（symbol / 调用关系）。原 `ToolContext.graph`，Task 4 迁入。
+    pub graph: Arc<RwLock<crate::graph::CodeGraph>>,
+
+    /// read_file 输出缓存。原 `ToolContext.read_cache`，Task 4 迁入。
+    pub read_cache: Arc<RwLock<std::collections::HashMap<ReadCacheKey, ReadCacheEntry>>>,
+
+    /// 共享 telemetry 句柄（disabled 时也是 Some，不会 None）。原
+    /// `ToolContext.telemetry`，Task 4 迁入。
+    pub telemetry: Arc<atomcode_telemetry::Telemetry>,
+
+    /// LSP 管理器。`None` 时表示禁用 LSP。原 `ToolContext.lsp`，Task 4 迁入。
+    pub lsp: Option<Arc<crate::lsp::manager::LspManager>>,
 }
 
 impl SessionCtx {
     /// 完整构造器。`AgentLoop::new` 在装配 agent struct 之前调用。
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         working_dir: Arc<RwLock<PathBuf>>,
         tool_registry: Arc<ToolRegistry>,
         permission_store: Arc<std::sync::RwLock<PermissionStore>>,
         ctx_renderer: Arc<dyn CtxBuilder>,
         event_tx: tokio::sync::mpsc::UnboundedSender<crate::agent::AgentEvent>,
+        semantic: Arc<Mutex<crate::semantic::SemanticSearcher>>,
+        file_history: Arc<Mutex<file_history::FileHistory>>,
+        graph: Arc<RwLock<crate::graph::CodeGraph>>,
+        read_cache: Arc<RwLock<std::collections::HashMap<ReadCacheKey, ReadCacheEntry>>>,
+        telemetry: Arc<atomcode_telemetry::Telemetry>,
+        lsp: Option<Arc<crate::lsp::manager::LspManager>>,
     ) -> Self {
         Self {
             working_dir,
@@ -71,12 +97,38 @@ impl SessionCtx {
             ctx_renderer,
             event_tx,
             raw_blob_store: RwLock::new(LruCache::new(NonZeroUsize::new(256).unwrap())),
+            semantic,
+            file_history,
+            graph,
+            read_cache,
+            telemetry,
+            lsp,
+        }
+    }
+
+    /// 通知 LSP 文件已变更（write/edit/search_replace 工具的便捷封装）。
+    /// 原 `ToolContext::notify_lsp_file_changed`，随 `lsp` 字段一起迁入。
+    pub async fn notify_lsp_file_changed(&self, path: &std::path::Path, content: &str) {
+        if let Some(ref lsp) = self.lsp {
+            if let Err(e) = lsp.notify_file_changed(path, content).await {
+                eprintln!(
+                    "[lsp] Failed to refresh diagnostics for {}: {}",
+                    path.display(),
+                    e
+                );
+            }
         }
     }
 
     /// 测试 / Task 1 兼容用最小构造器。生产路径走 [`Self::new`]。
     #[cfg(test)]
     pub fn new_minimal(working_dir: PathBuf) -> Self {
+        Self::new_minimal_with_session_id(working_dir, "default")
+    }
+
+    /// 测试用最小构造器（指定 session_id，用于 file_history 命名）。
+    #[cfg(test)]
+    pub fn new_minimal_with_session_id(working_dir: PathBuf, session_id: &str) -> Self {
         use crate::config::provider::ProviderConfig;
         let ephemeral_provider = ProviderConfig {
             provider_type: String::new(),
@@ -103,6 +155,12 @@ impl SessionCtx {
             Arc::new(std::sync::RwLock::new(PermissionStore::new())),
             crate::ctx::for_provider(&ephemeral_provider),
             event_tx,
+            Arc::new(Mutex::new(crate::semantic::SemanticSearcher::new())),
+            Arc::new(Mutex::new(file_history::FileHistory::new(session_id))),
+            Arc::new(RwLock::new(crate::graph::CodeGraph::new())),
+            Arc::new(RwLock::new(std::collections::HashMap::new())),
+            disabled_telemetry(),
+            None,
         )
     }
 
@@ -121,6 +179,18 @@ impl SessionCtx {
     pub async fn get_raw_blob(&self, sha: &[u8; 32]) -> Option<Arc<str>> {
         self.raw_blob_store.write().await.get(sha).cloned()
     }
+}
+
+/// 构造一个 disabled (no-op) telemetry 句柄。测试与 `ToolContext::new`
+/// 这种没真实 telemetry 配置的场景使用。`crate::tool::disabled_telemetry`
+/// 是同源实现，两边等价（暂时双份留着，等 ToolContext 完全脱钩后再合并）。
+pub(crate) fn disabled_telemetry() -> Arc<atomcode_telemetry::Telemetry> {
+    let cfg = atomcode_telemetry::ResolvedConfig {
+        state: atomcode_telemetry::TelemetryState::Disabled("default"),
+        endpoint: "http://localhost/v1/events".into(),
+        atomcode_dir: std::path::PathBuf::from("/tmp"),
+    };
+    atomcode_telemetry::Telemetry::init(cfg, env!("CARGO_PKG_VERSION").into())
 }
 
 #[cfg(test)]

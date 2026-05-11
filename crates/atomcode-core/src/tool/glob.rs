@@ -50,7 +50,7 @@ impl Tool for GlobTool {
             Ok(parsed) => parsed,
             Err(_) => return self.approval(args),
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return self.approval(args),
         };
@@ -72,7 +72,7 @@ impl Tool for GlobTool {
 
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: GlobArgs = serde_json::from_str(args)?;
-        let wd = ctx.working_dir.read().await.clone();
+        let wd = ctx.session.working_dir.read().await.clone();
         let base_dir = match super::inspect_path_access(parsed.path.as_deref().unwrap_or("."), &wd)
         {
             Ok(access) => access.path.to_string_lossy().to_string(),

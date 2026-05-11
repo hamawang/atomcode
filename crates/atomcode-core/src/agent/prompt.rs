@@ -24,7 +24,7 @@ impl AgentLoop {
         let wd: PathBuf = self
             .turn_runner
             .context
-            .working_dir
+            .session.working_dir
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
@@ -64,7 +64,7 @@ impl AgentLoop {
         // Persistent memory
         {
             use crate::config::memory::MemoryStore;
-            let wd = self.turn_runner.context.working_dir.try_read()
+            let wd = self.turn_runner.context.session.working_dir.try_read()
                 .map(|g| g.clone()).unwrap_or_default();
             let project_name = wd.file_name()
                 .map(|n| n.to_string_lossy().to_string())

@@ -47,7 +47,7 @@ impl Tool for ListDirTool {
             Ok(parsed) => parsed,
             Err(_) => return self.approval(args),
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return self.approval(args),
         };
@@ -61,7 +61,7 @@ impl Tool for ListDirTool {
 
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: ListDirArgs = serde_json::from_str(args)?;
-        let working_dir = ctx.working_dir.read().await.clone();
+        let working_dir = ctx.session.working_dir.read().await.clone();
         let path = parsed.path.as_deref().unwrap_or(".");
         let depth = parsed.depth.min(5); // Cap at 5
 

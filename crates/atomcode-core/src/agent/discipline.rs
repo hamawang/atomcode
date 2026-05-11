@@ -48,7 +48,7 @@ impl AgentLoop {
                 *slot = (*slot).max(*count);
             }
         }
-        let canonical_wd = self.turn_runner.context.working_dir.try_read().ok()
+        let canonical_wd = self.turn_runner.context.session.working_dir.try_read().ok()
             .and_then(|g| std::fs::canonicalize(&*g).ok());
         let blocked_files: Vec<String> = per_file_max
             .into_iter()

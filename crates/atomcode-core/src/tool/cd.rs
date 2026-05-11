@@ -42,7 +42,7 @@ impl Tool for CdTool {
             Ok(parsed) => parsed,
             Err(_) => return self.approval(args),
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return self.approval(args),
         };
@@ -61,7 +61,7 @@ impl Tool for CdTool {
         let path = parsed.path.as_str();
 
         // Resolve the path (expand ~ if needed, resolve relative to current working_dir)
-        let current_wd = ctx.working_dir.read().await.clone();
+        let current_wd = ctx.session.working_dir.read().await.clone();
         let target = if path.starts_with('~') {
             super::real_home_dir()
                 .map(|h| h.join(path.strip_prefix("~/").unwrap_or(&path[1..])))
@@ -76,7 +76,7 @@ impl Tool for CdTool {
         if target.is_dir() {
             let resolved = std::fs::canonicalize(&target).unwrap_or(target);
             // Update shared working directory
-            let mut wd = ctx.working_dir.write().await;
+            let mut wd = ctx.session.working_dir.write().await;
             *wd = resolved.clone();
             Ok(ToolResult {
                 call_id: String::new(),

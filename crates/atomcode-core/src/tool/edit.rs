@@ -266,7 +266,7 @@ impl Tool for EditFileTool {
             Ok(parsed) => parsed,
             Err(_) => return self.approval(args),
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return self.approval(args),
         };
@@ -282,7 +282,7 @@ impl Tool for EditFileTool {
 
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: EditFileArgs = serde_json::from_str(args)?;
-        let working_dir = ctx.working_dir.read().await.clone();
+        let working_dir = ctx.session.working_dir.read().await.clone();
         let file_path = match super::inspect_path_access(&parsed.file_path, &working_dir) {
             Ok(access) => access.path,
             Err(err) => {
@@ -296,7 +296,7 @@ impl Tool for EditFileTool {
         let file_path_str = file_path.to_string_lossy().to_string();
 
         // Backup file before any modification (file-level checkpointing).
-        ctx.file_history
+        ctx.session.file_history
             .lock()
             .await
             .backup_before_write(&file_path_str)
@@ -482,7 +482,7 @@ impl Tool for EditFileTool {
         // This resolves ambiguity: old_string only needs to be unique within the symbol, not the whole file.
         if let Some(ref symbol_name) = parsed.symbol {
             let path = std::path::Path::new(&parsed.file_path);
-            let mut searcher = ctx.semantic.lock().await;
+            let mut searcher = ctx.session.semantic.lock().await;
             if let Some(slice) = searcher.extract_symbol(path, symbol_name) {
                 let sym_text = &content[slice.start_byte..slice.end_byte];
                 let sym_count = sym_text.matches(&old_string).count();
@@ -550,7 +550,7 @@ impl Tool for EditFileTool {
                 .await?;
                 // Invalidate AST cache for this file
                 drop(searcher); // release lock before re-acquiring
-                let mut searcher = ctx.semantic.lock().await;
+                let mut searcher = ctx.session.semantic.lock().await;
                 searcher.invalidate(path);
                 return Ok(result);
             } else {
@@ -706,7 +706,7 @@ impl Tool for EditFileTool {
                 // Auto-disambiguate using tree-sitter: if only ONE symbol contains the match,
                 // scope to that symbol automatically. The model doesn't need to pass symbol=.
                 let path = std::path::Path::new(&parsed.file_path);
-                let mut searcher = ctx.semantic.lock().await;
+                let mut searcher = ctx.session.semantic.lock().await;
                 if let Some(symbols) = searcher.list_symbols(path) {
                     // Find which symbols contain the old_string
                     let matching_syms: Vec<&crate::semantic::Symbol> = symbols

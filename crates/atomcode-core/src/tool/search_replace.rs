@@ -69,7 +69,7 @@ impl Tool for SearchReplaceTool {
             Ok(parsed) => parsed,
             Err(_) => return self.approval(args),
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return self.approval(args),
         };
@@ -82,7 +82,7 @@ impl Tool for SearchReplaceTool {
 
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: SearchReplaceArgs = serde_json::from_str(args)?;
-        let wd = ctx.working_dir.read().await.clone();
+        let wd = ctx.session.working_dir.read().await.clone();
         let search_dir =
             match super::inspect_path_access(parsed.path.as_deref().unwrap_or("."), &wd) {
                 Ok(access) => access.path,
@@ -170,7 +170,7 @@ impl Tool for SearchReplaceTool {
 
             if new_content != content {
                 // Backup before write
-                ctx.file_history
+                ctx.session.file_history
                     .lock()
                     .await
                     .backup_before_write(&file_path.to_string_lossy())

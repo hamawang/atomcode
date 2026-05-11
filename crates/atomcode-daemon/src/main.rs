@@ -1839,7 +1839,7 @@ async fn process_chat_request(
     if lsp_manager.is_some() && enabled("diagnostics") {
         tool_registry.register_sync(Box::new(DiagnosticsTool));
     }
-    tool_context.lsp = lsp_manager;
+    tool_context.set_lsp(lsp_manager);
 
     let shared_tools = Arc::new(tool_registry);
 
@@ -1883,6 +1883,11 @@ async fn process_chat_request(
         hook_executor: std::sync::Arc::new(atomcode_core::hook::executor::HookExecutor::new(
             atomcode_core::hook::json_config::load_hooks_config(&working_dir),
         )),
+        // Task 3/4: TurnRunner 持 `Arc<TurnCtx>`。daemon 单 turn 模式，
+        // 用 placeholder 直接跑；如果后续需要 cancel/budget 协同再换
+        // 真实 turn。turn_id 从 1 开始。
+        turn: Arc::new(atomcode_core::turn_ctx::TurnCtx::placeholder()),
+        next_turn_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
     };
 
     // Build system prompt (minimal for API)

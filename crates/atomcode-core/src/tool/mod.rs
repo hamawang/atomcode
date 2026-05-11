@@ -658,119 +658,185 @@ pub type ReadCacheKey = (PathBuf, Option<usize>, Option<usize>);
 /// the cache is stale regardless of other state (edit/write tools change mtime).
 pub type ReadCacheEntry = (std::time::SystemTime, String);
 
-/// Holds a shared working directory that tools can read (and `CdTool` can write).
-#[derive(Clone)]
-pub struct ToolContext {
-    pub working_dir: Arc<RwLock<PathBuf>>,
-    pub semantic: Arc<Mutex<crate::semantic::SemanticSearcher>>,
-    pub file_history: Arc<Mutex<file_history::FileHistory>>,
-    pub graph: Arc<RwLock<crate::graph::CodeGraph>>,
-    /// Remaining context tokens budget. Set by TurnRunner before each tool batch.
-    /// read_file uses this to decide full content vs skeleton.
-    pub ctx_budget_hint: Arc<std::sync::atomic::AtomicUsize>,
-    /// Per-file token budget for read_file. Set by runner.rs Layer B before each
-    /// tool batch: `ctx_budget / (5 * num_reads)`. read.rs compares file_tokens
-    /// against this to decide full vs skeleton. Defaults to ctx_budget/5 (single file).
-    pub read_budget_tokens: Arc<std::sync::atomic::AtomicUsize>,
-    /// Per-session read-file output cache. Hit is valid only when on-disk mtime
-    /// still matches. Avoids redoing UTF-8 parsing + semantic skeleton generation
-    /// when the model re-reads the same file — these are CPU-heavy, not just I/O.
-    pub read_cache: Arc<RwLock<std::collections::HashMap<ReadCacheKey, ReadCacheEntry>>>,
-    /// Top-5 most-distinctive lines captured from the first failed bash call
-    /// this session. Used for effect-based "error resolved" detection (P0 #5):
-    /// when a later bash succeeds and ≥3 of these 5 lines no longer appear,
-    /// the framework appends a hint nudging the model to summarize + stop.
-    ///
-    /// Why 5 lines with a majority threshold instead of 1 line (initial
-    /// design from 2026-04-22 morning): cargo / npm / pytest output
-    /// interleaves real diagnostics with ambient status (`Blocking waiting
-    /// for file lock`, `Checking crate v0.1.0`). A single-line signature
-    /// routinely caught a status line that appears on success too, so the
-    /// nudge never fired. Multi-line + majority absent is robust to noise
-    /// overlap without per-tool pattern matching.
-    ///
-    /// Stays set once captured — "original failure" anchor, not rolling.
-    pub first_error_signatures: Arc<RwLock<Vec<String>>>,
-    /// Shared telemetry handle. Always present (possibly in disabled state).
-    pub telemetry: std::sync::Arc<atomcode_telemetry::Telemetry>,
-    /// Shared LSP manager for diagnostics tool. `None` when LSP is disabled.
-    pub lsp: Option<std::sync::Arc<crate::lsp::manager::LspManager>>,
-    /// Optional event sender for real-time tool output streaming (e.g., bash stdout).
-    /// When set, tools like bash can send output chunks as they're produced.
+/// Per-call metadata for tool execution. Carried inside [`ToolContext`].
+/// Replaces the per-call mutation pattern that used to mutate `event_tx`/
+/// `current_call_id` fields on `ToolContext` directly.
+pub struct CallMeta {
+    /// Tool call ID for event correlation.
+    pub call_id: String,
+    /// Tool name (for telemetry / diagnostics).
+    pub tool_name: &'static str,
+    /// Real-time event sender for streaming tool output (e.g., bash stdout
+    /// chunks). `None` for tools that don't stream or test code paths that
+    /// don't care about UI events.
     pub event_tx: Option<Arc<tokio::sync::mpsc::UnboundedSender<crate::turn::event::TurnEvent>>>,
-    /// Current tool call ID for event correlation.
-    pub current_call_id: Option<String>,
+}
+
+impl CallMeta {
+    /// 测试 / 占位用：所有字段填零值。生产路径要 explicit 填。
+    pub fn placeholder() -> Self {
+        Self {
+            call_id: String::new(),
+            tool_name: "",
+            event_tx: None,
+        }
+    }
+}
+
+/// 三引用聚合：tool 执行时需要的所有上下文。
+///
+/// **不再 `derive Clone`** — Task 4 起，希望复用 context 的代码路径必须
+/// 显式用 `Arc::clone(&ctx.session)` / `Arc::clone(&ctx.turn)` 拿到对应
+/// 部分，而不是隐式深拷贝整个 struct。这样每个借用点都能从签名看出"我
+/// 借了 session 还是 turn"。
+pub struct ToolContext {
+    /// Session 级共享状态（working_dir / semantic / graph / read_cache /
+    /// telemetry / lsp / file_history / tool_registry / permission_store
+    /// / ctx_renderer / event_tx<AgentEvent> / raw_blob_store）。
+    pub session: Arc<crate::session_ctx::SessionCtx>,
+    /// 当前 turn 状态（ctx_budget_hint / read_budget_tokens /
+    /// first_error_signatures / cancel / pipeline_metrics）。
+    pub turn: Arc<crate::turn_ctx::TurnCtx>,
+    /// 当前 tool 调用的 per-call 信息（call_id / tool_name / event_tx）。
+    pub call: CallMeta,
 }
 
 impl ToolContext {
-    /// Create a `ToolContext` with a disabled (no-op) telemetry handle.
-    /// Prefer `with_telemetry` in production so real events are emitted.
-    pub fn new(working_dir: PathBuf) -> Self {
-        let telemetry = disabled_telemetry();
-        Self::with_telemetry(working_dir, "default", telemetry)
+    /// 生产路径构造器：要求外部提前装配好 `SessionCtx + TurnCtx`。
+    pub fn new_with_session(
+        session: Arc<crate::session_ctx::SessionCtx>,
+        turn: Arc<crate::turn_ctx::TurnCtx>,
+        call: CallMeta,
+    ) -> Self {
+        Self { session, turn, call }
     }
 
+    /// 给 sub_agent 复用：共享 session、独立 turn / call。
+    pub fn for_subagent(
+        session: Arc<crate::session_ctx::SessionCtx>,
+        sub_turn: Arc<crate::turn_ctx::TurnCtx>,
+        call: CallMeta,
+    ) -> Self {
+        Self { session, turn: sub_turn, call }
+    }
+
+    /// 测试 / 兼容旧测试代码：装配一份默认 disabled-telemetry 的 ctx。
+    /// 等价于以前的 `ToolContext::new(working_dir)`。
+    pub fn new(working_dir: PathBuf) -> Self {
+        Self::with_session(working_dir, "default")
+    }
+
+    /// 测试 / 兼容旧测试代码：默认 disabled telemetry，指定 session_id（影响
+    /// file_history 命名）。等价于以前的 `ToolContext::with_session`。
     pub fn with_session(working_dir: PathBuf, session_id: &str) -> Self {
-        let telemetry = disabled_telemetry();
+        let telemetry = crate::session_ctx::disabled_telemetry();
         Self::with_telemetry(working_dir, session_id, telemetry)
     }
 
+    /// 测试 / 生产 fallback：装配带真实 telemetry 的 ctx。生产路径里
+    /// `cli/main.rs` 和 `daemon/main.rs` 仍走这条。
     pub fn with_telemetry(
         working_dir: PathBuf,
         session_id: &str,
-        telemetry: std::sync::Arc<atomcode_telemetry::Telemetry>,
+        telemetry: Arc<atomcode_telemetry::Telemetry>,
     ) -> Self {
-        Self {
-            working_dir: Arc::new(RwLock::new(working_dir)),
-            semantic: Arc::new(Mutex::new(crate::semantic::SemanticSearcher::new())),
-            file_history: Arc::new(Mutex::new(file_history::FileHistory::new(session_id))),
-            ctx_budget_hint: Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX)),
-            read_budget_tokens: Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX)),
-            graph: Arc::new(RwLock::new(crate::graph::CodeGraph::new())),
-            read_cache: Arc::new(RwLock::new(std::collections::HashMap::new())),
-            first_error_signatures: Arc::new(RwLock::new(Vec::new())),
+        use std::collections::HashMap;
+        let (event_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let working_dir_arc = Arc::new(RwLock::new(working_dir));
+        let session = Arc::new(crate::session_ctx::SessionCtx::new(
+            working_dir_arc,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(std::sync::RwLock::new(PermissionStore::new())),
+            crate::ctx::for_provider(&crate::config::provider::ProviderConfig {
+                provider_type: String::new(),
+                api_key: None,
+                model: String::new(),
+                base_url: None,
+                system_prompt: None,
+                user_agent: None,
+                context_window: 128_000,
+                max_tokens: None,
+                thinking_type: None,
+                thinking_keep: None,
+                reasoning_history: None,
+                thinking_enabled: None,
+                thinking_budget: None,
+                skip_tls_verify: false,
+                ephemeral: true,
+            }),
+            event_tx,
+            Arc::new(Mutex::new(crate::semantic::SemanticSearcher::new())),
+            Arc::new(Mutex::new(file_history::FileHistory::new(session_id))),
+            Arc::new(RwLock::new(crate::graph::CodeGraph::new())),
+            Arc::new(RwLock::new(HashMap::new())),
             telemetry,
-            lsp: None,
-            event_tx: None,
-            current_call_id: None,
+            None,
+        ));
+        let turn = Arc::new(crate::turn_ctx::TurnCtx::placeholder());
+        Self {
+            session,
+            turn,
+            call: CallMeta::placeholder(),
         }
     }
 
-    /// Create an isolated copy: same working directory value, independent Arc.
-    /// Shares the same graph (read-only for tools) but independent working_dir.
-    pub async fn isolate(&self) -> Self {
-        let wd = self.working_dir.read().await.clone();
-        let mut ctx = Self::new(wd);
-        ctx.graph = self.graph.clone();
-        ctx.telemetry = self.telemetry.clone();
-        ctx.lsp = self.lsp.clone();
-        ctx
-    }
-
-    /// Notify LSP that a file changed (if LSP is enabled).
-    /// This is a convenience method for write/edit/search_replace tools.
+    /// LSP 通知委派给 session。原 `ToolContext::notify_lsp_file_changed`
+    /// 的兼容入口；新代码可以直接调 `ctx.session.notify_lsp_file_changed`。
     pub async fn notify_lsp_file_changed(&self, path: &Path, content: &str) {
-        if let Some(ref lsp) = self.lsp {
-            if let Err(e) = lsp.notify_file_changed(path, content).await {
-                eprintln!(
-                    "[lsp] Failed to refresh diagnostics for {}: {}",
-                    path.display(),
-                    e
-                );
-            }
+        self.session.notify_lsp_file_changed(path, content).await;
+    }
+
+    /// 把 `lsp` 注入。生产路径在 cli/main.rs / daemon/main.rs 给 LSP 启用
+    /// 后调用。因为 `session` 是 `Arc`，本方法只能在 session 还没被
+    /// `Arc::clone` 共享出去（refcount == 1）时调用——也就是 ToolContext
+    /// 构造完到 SessionCtx 第一次共享之间。
+    pub fn set_lsp(&mut self, lsp: Option<Arc<crate::lsp::manager::LspManager>>) {
+        let session = Arc::get_mut(&mut self.session)
+            .expect("set_lsp called after SessionCtx has been shared");
+        session.lsp = lsp;
+    }
+
+    /// 同上，把 `graph` 替换为外部预加载好的版本。同样要求 refcount == 1。
+    pub fn set_graph(&mut self, graph: Arc<RwLock<crate::graph::CodeGraph>>) {
+        let session = Arc::get_mut(&mut self.session)
+            .expect("set_graph called after SessionCtx has been shared");
+        session.graph = graph;
+    }
+
+    /// 隔离副本：复制 working_dir 当前值到**独立的** `Arc<RwLock<PathBuf>>`，
+    /// 其他 session 级资源（graph / telemetry / lsp / semantic /
+    /// file_history / read_cache / tool_registry / permission_store /
+    /// ctx_renderer / event_tx<AgentEvent>）按 Arc 引用共享。
+    ///
+    /// 用途：`background.rs` 后台任务和 `sub_agent.rs` 子任务需要在独立
+    /// working_dir 上工作而不影响主会话的 cwd 状态。
+    ///
+    /// 行为等价于旧 `ToolContext::isolate`（Task 4 之前）。
+    pub async fn isolate(&self) -> Self {
+        let wd_value = self.session.working_dir.read().await.clone();
+        let isolated_wd = Arc::new(RwLock::new(wd_value));
+        let raw_blob_store =
+            RwLock::new(lru::LruCache::new(std::num::NonZeroUsize::new(256).unwrap()));
+        let isolated_session = Arc::new(crate::session_ctx::SessionCtx {
+            working_dir: isolated_wd,
+            tool_registry: self.session.tool_registry.clone(),
+            permission_store: self.session.permission_store.clone(),
+            ctx_renderer: self.session.ctx_renderer.clone(),
+            event_tx: self.session.event_tx.clone(),
+            raw_blob_store,
+            semantic: self.session.semantic.clone(),
+            file_history: self.session.file_history.clone(),
+            graph: self.session.graph.clone(),
+            read_cache: self.session.read_cache.clone(),
+            telemetry: self.session.telemetry.clone(),
+            lsp: self.session.lsp.clone(),
+        });
+        Self {
+            session: isolated_session,
+            turn: Arc::new(crate::turn_ctx::TurnCtx::placeholder()),
+            call: CallMeta::placeholder(),
         }
     }
-}
-
-/// Build a disabled (no-op) `Telemetry` handle — zero overhead, no I/O.
-/// Used by `ToolContext::new` and in tests that don't care about telemetry.
-fn disabled_telemetry() -> std::sync::Arc<atomcode_telemetry::Telemetry> {
-    let cfg = atomcode_telemetry::ResolvedConfig {
-        state: atomcode_telemetry::TelemetryState::Disabled("default"),
-        endpoint: "http://localhost/v1/events".into(),
-        atomcode_dir: std::path::PathBuf::from("/tmp"),
-    };
-    atomcode_telemetry::Telemetry::init(cfg, env!("CARGO_PKG_VERSION").into())
 }
 
 /// Extract up to 5 distinctive diagnostic lines from a failed bash/tool
@@ -1474,8 +1540,8 @@ mod tests {
         let ctx = ToolContext::new(PathBuf::from("/original"));
         let isolated = ctx.isolate().await;
         // Mutating isolated should not affect original
-        *isolated.working_dir.write().await = PathBuf::from("/changed");
-        let original_wd = ctx.working_dir.read().await.clone();
+        *isolated.session.working_dir.write().await = PathBuf::from("/changed");
+        let original_wd = ctx.session.working_dir.read().await.clone();
         assert_eq!(original_wd, PathBuf::from("/original"));
     }
 

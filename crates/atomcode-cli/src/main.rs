@@ -1117,7 +1117,10 @@ async fn run() -> Result<i32> {
     // Pass the already-initialized telemetry handle into ToolContext.
     let mut tool_context =
         ToolContext::with_telemetry(working_dir.clone(), "default", telemetry.clone());
-    tool_context.lsp = lsp_manager;
+    // Task 4: `lsp` 已迁到 `SessionCtx`；这里通过 ctx.set_lsp 经
+    // `Arc::get_mut` 写入。Bootstrap 阶段 session 还没共享出去，所以
+    // 必然 refcount == 1，可以安全 mutate。
+    tool_context.set_lsp(lsp_manager);
 
     // Continue the previous session only when the user explicitly opts
     // in via `-c` / `--continue`. Bare `atomcode` starts a fresh
@@ -1147,7 +1150,7 @@ async fn run() -> Result<i32> {
         config.clone(),
         provider,
         tool_registry,
-        tool_context.clone(),
+        tool_context,
         conversation,
     );
     agent_loop.set_max_turns(cli.max_turns);
@@ -1284,7 +1287,7 @@ async fn run() -> Result<i32> {
             tokio::spawn(async move {
                 atomcode_telemetry::CurrentContext::scope(ctx, || agent_loop.run()).await
             });
-            atomcode_tuix::run(config, model_name, agent_handle, tool_context, working_dir, session_to_continue, mcp_registry, mcp_connect_rx, telemetry.clone()).await?;
+            atomcode_tuix::run(config, model_name, agent_handle, working_dir, session_to_continue, mcp_registry, mcp_connect_rx, telemetry.clone()).await?;
             Ok(0)
         };
 

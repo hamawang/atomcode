@@ -450,24 +450,35 @@ impl AgentLoop {
         config: Config,
         provider: Box<dyn LlmProvider>,
         mut tool_registry: ToolRegistry,
-        mut tool_context: ToolContext,
+        tool_context: ToolContext,
         conversation: Conversation,
     ) -> (Self, AgentHandle) {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
 
+        // Task 4: cli/daemon 给的 `tool_context` 现在只是"装好
+        // working_dir + telemetry + lsp"的临时载体。AgentLoop::new 抽出
+        // 这 3 个 Arc 字段，丢弃旧 session，下面重新装配统一的 SessionCtx
+        // （含 tool_registry / permission_store / ctx_renderer 等本入口
+        // 才有的资源）。
+        let bootstrap_session = tool_context.session.clone();
+        let bootstrap_working_dir = bootstrap_session.working_dir.clone();
+        let bootstrap_telemetry = bootstrap_session.telemetry.clone();
+        let bootstrap_lsp = bootstrap_session.lsp.clone();
+        // bootstrap_session 这之后不再使用；丢弃以解开 Arc。
+        drop(bootstrap_session);
+        drop(tool_context);
+
         // Load skills from disk and register the use_skill tool.
-        let working_dir = tool_context
-            .working_dir
+        let working_dir = bootstrap_working_dir
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_else(|_| std::path::PathBuf::from("."));
 
-        // Load persisted code graph from disk and share with ToolContext
+        // Load persisted code graph from disk; will be wired into SessionCtx below.
         let graph_path = working_dir.join(".atomcode").join("graph.bin");
         let code_graph = crate::graph::persist::load(&graph_path);
         let graph = std::sync::Arc::new(tokio::sync::RwLock::new(code_graph));
-        tool_context.graph = graph.clone();
         let mut registry = SkillRegistry::new();
         let _ = registry.reload(&working_dir);
         let has_skills = !registry.is_empty();
@@ -577,10 +588,46 @@ impl AgentLoop {
             crate::hook::executor::HookExecutor::new(hooks)
         );
 
+        // Task 4: 装配统一的 SessionCtx。所有 session 级资源（包括以前
+        // 错挂在 ToolContext 上的 7 个字段）从这里一处定义，ToolContext 与
+        // AgentLoop 共享同一个 `Arc<SessionCtx>`。
+        let semantic = std::sync::Arc::new(tokio::sync::Mutex::new(
+            crate::semantic::SemanticSearcher::new(),
+        ));
+        let file_history = std::sync::Arc::new(tokio::sync::Mutex::new(
+            crate::tool::file_history::FileHistory::new("default"),
+        ));
+        let read_cache = std::sync::Arc::new(tokio::sync::RwLock::new(
+            std::collections::HashMap::new(),
+        ));
+
+        let session = std::sync::Arc::new(SessionCtx::new(
+            bootstrap_working_dir,
+            shared_tools.clone(),
+            permission_store.clone(),
+            ctx.clone(),
+            event_tx.clone(),
+            semantic,
+            file_history,
+            graph.clone(),
+            read_cache,
+            bootstrap_telemetry,
+            bootstrap_lsp,
+        ));
+
+        // 重新装配 ToolContext，让它的 session 跟 AgentLoop.session 是同
+        // 一个 Arc，turn 用 placeholder（每个 user message 入口由 TurnRunner
+        // 替换）。
+        let tool_context = ToolContext::new_with_session(
+            session.clone(),
+            std::sync::Arc::new(crate::turn_ctx::TurnCtx::placeholder()),
+            crate::tool::CallMeta::placeholder(),
+        );
+
         let turn_runner = TurnRunner {
             provider,
             tools: shared_tools.clone(),
-            context: tool_context.clone(),
+            context: tool_context,
             config: config.clone(),
             ctx: ctx.clone(),
             permission: interactive_permission,
@@ -600,16 +647,6 @@ impl AgentLoop {
         // capture is ~tens of ms for typical repos, and it's required
         // before the first turn's system prompt is assembled.
         let env_snapshot = crate::ctx::EnvSnapshot::capture(&working_dir);
-
-        // Task 2: 装配 SessionCtx，让 session 级共享资源对外有单一 Arc 句柄。
-        // 字段都来自上方已构造好的 Arc / Sender — 这里只是收束，没有新分配。
-        let session = std::sync::Arc::new(SessionCtx::new(
-            tool_context.working_dir.clone(),
-            shared_tools.clone(),
-            permission_store.clone(),
-            ctx.clone(),
-            event_tx.clone(),
-        ));
 
         let agent = Self {
             session,
@@ -679,8 +716,8 @@ impl AgentLoop {
     pub async fn run(mut self) {
         // Spawn background code graph indexer
         {
-            let working_dir = self.turn_runner.context.working_dir.read().await.clone();
-            let graph = self.turn_runner.context.graph.clone();
+            let working_dir = self.turn_runner.context.session.working_dir.read().await.clone();
+            let graph = self.turn_runner.context.session.graph.clone();
             let (reindex_tx, mut reindex_rx) = mpsc::unbounded_channel::<PathBuf>();
             let wd_for_indexer = working_dir.clone();
             let cancel = self.indexer_cancel.clone();
@@ -703,7 +740,7 @@ impl AgentLoop {
 
         // --- SessionStart Hook ---
         if self.hook_executor.has_hooks() {
-            let wd = self.turn_runner.context.working_dir
+            let wd = self.turn_runner.context.session.working_dir
                 .try_read()
                 .map(|g| g.display().to_string())
                 .unwrap_or_default();
@@ -750,7 +787,7 @@ impl AgentLoop {
                         .map(|p| p.provider_type.clone());
                     self.config = new_config;
                     // Rebuild hook executor from JSON config files.
-                    let wd = self.turn_runner.context.working_dir
+                    let wd = self.turn_runner.context.session.working_dir
                         .try_read()
                         .map(|g| g.clone())
                         .unwrap_or_else(|_| std::path::PathBuf::from("."));
@@ -856,7 +893,7 @@ impl AgentLoop {
                     let store = if global {
                         MemoryStore::global()
                     } else {
-                        let wd = self.turn_runner.context.working_dir.try_read()
+                        let wd = self.turn_runner.context.session.working_dir.try_read()
                             .map(|g| g.clone()).unwrap_or_default();
                         MemoryStore::project(&wd)
                     };
@@ -876,7 +913,7 @@ impl AgentLoop {
                 }
                 AgentCommand::Forget { keyword } => {
                     use crate::config::memory::MemoryStore;
-                    let wd = self.turn_runner.context.working_dir.try_read()
+                    let wd = self.turn_runner.context.session.working_dir.try_read()
                         .map(|g| g.clone()).unwrap_or_default();
                     let global = MemoryStore::global();
                     let project = MemoryStore::project(&wd);
@@ -906,7 +943,7 @@ impl AgentLoop {
                 }
                 AgentCommand::ShowMemory => {
                     use crate::config::memory::MemoryStore;
-                    let wd = self.turn_runner.context.working_dir.try_read()
+                    let wd = self.turn_runner.context.session.working_dir.try_read()
                         .map(|g| g.clone()).unwrap_or_default();
                     let global = MemoryStore::global();
                     let project = MemoryStore::project(&wd);
@@ -939,8 +976,12 @@ impl AgentLoop {
                     } else {
                         let provider = self.turn_runner.provider.clone();
                         let tools = self.turn_runner.tools.clone();
-                        let context = self.turn_runner.context.clone();
-                        let context_for_commit = context.clone();
+                        // Task 4: ToolContext 不再 derive Clone；用 isolate()
+                        // 给后台任务一份独立 working_dir 的 ctx（行为与原
+                        // ctx.clone() + isolate() 等价）。
+                        let context = self.turn_runner.context.isolate().await;
+                        // 提前取出后台 working_dir Arc，给后续 auto-commit 用。
+                        let wd_for_commit = context.session.working_dir.clone();
                         let config = self.config.clone();
                         let ctx = self.ctx.clone();
                         let event_tx = self.event_tx.clone();
@@ -963,8 +1004,7 @@ impl AgentLoop {
                             } = &result
                             {
                                 if !files_edited.is_empty() {
-                                    let wd = context_for_commit
-                                        .working_dir
+                                    let wd = wd_for_commit
                                         .try_read()
                                         .map(|g| g.clone())
                                         .unwrap_or_default();
@@ -1007,7 +1047,7 @@ impl AgentLoop {
                     let wd = self
                         .turn_runner
                         .context
-                        .working_dir
+                        .session.working_dir
                         .try_read()
                         .map(|g| g.clone())
                         .unwrap_or_else(|_| std::path::PathBuf::from("."));
@@ -1020,7 +1060,7 @@ impl AgentLoop {
                 AgentCommand::Shutdown => {
                     // --- SessionEnd Hook ---
                     if self.hook_executor.has_hooks() {
-                        let wd = self.turn_runner.context.working_dir
+                        let wd = self.turn_runner.context.session.working_dir
                             .try_read()
                             .map(|g| g.display().to_string())
                             .unwrap_or_default();
@@ -1061,7 +1101,7 @@ impl AgentLoop {
             let cwd = self
                 .turn_runner
                 .context
-                .working_dir
+                .session.working_dir
                 .try_read()
                 .map(|g| g.display().to_string())
                 .unwrap_or_default();
@@ -1123,6 +1163,7 @@ impl AgentLoop {
         let wd = self
             .turn_runner
             .context
+            .session
             .working_dir
             .try_read()
             .map(|g| g.clone())
@@ -1138,8 +1179,11 @@ impl AgentLoop {
         // clamps (e.g. OllamaCtx floors at 4K) that config's raw
         // `context_window` doesn't reflect. Using config would tell
         // read_file "you have 128K" when actual budget is 4K.
+        // Task 4: ctx_budget_hint 已迁到 `TurnCtx`；TurnRunner 持
+        // `Arc<TurnCtx>` 的当前 placeholder/active turn。reset 直接写到
+        // `turn_runner.turn.ctx_budget_hint`，效果等价（同一 atomic）。
         self.turn_runner
-            .context
+            .turn
             .ctx_budget_hint
             .store(self.ctx.ctx_window(), std::sync::atomic::Ordering::Relaxed);
 
@@ -1393,7 +1437,7 @@ impl AgentLoop {
                 let last_bash_cmd = &mut self.discipline_state.last_bash_cmd;
                 let session_files = &mut self.session_files;
                 let reindex_tx = &self.reindex_tx;
-                let working_dir_for_read_counts = runner.context.working_dir.clone();
+                let working_dir_for_read_counts = runner.context.session.working_dir.clone();
 
                 // Tool filtering: diagnosis phase uses read-only tools.
                 // All other turns have full tool access (including edit_file).
@@ -1751,7 +1795,7 @@ impl AgentLoop {
                         // If the plan mentions router.rs and weather.rs but both depend
                         // on types.rs, warn that types.rs might also need changes.
                         if self.subtask_driver.active {
-                            let graph = self.turn_runner.context.graph.read().await;
+                            let graph = self.turn_runner.context.session.graph.read().await;
                             if graph.is_ready() {
                                 let plan_files: Vec<&str> = self
                                     .subtask_driver
@@ -2333,7 +2377,7 @@ impl AgentLoop {
             let wd = self
                 .turn_runner
                 .context
-                .working_dir
+                .session.working_dir
                 .try_read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
@@ -2392,7 +2436,7 @@ impl AgentLoop {
         let wd = self
             .turn_runner
             .context
-            .working_dir
+            .session.working_dir
             .try_read()
             .map(|g| g.clone())
             .ok()?;

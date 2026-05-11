@@ -57,7 +57,9 @@ async fn run_background_inner(
     config: Config,
     ctx: Arc<dyn CtxBuilder>,
 ) -> AgentEvent {
-    let bg_context = context.isolate().await;
+    // Task 4: caller (`AgentLoop::run` 内 BackgroundTask 处理) 已经在
+    // 提交给本函数前调过 `isolate()`，所以这里直接用 `context`。
+    let bg_context = context;
     let permission = Box::new(AutoPermissionDecider::new(AutoPermissionMode::AcceptEdits));
 
     // Build a minimal tool registry for background tasks — only file I/O tools.
@@ -73,7 +75,7 @@ async fn run_background_inner(
         }
     }
 
-    let bg_working_dir = bg_context.working_dir
+    let bg_working_dir = bg_context.session.working_dir
         .try_read()
         .map(|g| g.clone())
         .unwrap_or_else(|_| std::path::PathBuf::from("."));

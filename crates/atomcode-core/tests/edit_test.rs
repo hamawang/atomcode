@@ -176,7 +176,7 @@ async fn edit_creates_file_history_backup() {
     assert!(!new_content.contains("original content"));
 
     // Verify backup exists (file_history should have created one)
-    let fh = ctx.file_history.lock().await;
+    let fh = ctx.session.file_history.lock().await;
     let latest = fh.latest_version(&path);
     assert!(
         latest.is_some(),

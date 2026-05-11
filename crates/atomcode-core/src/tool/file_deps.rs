@@ -64,7 +64,7 @@ impl Tool for FileDependenciesTool {
             Ok(parsed) => parsed,
             Err(_) => return self.approval(args),
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return self.approval(args),
         };
@@ -80,7 +80,7 @@ impl Tool for FileDependenciesTool {
 
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: FileDepsArgs = serde_json::from_str(args)?;
-        let wd = ctx.working_dir.read().await.clone();
+        let wd = ctx.session.working_dir.read().await.clone();
         let file_path = match super::inspect_path_access(&parsed.file, &wd) {
             Ok(access) => access.path,
             Err(err) => {
@@ -92,7 +92,7 @@ impl Tool for FileDependenciesTool {
             }
         };
 
-        let graph = ctx.graph.read().await;
+        let graph = ctx.session.graph.read().await;
 
         if !graph.is_ready() {
             return Ok(ToolResult {

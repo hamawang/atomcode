@@ -121,7 +121,7 @@ impl Tool for BashTool {
             Ok(p) => p,
             Err(_) => return base,
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return base,
         };
@@ -150,7 +150,7 @@ impl Tool for BashTool {
         // to have modified files, we surface the list to the agent so it can
         // tell when bash went around edit_file. `.gitignore` drives what
         // "counts" — tech-stack neutral, no pattern list of tool names.
-        let pre_wd = ctx.working_dir.read().await.clone();
+        let pre_wd = ctx.session.working_dir.read().await.clone();
         let workspace_before = snapshot_workspace_changes(&pre_wd).await;
 
         let mut result = bash_execute(args, ctx).await?;
@@ -162,7 +162,7 @@ impl Tool for BashTool {
         if result.success {
             if let Ok(parsed) = serde_json::from_str::<BashArgs>(args) {
                 if let Some(new_dir) = detect_cd_target(&parsed.command) {
-                    let current = ctx.working_dir.read().await.clone();
+                    let current = ctx.session.working_dir.read().await.clone();
                     let resolved = if new_dir.starts_with('/') {
                         std::path::PathBuf::from(&new_dir)
                     } else if new_dir.starts_with('~') {
@@ -174,7 +174,7 @@ impl Tool for BashTool {
                     };
                     let resolved = std::fs::canonicalize(&resolved).unwrap_or(resolved);
                     if resolved.is_dir() {
-                        let mut wd = ctx.working_dir.write().await;
+                        let mut wd = ctx.session.working_dir.write().await;
                         *wd = resolved;
                     }
                 }
@@ -191,7 +191,7 @@ impl Tool for BashTool {
         // to nudge the agent toward edit_file (which has diff review + undo),
         // not to block the bash call.
         if let Some(before) = workspace_before {
-            let post_wd = ctx.working_dir.read().await.clone();
+            let post_wd = ctx.session.working_dir.read().await.clone();
             if let Some(after) = snapshot_workspace_changes(&post_wd).await {
                 let added: Vec<&String> = after.difference(&before).collect();
                 if !added.is_empty() {
@@ -230,7 +230,7 @@ impl Tool for BashTool {
         //
         // Informational only — no hard STOP. The model decides.
         {
-            let mut sigs_lock = ctx.first_error_signatures.write().await;
+            let mut sigs_lock = ctx.turn.first_error_signatures.write().await;
             if !result.success {
                 if sigs_lock.is_empty() {
                     let sigs = super::extract_error_signatures(&result.output);
@@ -270,7 +270,7 @@ impl Tool for BashTool {
         }
 
         // Append cwd to every bash result so model always knows where it is.
-        let wd = ctx.working_dir.read().await;
+        let wd = ctx.session.working_dir.read().await;
         result
             .output
             .push_str(&format!("\n[cwd: {}]", wd.display()));
@@ -326,7 +326,7 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
     let timeout_secs = parsed.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS).min(300);
     let start_instant = Instant::now();
 
-    let wd = ctx.working_dir.read().await.clone();
+    let wd = ctx.session.working_dir.read().await.clone();
 
     // Platform-aware shell: cmd.exe on Windows, bash on Unix
     #[cfg(target_os = "windows")]
@@ -407,16 +407,20 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
     let has_out_2 = has_any_output.clone();
 
     // Clone event sender for streaming output (if available)
-    let event_tx = ctx.event_tx.clone();
-    let call_id = ctx.current_call_id.clone();
+    let event_tx = ctx.call.event_tx.clone();
+    let call_id = ctx.call.call_id.clone();
 
-    // Helper to send output chunk event
+    // Helper to send output chunk event.
+    // `call_id` is now non-optional (`CallMeta.call_id: String`); empty
+    // string means "no call_id set" (e.g. placeholder ctx in tests).
     let send_chunk = |chunk: &str| {
-        if let (Some(tx), Some(id)) = (&event_tx, &call_id) {
-            let _ = tx.send(crate::turn::event::TurnEvent::ToolOutputChunk {
-                call_id: id.clone(),
-                chunk: chunk.to_string(),
-            });
+        if let Some(tx) = &event_tx {
+            if !call_id.is_empty() {
+                let _ = tx.send(crate::turn::event::TurnEvent::ToolOutputChunk {
+                    call_id: call_id.clone(),
+                    chunk: chunk.to_string(),
+                });
+            }
         }
     };
 

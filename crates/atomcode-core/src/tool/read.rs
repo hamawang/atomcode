@@ -98,7 +98,7 @@ impl Tool for ReadFileTool {
             Ok(parsed) => parsed,
             Err(_) => return self.approval(args),
         };
-        let working_dir = match ctx.working_dir.try_read() {
+        let working_dir = match ctx.session.working_dir.try_read() {
             Ok(wd) => wd.clone(),
             Err(_) => return self.approval(args),
         };
@@ -114,7 +114,7 @@ impl Tool for ReadFileTool {
 
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: ReadFileArgs = serde_json::from_str(args)?;
-        let working_dir = ctx.working_dir.read().await.clone();
+        let working_dir = ctx.session.working_dir.read().await.clone();
         let path = match super::inspect_path_access(&parsed.file_path, &working_dir) {
             Ok(access) => access.path,
             Err(err) => {
@@ -140,7 +140,7 @@ impl Tool for ReadFileTool {
             .and_then(|m| m.modified().ok());
         if let Some(mtime) = disk_mtime {
             if let Some((cached_mtime, cached_output)) =
-                ctx.read_cache.read().await.get(&cache_key).cloned()
+                ctx.session.read_cache.read().await.get(&cache_key).cloned()
             {
                 if cached_mtime == mtime {
                     return Ok(ToolResult {
@@ -290,7 +290,7 @@ impl Tool for ReadFileTool {
                         binary_recovery_hint(path_ref, &parsed.file_path),
                     );
                     if let Some(mtime) = disk_mtime {
-                        ctx.read_cache
+                        ctx.session.read_cache
                             .write()
                             .await
                             .insert(cache_key.clone(), (mtime, output.clone()));
@@ -318,7 +318,7 @@ impl Tool for ReadFileTool {
             && parsed.limit.is_none();
 
         if auto_skeleton {
-            let mut searcher = ctx.semantic.lock().await;
+            let mut searcher = ctx.session.semantic.lock().await;
             let skeleton = if let Some(symbols) = searcher.list_symbols(path_ref) {
                 let fname = path_ref
                     .file_name()
@@ -413,7 +413,7 @@ impl Tool for ReadFileTool {
                     fname, total_lines)
             };
             if let Some(mtime) = disk_mtime {
-                ctx.read_cache
+                ctx.session.read_cache
                     .write()
                     .await
                     .insert(cache_key.clone(), (mtime, skeleton.clone()));
@@ -465,7 +465,7 @@ impl Tool for ReadFileTool {
             // Append tree-sitter skeleton of the UNSEEN portions.
             // Model reads 51 lines but file has 600 — skeleton shows
             // what functions exist in the other 549 lines with line numbers.
-            let mut searcher = ctx.semantic.lock().await;
+            let mut searcher = ctx.session.semantic.lock().await;
             let skeleton = if let Some(symbols) = searcher.list_symbols(path_ref) {
                 let unseen: Vec<String> = symbols
                     .iter()
@@ -507,7 +507,7 @@ impl Tool for ReadFileTool {
         }
 
         if let Some(mtime) = disk_mtime {
-            ctx.read_cache
+            ctx.session.read_cache
                 .write()
                 .await
                 .insert(cache_key, (mtime, output.clone()));

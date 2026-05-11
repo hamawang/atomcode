@@ -19,7 +19,6 @@ pub mod width;
 use anyhow::Result;
 use atomcode_core::agent::AgentHandle;
 use atomcode_core::config::Config;
-use atomcode_core::tool::ToolContext;
 use crossterm::{
     event::{
         DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
@@ -168,7 +167,6 @@ pub async fn run(
     config: Config,
     model_name: String,
     agent_handle: AgentHandle,
-    _tool_context: ToolContext,
     working_dir: std::path::PathBuf,
     session_to_continue: Option<atomcode_core::session::Session>,
     mcp_registry: Option<std::sync::Arc<atomcode_core::mcp::McpRegistry>>,

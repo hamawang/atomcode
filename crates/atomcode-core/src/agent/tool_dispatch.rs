@@ -239,7 +239,7 @@ impl AgentLoop {
             let wd = self
                 .turn_runner
                 .context
-                .working_dir
+                .session.working_dir
                 .try_read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
