@@ -670,6 +670,9 @@ pub struct CallMeta {
     /// chunks). `None` for tools that don't stream or test code paths that
     /// don't care about UI events.
     pub event_tx: Option<Arc<tokio::sync::mpsc::UnboundedSender<crate::turn::event::TurnEvent>>>,
+    /// R4: 当同一 LLM response 中本 Read 后面紧跟 Edit/Write 同一文件时为 true。
+    /// pipeline 据此跳过 Read 输出压缩，保证 Edit 看到完整源码。
+    pub is_pre_edit_read: bool,
 }
 
 impl CallMeta {
@@ -679,6 +682,7 @@ impl CallMeta {
             call_id: String::new(),
             tool_name: "",
             event_tx: None,
+            is_pre_edit_read: false,
         }
     }
 }

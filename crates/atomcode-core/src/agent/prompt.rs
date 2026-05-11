@@ -168,7 +168,15 @@ pub(crate) fn append_truncation_marker_doc(prompt: &mut String) {
     prompt.push_str("Decision-critical outputs (git diff, git log -p, cargo test failures, config\n");
     prompt.push_str("files, security audits) are NEVER truncated — you always see them raw.\n\n");
     prompt.push_str("If you need the full content of a truncated output, tell the user to set\n");
-    prompt.push_str("ATOMCODE_DISABLE_TOOL_COMPRESSION=1 and retry.\n");
+    prompt.push_str("ATOMCODE_DISABLE_TOOL_COMPRESSION=1 and retry.\n\n");
+    // R6: 上下文恢复指令——教 agent 在长 session 后主动 re-fetch
+    prompt.push_str("## Context recovery\n\n");
+    prompt.push_str("In long sessions, earlier tool results may be condensed to summaries like\n");
+    prompt.push_str("`[Read file (350 lines): ...]` or `[bash FAILED: ...]`.\n");
+    prompt.push_str("If you need the actual content to make a decision or write code:\n");
+    prompt.push_str("- For files: call read_file again to get the current content\n");
+    prompt.push_str("- For command outputs: re-run the command\n");
+    prompt.push_str("Do NOT guess or infer from condensed summaries — re-read or re-run.\n");
 }
 
 #[cfg(test)]

@@ -825,6 +825,7 @@ impl TurnRunner {
                 seen_calls.insert(key, i);
             }
         }
+        let pre_edit_reads = compute_pre_edit_reads(&tool_calls_buf);
         let mut files_edited_this_batch: Vec<String> = Vec::new();
         for (i, call) in tool_calls_buf.iter().enumerate() {
             if cancel.is_cancelled() {
@@ -878,6 +879,8 @@ impl TurnRunner {
                 });
                 conversation.add_tool_result(result);
             } else {
+                // R4: 设 is_pre_edit_read 给 pipeline 用
+                self.context.call.is_pre_edit_read = pre_edit_reads[i];
                 let result = self.execute_single_tool(call, event_tx, &cancel).await;
 
                 // Track files edited for read interception (batch + cross-turn)
@@ -1256,10 +1259,7 @@ impl TurnRunner {
                 .load(std::sync::atomic::Ordering::SeqCst),
             content_kind: crate::ctx_pipeline::ContentKind::Text,
             exit_code,
-            is_pre_edit_read: matches!(
-                next_tool_intent(&self.context),
-                Some(NextIntent::Edit) | Some(NextIntent::Write)
-            ),
+            is_pre_edit_read: self.context.call.is_pre_edit_read,
         };
         let processed = self
             .context
@@ -1749,19 +1749,41 @@ fn extract_target_path(args: &str, tool_name: &str) -> Option<std::path::PathBuf
         })
 }
 
-/// 工具调度的"下一步 intent"占位。P3 完善：通过查看 LLM 给的 tool_calls
-/// 列表里 Read 后紧跟 Edit/Write 来判断 `is_pre_edit_read`，给 Read 工具
-/// 更激进的保留策略。P1 阶段固定返 None —— Read 工具仍走 ReadPolicy 正
-/// 常压缩（只是不识别"立即随后 Edit"边界场景）。
-#[derive(Debug)]
-#[allow(dead_code)]
-enum NextIntent {
-    Edit,
-    Write,
-}
-
-fn next_tool_intent(_ctx: &crate::tool::ToolContext) -> Option<NextIntent> {
-    None
+/// R4: 预计算同一 LLM response 中 Read 后紧跟 Edit/Write 同一文件的情况。
+/// 返回 Vec<bool>，与 tool_calls 一一对应。
+fn compute_pre_edit_reads(calls: &[crate::tool::ToolCall]) -> Vec<bool> {
+    let mut result = vec![false; calls.len()];
+    for (i, call) in calls.iter().enumerate() {
+        if call.name != "read_file" {
+            continue;
+        }
+        let read_path = serde_json::from_str::<serde_json::Value>(&call.arguments)
+            .ok()
+            .and_then(|v| v.get("file_path").and_then(|p| p.as_str()).map(|s| s.to_string()));
+        let Some(ref read_path) = read_path else {
+            continue;
+        };
+        for later in &calls[i + 1..] {
+            if matches!(
+                later.name.as_str(),
+                "edit_file" | "write_file" | "create_file"
+            ) {
+                let edit_path =
+                    serde_json::from_str::<serde_json::Value>(&later.arguments)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("file_path")
+                                .and_then(|p| p.as_str())
+                                .map(|s| s.to_string())
+                        });
+                if edit_path.as_deref() == Some(read_path) {
+                    result[i] = true;
+                    break;
+                }
+            }
+        }
+    }
+    result
 }
 
 #[cfg(test)]

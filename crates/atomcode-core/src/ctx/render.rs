@@ -884,8 +884,18 @@ fn replace_stale_reads(msgs: &mut Vec<Message>) {
                             .map(|(i, l)| format!("{:>4}| {}", i + 1, l))
                             .collect::<Vec<_>>()
                             .join("\n");
+                    } else {
+                        // R7: 大文件被编辑后，用最新内容重新生成 skeleton
+                        // （而非保留过期 skeleton/摘要）
+                        let numbered: String = all_lines
+                            .iter()
+                            .enumerate()
+                            .map(|(i, l)| format!("{:>4}| {}", i + 1, l))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        r.output =
+                            crate::conversation::message::compress_file_to_skeleton(&numbered);
                     }
-                    // else: large-file full-read, keep existing skeleton as-is.
                 }
             }
         }
