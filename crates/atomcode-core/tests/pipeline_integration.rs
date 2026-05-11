@@ -21,13 +21,27 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+/// Task 12：integration test 用 disabled telemetry —— 与 SessionCtx::new_minimal
+/// 内部一致，避免在 test runtime 起真实 mpsc / sender task。
+fn test_telemetry() -> Arc<atomcode_telemetry::Telemetry> {
+    let cfg = atomcode_telemetry::ResolvedConfig {
+        state: atomcode_telemetry::TelemetryState::Disabled("test"),
+        endpoint: "http://localhost/v1/events".into(),
+        atomcode_dir: PathBuf::from("/tmp"),
+    };
+    atomcode_telemetry::Telemetry::init(cfg, env!("CARGO_PKG_VERSION").into())
+}
+
 fn build_pipeline() -> Arc<ToolOutputPipeline> {
     Arc::new(
-        ToolOutputPipeline::new(vec![
-            ("Bash", Arc::new(BashPolicy) as Arc<dyn CompressionPolicy>),
-            ("Read", Arc::new(ReadPolicy)),
-            ("__default__", Arc::new(DefaultPolicy)),
-        ])
+        ToolOutputPipeline::new(
+            vec![
+                ("Bash", Arc::new(BashPolicy) as Arc<dyn CompressionPolicy>),
+                ("Read", Arc::new(ReadPolicy)),
+                ("__default__", Arc::new(DefaultPolicy)),
+            ],
+            test_telemetry(),
+        )
         .expect("policies must register"),
     )
 }

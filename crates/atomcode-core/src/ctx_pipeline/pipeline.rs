@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use atomcode_telemetry::Telemetry;
 use crate::session_ctx::SessionCtx;
 use crate::turn_ctx::TurnCtx;
 use crate::ctx_pipeline::{
@@ -19,6 +20,14 @@ pub struct ToolOutputPipeline {
     pub(crate) dangerous: Arc<DangerousMatcher>,
     pub(crate) metrics: Arc<PipelineMetrics>,
     pub(crate) disabled: bool,
+    /// Telemetry 句柄，用于发结构化日志事件（`ctx.pipeline_init` /
+    /// `ctx.compressed` / `ctx.fallback`）。`atomcode-telemetry` 当前
+    /// 是 6+1 固定 schema 的封闭 Event 枚举，不接受动态 event name，
+    /// 因此本 pipeline 通过 `tracing::info!(target = "atomcode::ctx_pipeline", ...)`
+    /// 发结构化日志（生产环境可由 OTel/journald 桥接 tracing 进入观测
+    /// 系统）。保留 Arc 字段是为了未来 atomcode-telemetry 扩出
+    /// 通用 event API 时只需改 1 处。
+    pub(crate) telemetry: Arc<Telemetry>,
 }
 
 #[derive(Debug)]
@@ -45,7 +54,10 @@ pub enum PipelineInitError {
 }
 
 impl ToolOutputPipeline {
-    pub fn new(policies_vec: Vec<(&'static str, Arc<dyn CompressionPolicy>)>) -> Result<Self, PipelineInitError> {
+    pub fn new(
+        policies_vec: Vec<(&'static str, Arc<dyn CompressionPolicy>)>,
+        telemetry: Arc<Telemetry>,
+    ) -> Result<Self, PipelineInitError> {
         let mut policies = HashMap::new();
         for (name, p) in policies_vec {
             if policies.contains_key(name) {
@@ -59,13 +71,25 @@ impl ToolOutputPipeline {
         let dangerous_count = dangerous_registry.by_tool.values()
             .map(|r| r.sub_patterns.len() + r.content_predicates.len())
             .sum::<usize>();
-        eprintln!("[pipeline] {} policies, {} dangerous patterns, disabled={}", n, dangerous_count, disabled);
+        // ctx.pipeline_init —— 通过 tracing 发结构化事件（atomcode-telemetry
+        // schema 不可扩，故走 tracing target = "atomcode::ctx_pipeline"）。
+        // 同时打 telemetry 启用状态，便于观察"发出 event 是否可达"。
+        tracing::info!(
+            target: "atomcode::ctx_pipeline",
+            event = "pipeline_init",
+            policies = n,
+            dangerous_patterns = dangerous_count,
+            disabled,
+            telemetry_enabled = telemetry.is_enabled(),
+            "ctx pipeline initialized"
+        );
         Ok(Self {
             policies: Arc::new(policies),
             normalizer: Arc::new(Normalizer::builtin()),
             dangerous: Arc::new(DangerousMatcher::new(dangerous_registry)),
             metrics: Arc::new(PipelineMetrics::new()),
             disabled,
+            telemetry,
         })
     }
 
@@ -101,7 +125,14 @@ impl ToolOutputPipeline {
                 match PreserveExecutor::execute(normalized.as_str(), &spec) {
                     CompressOutcome::Compressed { text, dropped_lines, .. } => {
                         self.metrics.inc_compressed("preserve", dropped_lines as u64);
-                        tracing::debug!(policy = "dangerous-partial", reason, dropped_lines, "preserved");
+                        tracing::info!(
+                            target: "atomcode::ctx_pipeline",
+                            event = "compressed",
+                            policy = "preserve",
+                            reason,
+                            dropped_lines,
+                            "dangerous-partial preserve compression"
+                        );
                         return ProcessedOutput::Marked {
                             text: text + &format!("<atomcode-ctx dropped=\"{}\" reason=\"{}\" sha256=\"{}\"/>", dropped_lines, reason, hex_short(&sha)),
                             sha256: sha,
@@ -133,21 +164,41 @@ impl ToolOutputPipeline {
 
         // ⑤b Mark + return
         let policy_name = policy.map(|p| p.policy_name()).unwrap_or("default");
+        // 已在 telemetry pipeline 内的标记：若 telemetry 启用，事件会经
+        // tracing → OTel/Datadog 桥接发出；否则仅做本地 tracing。
+        let tel_on = self.telemetry.is_enabled();
         match outcome {
             CompressOutcome::Compressed { text, dropped_lines, reason } => {
                 self.metrics.inc_compressed(policy_name, dropped_lines as u64);
+                tracing::info!(
+                    target: "atomcode::ctx_pipeline",
+                    event = "compressed",
+                    policy = policy_name,
+                    reason,
+                    dropped_lines,
+                    telemetry_enabled = tel_on,
+                    "tool output compressed"
+                );
                 let marker = format!("<atomcode-ctx dropped=\"{}\" reason=\"{}\" sha256=\"{}\"/>", dropped_lines, reason, hex_short(&sha));
                 ProcessedOutput::Marked { text: text + &marker, sha256: sha }
             }
             CompressOutcome::Skipped => {
                 self.metrics.inc_skipped(policy_name);
+                // Skipped 不发 event（reduce noise，仅 metrics 计数）。
                 // Skipped 表示输入足够短/无须压缩；返 normalized 文本而非 raw，
                 // 让 prompt cache 命中率保持一致（同输入 → 同输出）。
                 ProcessedOutput::Passthrough(normalized_text)
             }
             CompressOutcome::FallbackRaw(reason) => {
                 self.metrics.inc_fallback(policy_name);
-                tracing::warn!(policy = policy_name, reason, "compression fell back to raw");
+                tracing::warn!(
+                    target: "atomcode::ctx_pipeline",
+                    event = "fallback",
+                    policy = policy_name,
+                    reason,
+                    telemetry_enabled = tel_on,
+                    "compression fell back to raw"
+                );
                 ProcessedOutput::Passthrough(raw)
             }
         }
@@ -179,9 +230,20 @@ mod tests {
         }
     }
 
+    fn test_telemetry() -> Arc<atomcode_telemetry::Telemetry> {
+        // 测试只需 disabled telemetry：track() 立刻 no-op，不写 mpsc / 不分配
+        // device_id；与 `SessionCtx::new_minimal` 一致。
+        let cfg = atomcode_telemetry::ResolvedConfig {
+            state: atomcode_telemetry::TelemetryState::Disabled("test"),
+            endpoint: "http://localhost/v1/events".into(),
+            atomcode_dir: std::path::PathBuf::from("/tmp"),
+        };
+        atomcode_telemetry::Telemetry::init(cfg, env!("CARGO_PKG_VERSION").into())
+    }
+
     #[tokio::test]
     async fn pipeline_passthrough_when_disabled() {
-        let mut p = ToolOutputPipeline::new(vec![]).unwrap();
+        let mut p = ToolOutputPipeline::new(vec![], test_telemetry()).unwrap();
         p.disable();
         let session = Arc::new(SessionCtx::new_minimal(PathBuf::from("/")));
         let turn = Arc::new(TurnCtx::new(1, CancellationToken::new(), 0, 0, 0));
@@ -191,7 +253,7 @@ mod tests {
 
     #[tokio::test]
     async fn pipeline_dangerous_full_raw_passthrough() {
-        let p = ToolOutputPipeline::new(vec![]).unwrap();
+        let p = ToolOutputPipeline::new(vec![], test_telemetry()).unwrap();
         let session = Arc::new(SessionCtx::new_minimal(PathBuf::from("/")));
         let turn = Arc::new(TurnCtx::new(1, CancellationToken::new(), 0, 0, 0));
         let out = p.process("diff content".into(), dummy_meta("Bash", Some("git diff src/foo.rs")), &turn, &session).await;

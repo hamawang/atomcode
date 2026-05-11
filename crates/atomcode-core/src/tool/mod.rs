@@ -745,8 +745,9 @@ impl ToolContext {
         let working_dir_arc = Arc::new(RwLock::new(working_dir));
         // Task 9：测试 / 旧兼容入口 — 装配最小空 pipeline。生产路径走
         // `AgentLoop::new` 注册 5 个内置 policies；这里没有 LLM turn 调度。
+        // Task 12：pipeline 接 telemetry，复用上面参数传入的 Arc。
         let pipeline = Arc::new(
-            crate::ctx_pipeline::ToolOutputPipeline::new(Vec::new())
+            crate::ctx_pipeline::ToolOutputPipeline::new(Vec::new(), telemetry.clone())
                 .expect("empty pipeline must construct"),
         );
         let session = Arc::new(crate::session_ctx::SessionCtx::new(

@@ -164,8 +164,12 @@ impl SessionCtx {
         // Task 9：测试 pipeline 默认空（无 policies / dangerous 仅 builtin）；
         // 走 `__default__` miss → FallbackRaw passthrough。如测试需要真实压缩
         // 行为，自行构造 `ToolOutputPipeline::new(...)` 然后用 `Self::new`。
+        // Task 12：pipeline 现持有 telemetry 句柄，测试场景共享同一个
+        // disabled_telemetry（no-op），不写 mpsc / 不分配 device_id。
+        let telemetry = disabled_telemetry();
         let pipeline = Arc::new(
-            ToolOutputPipeline::new(Vec::new()).expect("empty pipeline must construct"),
+            ToolOutputPipeline::new(Vec::new(), telemetry.clone())
+                .expect("empty pipeline must construct"),
         );
         Self::new(
             Arc::new(RwLock::new(working_dir)),
@@ -177,7 +181,7 @@ impl SessionCtx {
             Arc::new(Mutex::new(file_history::FileHistory::new(session_id))),
             Arc::new(RwLock::new(crate::graph::CodeGraph::new())),
             Arc::new(RwLock::new(std::collections::HashMap::new())),
-            disabled_telemetry(),
+            telemetry,
             None,
             pipeline,
         )

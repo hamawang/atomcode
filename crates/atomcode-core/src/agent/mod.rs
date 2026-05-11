@@ -605,21 +605,26 @@ impl AgentLoop {
         // 注册 5 个内置 policies（PascalCase 标签与 dangerous_rules 注册时
         // 用的 key 对齐；TurnRunner 在 dispatch 时通过 `meta_tool_label_from_real_name`
         // 把实际工具名（如 "bash" / "read_file"）映射成这里用的标签）。
+        // Task 12：把 bootstrap_telemetry 注入 pipeline，让其能发结构化
+        // ctx.pipeline_init / ctx.compressed / ctx.fallback 事件（tracing target）。
         let pipeline = std::sync::Arc::new(
-            crate::ctx_pipeline::ToolOutputPipeline::new(vec![
-                (
-                    "Bash",
-                    std::sync::Arc::new(crate::ctx_pipeline::BashPolicy)
-                        as std::sync::Arc<dyn crate::ctx_pipeline::CompressionPolicy>,
-                ),
-                ("Read", std::sync::Arc::new(crate::ctx_pipeline::ReadPolicy)),
-                ("Grep", std::sync::Arc::new(crate::ctx_pipeline::GrepPolicy)),
-                ("Find", std::sync::Arc::new(crate::ctx_pipeline::FindPolicy)),
-                (
-                    "__default__",
-                    std::sync::Arc::new(crate::ctx_pipeline::DefaultPolicy),
-                ),
-            ])
+            crate::ctx_pipeline::ToolOutputPipeline::new(
+                vec![
+                    (
+                        "Bash",
+                        std::sync::Arc::new(crate::ctx_pipeline::BashPolicy)
+                            as std::sync::Arc<dyn crate::ctx_pipeline::CompressionPolicy>,
+                    ),
+                    ("Read", std::sync::Arc::new(crate::ctx_pipeline::ReadPolicy)),
+                    ("Grep", std::sync::Arc::new(crate::ctx_pipeline::GrepPolicy)),
+                    ("Find", std::sync::Arc::new(crate::ctx_pipeline::FindPolicy)),
+                    (
+                        "__default__",
+                        std::sync::Arc::new(crate::ctx_pipeline::DefaultPolicy),
+                    ),
+                ],
+                std::sync::Arc::clone(&bootstrap_telemetry),
+            )
             .expect("pipeline builtin policies must register"),
         );
 
