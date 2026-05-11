@@ -743,6 +743,12 @@ impl ToolContext {
         use std::collections::HashMap;
         let (event_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let working_dir_arc = Arc::new(RwLock::new(working_dir));
+        // Task 9：测试 / 旧兼容入口 — 装配最小空 pipeline。生产路径走
+        // `AgentLoop::new` 注册 5 个内置 policies；这里没有 LLM turn 调度。
+        let pipeline = Arc::new(
+            crate::ctx_pipeline::ToolOutputPipeline::new(Vec::new())
+                .expect("empty pipeline must construct"),
+        );
         let session = Arc::new(crate::session_ctx::SessionCtx::new(
             working_dir_arc,
             Arc::new(ToolRegistry::new()),
@@ -771,6 +777,7 @@ impl ToolContext {
             Arc::new(RwLock::new(HashMap::new())),
             telemetry,
             None,
+            pipeline,
         ));
         let turn = Arc::new(crate::turn_ctx::TurnCtx::placeholder());
         Self {
@@ -830,6 +837,10 @@ impl ToolContext {
             read_cache: self.session.read_cache.clone(),
             telemetry: self.session.telemetry.clone(),
             lsp: self.session.lsp.clone(),
+            // Task 9：pipeline 是 session 级共享资源（policies 一次性注册），
+            // sub_agent / background 任务复用主 session 的 pipeline 即可，
+            // 无须独立配置。
+            tool_output_pipeline: self.session.tool_output_pipeline.clone(),
         });
         Self {
             session: isolated_session,

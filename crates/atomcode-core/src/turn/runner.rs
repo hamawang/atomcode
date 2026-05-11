@@ -1212,7 +1212,7 @@ impl TurnRunner {
             let _ = event_tx.send(TurnEvent::WorkingDirChanged(wd_after));
         }
 
-        let tool_result = match result {
+        let mut tool_result = match result {
             Ok(mut r) => {
                 r.call_id = call.id.clone();
                 r
@@ -1225,6 +1225,8 @@ impl TurnRunner {
         };
 
         // --- PostToolUse Hook ---
+        // Hook 看 raw 输出（在 pipeline 压缩前），保持已存在的 hook 协议
+        // 行为不变；用户写的 hook 拿到的是工具原始 stdout。
         if self.hook_executor.has_hooks() {
             let hook_ctx = self.build_hook_context(
                 "post_tool_use",
@@ -1235,6 +1237,42 @@ impl TurnRunner {
             );
             self.hook_executor.run_post_tool_use(&call.name, &hook_ctx).await;
         }
+
+        // --- Task 9: 接入 tool 输出压缩 pipeline ---
+        // 在 hook 之后、写 conversation / event_tx 之前调 pipeline.process。
+        // tool.definition().name 是实际工具名（"bash" / "read_file" / ...），
+        // 映射成 dangerous_rules + policies 注册时用的 PascalCase 标签
+        // （"Bash" / "Read" / ...）。`__default__` 兜底未注册工具。
+        let tool_label = meta_tool_label_from_real_name(&call.name);
+        let exit_code = extract_exit_code(&call.name, tool_result.success);
+        let meta = crate::ctx_pipeline::CompressionMeta {
+            tool_name: tool_label,
+            command_pattern: extract_command_pattern(&call.arguments, &call.name),
+            target_path: extract_target_path(&call.arguments, &call.name),
+            ctx_window: self.config.default_context_window(),
+            turn_budget_remaining: self
+                .turn
+                .token_budget
+                .load(std::sync::atomic::Ordering::SeqCst),
+            content_kind: crate::ctx_pipeline::ContentKind::Text,
+            exit_code,
+            is_pre_edit_read: matches!(
+                next_tool_intent(&self.context),
+                Some(NextIntent::Edit) | Some(NextIntent::Write)
+            ),
+        };
+        let processed = self
+            .context
+            .session
+            .tool_output_pipeline
+            .process(
+                std::mem::take(&mut tool_result.output),
+                meta,
+                &self.turn,
+                &self.context.session,
+            )
+            .await;
+        tool_result.output = processed.into_text();
 
         let _ = event_tx.send(TurnEvent::ToolCallResult {
             call_id: call.id.clone(),
@@ -1643,6 +1681,87 @@ fn merge_edit_calls(calls: &mut Vec<ToolCall>) -> Vec<String> {
     }
 
     removed_ids
+}
+
+// ---------------------------------------------------------------------------
+// Task 9: tool 输出压缩 pipeline 辅助函数
+// ---------------------------------------------------------------------------
+
+/// 把实际工具名（如 `"bash"` / `"read_file"`）映射到 ctx_pipeline 体系
+/// 里 dangerous_rules + policies 注册时用的 PascalCase 标签。未识别的
+/// 工具走 `"__default__"`，由 DefaultPolicy 兜底（pipeline 内部）。
+///
+/// 必须返回 `&'static str` —— `CompressionMeta.tool_name` 是
+/// `&'static str`，且 pipeline `policies` 与 `dangerous` 的查表 key 都是
+/// 静态字符串，避免每次工具调用堆分配。
+fn meta_tool_label_from_real_name(name: &str) -> &'static str {
+    match name {
+        "bash" => "Bash",
+        "read_file" => "Read",
+        "grep" => "Grep",
+        "glob" => "Find",
+        "write_file" => "Write",
+        "edit_file" => "Edit",
+        "file_dependencies" => "FileDependencies",
+        _ => "__default__",
+    }
+}
+
+/// Bash 工具的 `exit_code` 推断：当前 `ToolResult` 没有专门 exit_code 字段，
+/// 用 `success` 反推（成功 = 0，失败 = 1）。仅 Bash 用，其他工具返 None
+/// 让 policy 自行兜底。
+fn extract_exit_code(tool_name: &str, success: bool) -> Option<i32> {
+    if tool_name == "bash" {
+        Some(if success { 0 } else { 1 })
+    } else {
+        None
+    }
+}
+
+/// 从 Bash 工具 args（JSON）里抠出 `command` 字段，用于 dangerous matcher
+/// glob 匹配（`git diff*`、`cargo test*` 等命令前缀）。非 Bash 返 None。
+fn extract_command_pattern(args: &str, tool_name: &str) -> Option<String> {
+    if tool_name != "bash" {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(args)
+        .ok()
+        .and_then(|v| {
+            v.get("command")
+                .and_then(|c| c.as_str())
+                .map(|s| s.to_string())
+        })
+}
+
+/// 从 Read/Write/Edit 工具 args 里抠出目标路径。用于 dangerous matcher
+/// 按路径 glob 判定（`**/.env*`、`**/Cargo.lock` 等敏感文件直通）。
+fn extract_target_path(args: &str, tool_name: &str) -> Option<std::path::PathBuf> {
+    if !matches!(tool_name, "read_file" | "write_file" | "edit_file") {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(args)
+        .ok()
+        .and_then(|v| {
+            v.get("path")
+                .or_else(|| v.get("file_path"))
+                .and_then(|p| p.as_str())
+                .map(std::path::PathBuf::from)
+        })
+}
+
+/// 工具调度的"下一步 intent"占位。P3 完善：通过查看 LLM 给的 tool_calls
+/// 列表里 Read 后紧跟 Edit/Write 来判断 `is_pre_edit_read`，给 Read 工具
+/// 更激进的保留策略。P1 阶段固定返 None —— Read 工具仍走 ReadPolicy 正
+/// 常压缩（只是不识别"立即随后 Edit"边界场景）。
+#[derive(Debug)]
+#[allow(dead_code)]
+enum NextIntent {
+    Edit,
+    Write,
+}
+
+fn next_tool_intent(_ctx: &crate::tool::ToolContext) -> Option<NextIntent> {
+    None
 }
 
 #[cfg(test)]

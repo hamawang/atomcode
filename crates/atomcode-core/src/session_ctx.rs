@@ -26,6 +26,7 @@ use lru::LruCache;
 use std::num::NonZeroUsize;
 
 use crate::ctx::ContextRenderer;
+use crate::ctx_pipeline::ToolOutputPipeline;
 use crate::tool::{file_history, PermissionStore, ReadCacheEntry, ReadCacheKey, ToolRegistry};
 
 /// Per-session 共享状态。AgentLoop 持 `Arc<SessionCtx>`。
@@ -72,6 +73,11 @@ pub struct SessionCtx {
 
     /// LSP 管理器。`None` 时表示禁用 LSP。原 `ToolContext.lsp`，Task 4 迁入。
     pub lsp: Option<Arc<crate::lsp::manager::LspManager>>,
+
+    /// Tool 输出压缩 pipeline。Task 9 引入：每次 tool execute 之后由
+    /// `TurnRunner` 调 `pipeline.process` 处理工具输出，再写入 conversation。
+    /// 构造期一次性装配（policies 注册），所有 turn 共享同一个 Arc。
+    pub tool_output_pipeline: Arc<ToolOutputPipeline>,
 }
 
 impl SessionCtx {
@@ -89,6 +95,7 @@ impl SessionCtx {
         read_cache: Arc<RwLock<std::collections::HashMap<ReadCacheKey, ReadCacheEntry>>>,
         telemetry: Arc<atomcode_telemetry::Telemetry>,
         lsp: Option<Arc<crate::lsp::manager::LspManager>>,
+        tool_output_pipeline: Arc<ToolOutputPipeline>,
     ) -> Self {
         Self {
             working_dir,
@@ -103,6 +110,7 @@ impl SessionCtx {
             read_cache,
             telemetry,
             lsp,
+            tool_output_pipeline,
         }
     }
 
@@ -121,13 +129,17 @@ impl SessionCtx {
     }
 
     /// 测试 / Task 1 兼容用最小构造器。生产路径走 [`Self::new`]。
-    #[cfg(test)]
+    ///
+    /// Task 9：从 `#[cfg(test)]` 改为公开，让 integration tests
+    /// (`tests/pipeline_integration.rs` 等) 也能复用。生产代码仍应走
+    /// [`Self::new`] —— `new_minimal` 默认装配的是空 pipeline / 临时
+    /// telemetry / 临时 session_id，没有真实 LLM / hook / lsp 资源。
     pub fn new_minimal(working_dir: PathBuf) -> Self {
         Self::new_minimal_with_session_id(working_dir, "default")
     }
 
     /// 测试用最小构造器（指定 session_id，用于 file_history 命名）。
-    #[cfg(test)]
+    /// Task 9 起也对外暴露，理由同 [`Self::new_minimal`]。
     pub fn new_minimal_with_session_id(working_dir: PathBuf, session_id: &str) -> Self {
         use crate::config::provider::ProviderConfig;
         let ephemeral_provider = ProviderConfig {
@@ -149,6 +161,12 @@ impl SessionCtx {
         };
         // 测试场景的 dummy sender；接收端立即 drop，send 会失败但不 panic。
         let (event_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        // Task 9：测试 pipeline 默认空（无 policies / dangerous 仅 builtin）；
+        // 走 `__default__` miss → FallbackRaw passthrough。如测试需要真实压缩
+        // 行为，自行构造 `ToolOutputPipeline::new(...)` 然后用 `Self::new`。
+        let pipeline = Arc::new(
+            ToolOutputPipeline::new(Vec::new()).expect("empty pipeline must construct"),
+        );
         Self::new(
             Arc::new(RwLock::new(working_dir)),
             Arc::new(ToolRegistry::new()),
@@ -161,6 +179,7 @@ impl SessionCtx {
             Arc::new(RwLock::new(std::collections::HashMap::new())),
             disabled_telemetry(),
             None,
+            pipeline,
         )
     }
 

@@ -601,6 +601,28 @@ impl AgentLoop {
             std::collections::HashMap::new(),
         ));
 
+        // Task 9：构造 tool 输出压缩 pipeline，挂入 SessionCtx。
+        // 注册 5 个内置 policies（PascalCase 标签与 dangerous_rules 注册时
+        // 用的 key 对齐；TurnRunner 在 dispatch 时通过 `meta_tool_label_from_real_name`
+        // 把实际工具名（如 "bash" / "read_file"）映射成这里用的标签）。
+        let pipeline = std::sync::Arc::new(
+            crate::ctx_pipeline::ToolOutputPipeline::new(vec![
+                (
+                    "Bash",
+                    std::sync::Arc::new(crate::ctx_pipeline::BashPolicy)
+                        as std::sync::Arc<dyn crate::ctx_pipeline::CompressionPolicy>,
+                ),
+                ("Read", std::sync::Arc::new(crate::ctx_pipeline::ReadPolicy)),
+                ("Grep", std::sync::Arc::new(crate::ctx_pipeline::GrepPolicy)),
+                ("Find", std::sync::Arc::new(crate::ctx_pipeline::FindPolicy)),
+                (
+                    "__default__",
+                    std::sync::Arc::new(crate::ctx_pipeline::DefaultPolicy),
+                ),
+            ])
+            .expect("pipeline builtin policies must register"),
+        );
+
         let session = std::sync::Arc::new(SessionCtx::new(
             bootstrap_working_dir,
             shared_tools.clone(),
@@ -613,6 +635,7 @@ impl AgentLoop {
             read_cache,
             bootstrap_telemetry,
             bootstrap_lsp,
+            pipeline,
         ));
 
         // 重新装配 ToolContext，让它的 session 跟 AgentLoop.session 是同
