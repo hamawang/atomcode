@@ -144,10 +144,8 @@ impl CustomCommandRegistry {
     fn extract_field(frontmatter: &str, key: &str) -> Option<String> {
         for line in frontmatter.lines() {
             let line = line.trim();
-            if let Some(rest) = line.strip_prefix(key) {
-                if let Some(value) = rest.trim_start().strip_prefix(':') {
-                    return Some(value.trim().to_string());
-                }
+            if let Some(value) = line.strip_prefix(&format!("{}:", key)) {
+                return Some(value.trim().to_string());
             }
         }
         None
@@ -220,6 +218,19 @@ mod tests {
             Some("optional".into())
         );
         assert_eq!(CustomCommandRegistry::extract_field(fm, "missing"), None);
+    }
+
+    #[test]
+    fn extract_field_does_not_match_longer_key_prefixes() {
+        let fm = "namespace: plugin\ndescription_extra: wrong\nname: review\ndescription: Code review";
+        assert_eq!(
+            CustomCommandRegistry::extract_field(fm, "name"),
+            Some("review".into())
+        );
+        assert_eq!(
+            CustomCommandRegistry::extract_field(fm, "description"),
+            Some("Code review".into())
+        );
     }
 
     #[test]
