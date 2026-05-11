@@ -6,7 +6,7 @@ import ssl
 import sys
 from urllib import error, parse, request
 
-REPO_OWNER = "bangxu"
+REPO_OWNER = "atomgit_atomcode"
 REPO_NAME = "atomcode"
 ACCESS_TOKEN = ""
 API_HOST = "https://api.gitcode.com"
