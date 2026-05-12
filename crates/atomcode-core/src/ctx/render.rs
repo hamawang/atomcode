@@ -669,8 +669,10 @@ fn snap_to_valid_boundary(messages: &[Message], idx: usize) -> usize {
 /// `build_messages` so small-window ctx (Ollama 8K) can compact at
 /// ~12K chars instead of waiting for 100K that never arrives.
 fn microcompact(msgs: &mut Vec<Message>, total_msg_count: usize, threshold_chars: usize) {
-    // R5: agent 模式单轮可能 30+ 条消息，20 太激进
-    const OTHER_KEEP: usize = 40;
+    // R5: other_keep 与 threshold_chars（= ctx_window * 0.4）联动。
+    // 64K+ window → 40 条（约 10-20 轮 agent 交互）
+    // 8K Ollama  → 20 条（小 window 不会让 microcompact 完全失效）
+    let other_keep = (threshold_chars / 2500).clamp(20, 40);
 
     let total_chars: usize = msgs
         .iter()
@@ -683,11 +685,11 @@ fn microcompact(msgs: &mut Vec<Message>, total_msg_count: usize, threshold_chars
     if total_chars < threshold_chars {
         return;
     }
-    if total_msg_count <= OTHER_KEEP {
+    if total_msg_count <= other_keep {
         return;
     }
 
-    let other_cutoff = total_msg_count.saturating_sub(OTHER_KEEP);
+    let other_cutoff = total_msg_count.saturating_sub(other_keep);
 
     let mut call_id_to_tool: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
@@ -748,9 +750,10 @@ fn microcompact(msgs: &mut Vec<Message>, total_msg_count: usize, threshold_chars
                         let error_lines: Vec<&str> = lines
                             .iter()
                             .filter(|l| {
-                                l.contains("error") || l.contains("FAILED")
-                                    || l.contains("panicked") || l.contains("warning:")
-                                    || l.contains("^^^") || l.contains("test result:")
+                                l.contains(" error:") || l.starts_with("error") || l.contains("ERROR")
+                                    || l.contains("FAILED") || l.contains("panicked")
+                                    || l.contains("warning: ") || l.contains("^^^")
+                                    || l.contains("test result:")
                             })
                             .copied()
                             .collect();
@@ -1405,7 +1408,7 @@ mod tests {
     /// Bug b regression: after compression has run once, `cold_summaries`
     /// is non-empty, which disables the 80% drop cap above (legacy
     /// pathology guard). Microcompact still skips the last
-    /// `OTHER_KEEP=20` messages. That leaves the recent window with no
+    /// `other_keep=20` messages. That leaves the recent window with no
     /// byte enforcement, so many mid-sized ToolResults can blow budget.
     /// The final post-cleanup byte ceiling must condense oldest
     /// ToolResults in `result` until total estimated tokens fit under
@@ -1419,7 +1422,7 @@ mod tests {
         conv.cold_summaries.push("earlier task summary".to_string());
 
         // 20 turns, each with a 6K-char bash result. microcompact's
-        // OTHER_KEEP=20 leaves the trailing 20 messages (≈ last 6-7 turns)
+        // other_keep=20 leaves the trailing 20 messages (≈ last 6-7 turns)
         // untouched — those alone sum to > 36K chars ≈ 9K+ est tokens,
         // which exceeds the 80% ceiling of the chosen budget.
         for turn in 0..20 {

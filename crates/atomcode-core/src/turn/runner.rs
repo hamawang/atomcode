@@ -1752,6 +1752,10 @@ fn extract_target_path(args: &str, tool_name: &str) -> Option<std::path::PathBuf
 /// R4: 预计算同一 LLM response 中 Read 后紧跟 Edit/Write 同一文件的情况。
 /// 返回 Vec<bool>，与 tool_calls 一一对应。
 fn compute_pre_edit_reads(calls: &[crate::tool::ToolCall]) -> Vec<bool> {
+    // strip "./" 前缀统一路径格式——覆盖 "src/foo.rs" vs "./src/foo.rs" 情况
+    fn norm(path: &str) -> &str {
+        path.strip_prefix("./").unwrap_or(path)
+    }
     let mut result = vec![false; calls.len()];
     for (i, call) in calls.iter().enumerate() {
         if call.name != "read_file" {
@@ -1763,6 +1767,7 @@ fn compute_pre_edit_reads(calls: &[crate::tool::ToolCall]) -> Vec<bool> {
         let Some(ref read_path) = read_path else {
             continue;
         };
+        let normed_read = norm(read_path);
         for later in &calls[i + 1..] {
             if matches!(
                 later.name.as_str(),
@@ -1776,7 +1781,7 @@ fn compute_pre_edit_reads(calls: &[crate::tool::ToolCall]) -> Vec<bool> {
                                 .and_then(|p| p.as_str())
                                 .map(|s| s.to_string())
                         });
-                if edit_path.as_deref() == Some(read_path) {
+                if edit_path.as_deref().map(|p| norm(p)) == Some(normed_read) {
                     result[i] = true;
                     break;
                 }
