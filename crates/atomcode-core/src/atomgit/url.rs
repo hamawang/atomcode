@@ -280,6 +280,39 @@ impl PrRef {
             number,
         })
     }
+#[test]
+fn parses_canonical_pr_url() {
+    let r = PrRef::parse("https://atomgit.com/atomgit_atomcode/atomcode/pulls/42").unwrap();
+    assert_eq!(r.owner, "atomgit_atomcode");
+    assert_eq!(r.repo, "atomcode");
+    assert_eq!(r.number, 42);
+}
+
+#[test]
+fn parses_pr_with_trailing_slash() {
+    let r = PrRef::parse("https://atomgit.com/a/b/pulls/1/").unwrap();
+    assert_eq!(r.number, 1);
+}
+
+#[test]
+fn parses_pr_with_query_and_fragment() {
+    let r = PrRef::parse("https://atomgit.com/a/b/pulls/7?x=1#comment").unwrap();
+    assert_eq!(r.number, 7);
+}
+
+#[test]
+fn rejects_non_atomgit_pr_host() {
+    assert!(PrRef::parse("https://github.com/a/b/pulls/1").is_err());
+}
+
+#[test]
+fn rejects_missing_pr_number() {
+    assert!(PrRef::parse("https://atomgit.com/a/b/pulls").is_err());
+}
+
+#[test]
+fn rejects_non_numeric_pr_number() {
+    assert!(PrRef::parse("https://atomgit.com/a/b/pulls/abc").is_err());
 }
 
 impl From<&PrRef> for RepoRef {
