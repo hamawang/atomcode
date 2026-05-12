@@ -1,18 +1,19 @@
 //! ToolOutputPipeline 主结构。详见 spec § 4.4。
 
-use std::collections::HashMap;
-use std::sync::Arc;
-use atomcode_telemetry::Telemetry;
+use crate::ctx_pipeline::{
+    dangerous::{DangerousMatch, DangerousMatcher},
+    dangerous_rules::builtin_registry,
+    marker::{format_complete_raw_marker, format_partial_marker},
+    metrics::PipelineMetrics,
+    normalizer::Normalizer,
+    policy::{CompressOutcome, CompressionMeta, CompressionPolicy},
+    preserve::PreserveExecutor,
+};
 use crate::session_ctx::SessionCtx;
 use crate::turn_ctx::TurnCtx;
-use crate::ctx_pipeline::{
-    dangerous::{DangerousMatcher, DangerousMatch},
-    dangerous_rules::builtin_registry,
-    normalizer::Normalizer,
-    preserve::PreserveExecutor,
-    policy::{CompressionPolicy, CompressionMeta, CompressOutcome},
-    metrics::PipelineMetrics,
-};
+use atomcode_telemetry::Telemetry;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 pub struct ToolOutputPipeline {
     pub(crate) policies: Arc<HashMap<&'static str, Arc<dyn CompressionPolicy>>>,
@@ -33,7 +34,7 @@ pub struct ToolOutputPipeline {
 #[derive(Debug)]
 pub enum ProcessedOutput {
     Passthrough(String),
-    Marked { text: String, sha256: [u8; 32] },
+    Marked { text: String, raw_ref: String },
 }
 
 impl ProcessedOutput {
@@ -68,7 +69,9 @@ impl ToolOutputPipeline {
         let dangerous_registry = builtin_registry();
         let disabled = std::env::var("ATOMCODE_DISABLE_TOOL_COMPRESSION").is_ok();
         let n = policies.len();
-        let dangerous_count = dangerous_registry.by_tool.values()
+        let dangerous_count = dangerous_registry
+            .by_tool
+            .values()
             .map(|r| r.sub_patterns.len() + r.content_predicates.len())
             .sum::<usize>();
         // ctx.pipeline_init —— 通过 tracing 发结构化事件（atomcode-telemetry
@@ -93,8 +96,12 @@ impl ToolOutputPipeline {
         })
     }
 
-    pub fn disable(&mut self) { self.disabled = true; }
-    pub fn metrics(&self) -> Arc<PipelineMetrics> { Arc::clone(&self.metrics) }
+    pub fn disable(&mut self) {
+        self.disabled = true;
+    }
+    pub fn metrics(&self) -> Arc<PipelineMetrics> {
+        Arc::clone(&self.metrics)
+    }
 
     /// 5-stage 主路径。Task 9 接入 TurnRunner 时调用。
     pub async fn process(
@@ -107,24 +114,37 @@ impl ToolOutputPipeline {
         self.metrics.inc_total();
 
         if self.disabled {
+            self.metrics.record_bytes(raw.len(), raw.len());
             return ProcessedOutput::Passthrough(raw);
         }
 
-        // ① Normalize
-        let normalized = self.normalizer.normalize(&raw);
-        let sha = session.store_raw_blob(normalized.as_str()).await;
+        let sha = session.store_raw_blob(&raw).await;
+        let raw_ref = session.raw_blob_ref(&sha);
+
+        // ① Normalize. Semantic replacement is limited to low-risk command
+        // output; source/config/search observations only get ANSI cleanup.
+        let normalized = if allow_semantic_normalization(&meta) {
+            self.normalizer.normalize(&raw)
+        } else {
+            self.normalizer.normalize_lossless(&raw)
+        };
 
         // ② Dangerous check
         match self.dangerous.matches(&meta) {
             DangerousMatch::FullRaw(reason) => {
                 self.metrics.inc_skipped("dangerous-full-raw");
                 tracing::debug!(policy = "dangerous", reason, "full-raw passthrough");
-                return ProcessedOutput::Passthrough(normalized.into_inner());
+                return complete_raw_or_partial(raw, raw_ref, reason, &meta, &self.metrics);
             }
             DangerousMatch::Partial(spec, reason) => {
                 match PreserveExecutor::execute(normalized.as_str(), &spec) {
-                    CompressOutcome::Compressed { text, dropped_lines, .. } => {
-                        self.metrics.inc_compressed("preserve", dropped_lines as u64);
+                    CompressOutcome::Compressed {
+                        text,
+                        dropped_lines,
+                        ..
+                    } => {
+                        self.metrics
+                            .inc_compressed("preserve", dropped_lines as u64);
                         tracing::info!(
                             target: "atomcode::ctx_pipeline",
                             event = "compressed",
@@ -133,13 +153,23 @@ impl ToolOutputPipeline {
                             dropped_lines,
                             "dangerous-partial preserve compression"
                         );
+                        let marker = format_partial_marker(&raw_ref, dropped_lines, reason);
+                        let final_text = text + &marker;
+                        self.metrics.record_bytes(raw.len(), final_text.len());
+                        self.metrics.inc_partial();
                         return ProcessedOutput::Marked {
-                            text: text + &format!("<atomcode-ctx dropped=\"{}\" reason=\"{}\" sha256=\"{}\"/>", dropped_lines, reason, hex_short(&sha)),
-                            sha256: sha,
+                            text: final_text,
+                            raw_ref,
                         };
                     }
                     _ => {
-                        return ProcessedOutput::Passthrough(normalized.into_inner());
+                        return complete_raw_or_partial(
+                            raw,
+                            raw_ref,
+                            "preserve-fallback",
+                            &meta,
+                            &self.metrics,
+                        );
                     }
                 }
             }
@@ -168,8 +198,13 @@ impl ToolOutputPipeline {
         // tracing → OTel/Datadog 桥接发出；否则仅做本地 tracing。
         let tel_on = self.telemetry.is_enabled();
         match outcome {
-            CompressOutcome::Compressed { text, dropped_lines, reason } => {
-                self.metrics.inc_compressed(policy_name, dropped_lines as u64);
+            CompressOutcome::Compressed {
+                text,
+                dropped_lines,
+                reason,
+            } => {
+                self.metrics
+                    .inc_compressed(policy_name, dropped_lines as u64);
                 tracing::info!(
                     target: "atomcode::ctx_pipeline",
                     event = "compressed",
@@ -179,14 +214,21 @@ impl ToolOutputPipeline {
                     telemetry_enabled = tel_on,
                     "tool output compressed"
                 );
-                let marker = format!("<atomcode-ctx dropped=\"{}\" reason=\"{}\" sha256=\"{}\"/>", dropped_lines, reason, hex_short(&sha));
-                ProcessedOutput::Marked { text: text + &marker, sha256: sha }
+                let marker = format_partial_marker(&raw_ref, dropped_lines, reason);
+                let final_text = text + &marker;
+                self.metrics.record_bytes(raw.len(), final_text.len());
+                self.metrics.inc_partial();
+                ProcessedOutput::Marked {
+                    text: final_text,
+                    raw_ref,
+                }
             }
             CompressOutcome::Skipped => {
                 self.metrics.inc_skipped(policy_name);
                 // Skipped 不发 event（reduce noise，仅 metrics 计数）。
                 // Skipped 表示输入足够短/无须压缩；返 normalized 文本而非 raw，
                 // 让 prompt cache 命中率保持一致（同输入 → 同输出）。
+                self.metrics.record_bytes(raw.len(), normalized_text.len());
                 ProcessedOutput::Passthrough(normalized_text)
             }
             CompressOutcome::FallbackRaw(reason) => {
@@ -199,15 +241,84 @@ impl ToolOutputPipeline {
                     telemetry_enabled = tel_on,
                     "compression fell back to raw"
                 );
-                ProcessedOutput::Passthrough(raw)
+                complete_raw_or_partial(raw, raw_ref, reason, &meta, &self.metrics)
             }
         }
     }
 }
 
-fn hex_short(sha: &[u8; 32]) -> String {
-    // 取前 8 字节 hex = 16 字符
-    sha[..8].iter().map(|b| format!("{:02x}", b)).collect()
+fn complete_raw_or_partial(
+    raw: String,
+    raw_ref: String,
+    reason: &str,
+    meta: &CompressionMeta,
+    metrics: &PipelineMetrics,
+) -> ProcessedOutput {
+    let budget = complete_raw_budget(meta);
+    if raw.len() <= budget {
+        let marker = format_complete_raw_marker(&raw_ref, reason);
+        let final_len = raw.len() + marker.len();
+        metrics.record_bytes(raw.len(), final_len);
+        metrics.inc_complete();
+        return ProcessedOutput::Marked {
+            text: raw + &marker,
+            raw_ref,
+        };
+    }
+
+    let (partial, dropped_lines) = recoverable_head_tail(&raw, budget);
+    let partial_reason = format!("{reason}-over-budget");
+    let marker = format_partial_marker(&raw_ref, dropped_lines, &partial_reason);
+    let final_len = partial.len() + marker.len();
+    metrics.record_bytes(raw.len(), final_len);
+    metrics.inc_partial();
+    ProcessedOutput::Marked {
+        text: partial + &marker,
+        raw_ref,
+    }
+}
+
+fn complete_raw_budget(meta: &CompressionMeta) -> usize {
+    (meta.ctx_window / 10).clamp(8_000, 64_000)
+}
+
+fn recoverable_head_tail(raw: &str, budget: usize) -> (String, usize) {
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() <= budget {
+        return (raw.to_string(), 0);
+    }
+
+    let head_len = budget * 2 / 3;
+    let tail_len = budget.saturating_sub(head_len);
+    let head: String = chars[..head_len.min(chars.len())].iter().collect();
+    let tail_start = chars.len().saturating_sub(tail_len);
+    let tail: String = chars[tail_start..].iter().collect();
+    let total_lines = raw.lines().count();
+    let kept_lines = head.lines().count() + tail.lines().count();
+    let dropped_lines = total_lines.saturating_sub(kept_lines);
+    (
+        format!("{head}\n[... partial raw output omitted; use read_tool_output with raw_ref from atomcode-ctx marker ...]\n{tail}"),
+        dropped_lines,
+    )
+}
+
+fn allow_semantic_normalization(meta: &CompressionMeta) -> bool {
+    if !matches!(
+        meta.content_kind,
+        crate::ctx_pipeline::policy::ContentKind::Text
+    ) {
+        return false;
+    }
+    if meta.tool_name != "Bash" && meta.tool_name != "__default__" {
+        return false;
+    }
+    let Some(command) = meta.command_pattern.as_deref() else {
+        return meta.tool_name == "__default__";
+    };
+    !matches!(
+        command.split_whitespace().next(),
+        Some("git" | "rg" | "grep" | "cargo" | "npm" | "pnpm" | "yarn" | "pytest" | "go" | "mvn")
+    )
 }
 
 #[cfg(test)]
@@ -247,7 +358,9 @@ mod tests {
         p.disable();
         let session = Arc::new(SessionCtx::new_minimal(PathBuf::from("/")));
         let turn = Arc::new(TurnCtx::new(1, CancellationToken::new(), 0, 0, 0));
-        let out = p.process("hello".into(), dummy_meta("Unknown", None), &turn, &session).await;
+        let out = p
+            .process("hello".into(), dummy_meta("Unknown", None), &turn, &session)
+            .await;
         assert_eq!(out.into_text(), "hello");
     }
 
@@ -256,7 +369,14 @@ mod tests {
         let p = ToolOutputPipeline::new(vec![], test_telemetry()).unwrap();
         let session = Arc::new(SessionCtx::new_minimal(PathBuf::from("/")));
         let turn = Arc::new(TurnCtx::new(1, CancellationToken::new(), 0, 0, 0));
-        let out = p.process("diff content".into(), dummy_meta("Bash", Some("git diff src/foo.rs")), &turn, &session).await;
+        let out = p
+            .process(
+                "diff content".into(),
+                dummy_meta("Bash", Some("git diff src/foo.rs")),
+                &turn,
+                &session,
+            )
+            .await;
         // git diff is FullRaw → passthrough (normalized) without marker
         assert!(out.into_text().contains("diff content"));
     }

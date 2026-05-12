@@ -12,6 +12,7 @@ pub mod grep;
 pub mod list_dir;
 pub mod list_symbols;
 pub mod read;
+pub mod read_tool_output;
 pub mod read_symbol;
 pub mod result_store;
 pub mod search_replace;

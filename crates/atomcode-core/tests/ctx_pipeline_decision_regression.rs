@@ -8,6 +8,15 @@
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use atomcode_core::ctx_pipeline::{
+    extract_marker, BashPolicy, CompressionMeta, CompressionPolicy, ContentKind, DefaultPolicy,
+    ReadPolicy, ToolOutputPipeline,
+};
+use atomcode_core::session_ctx::SessionCtx;
+use atomcode_core::turn_ctx::TurnCtx;
+use tokio_util::sync::CancellationToken;
 
 #[allow(dead_code)]
 #[derive(Deserialize)]
@@ -32,8 +41,7 @@ struct MockToolOutput {
 }
 
 fn load_fixtures() -> Vec<(String, Fixture)> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/decision_regression");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/decision_regression");
     let mut out = vec![];
     for entry in fs::read_dir(&dir).expect("decision_regression dir must exist") {
         let entry = entry.unwrap();
@@ -45,14 +53,62 @@ fn load_fixtures() -> Vec<(String, Fixture)> {
             let fx: Fixture = serde_yaml::from_str(&content).unwrap_or_else(|e| {
                 panic!("failed to parse fixture {:?}: {}", path, e);
             });
-            out.push((
-                path.file_stem().unwrap().to_string_lossy().to_string(),
-                fx,
-            ));
+            out.push((path.file_stem().unwrap().to_string_lossy().to_string(), fx));
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
+}
+
+fn test_telemetry() -> Arc<atomcode_telemetry::Telemetry> {
+    let cfg = atomcode_telemetry::ResolvedConfig {
+        state: atomcode_telemetry::TelemetryState::Disabled("test"),
+        endpoint: "http://localhost/v1/events".into(),
+        atomcode_dir: PathBuf::from("/tmp"),
+    };
+    atomcode_telemetry::Telemetry::init(cfg, env!("CARGO_PKG_VERSION").into())
+}
+
+fn build_pipeline() -> Arc<ToolOutputPipeline> {
+    Arc::new(
+        ToolOutputPipeline::new(
+            vec![
+                ("Bash", Arc::new(BashPolicy) as Arc<dyn CompressionPolicy>),
+                ("Read", Arc::new(ReadPolicy)),
+                ("__default__", Arc::new(DefaultPolicy)),
+            ],
+            test_telemetry(),
+        )
+        .expect("policies must register"),
+    )
+}
+
+fn meta_for_mock(mock: &MockToolOutput) -> CompressionMeta {
+    let command = mock
+        .args_match
+        .get("command")
+        .and_then(|value| value.as_str())
+        .map(|value| value.to_string());
+    let target_path = mock
+        .args_match
+        .get("path")
+        .or_else(|| mock.args_match.get("file_path"))
+        .and_then(|value| value.as_str())
+        .map(PathBuf::from);
+    CompressionMeta {
+        tool_name: match mock.tool.as_str() {
+            "Bash" => "Bash",
+            "Read" | "read_file" => "Read",
+            _ => "__default__",
+        },
+        command_pattern: command,
+        target_path,
+        ctx_window: 200_000,
+        turn_budget_remaining: 50_000,
+        content_kind: ContentKind::Text,
+        exit_code: Some(0),
+        is_pre_edit_read: false,
+    }
 }
 
 #[test]
@@ -83,6 +139,41 @@ fn decision_regression_fixtures_parse() {
             !fx.initial_user_message.is_empty(),
             "fixture {name} has empty initial_user_message"
         );
+    }
+}
+
+#[tokio::test]
+async fn decision_regression_pipeline_outputs_are_recoverable() {
+    let pipeline = build_pipeline();
+    let session = Arc::new(SessionCtx::new_minimal(PathBuf::from("/")));
+    let turn = Arc::new(TurnCtx::new(
+        1,
+        CancellationToken::new(),
+        200_000,
+        50_000,
+        80_000,
+    ));
+
+    for (name, fx) in load_fixtures() {
+        for mock in fx.mock_tool_outputs {
+            let raw = mock.output_raw.clone();
+            let output = pipeline
+                .process(raw.clone(), meta_for_mock(&mock), &turn, &session)
+                .await
+                .into_text();
+            if output.len() < raw.len() {
+                let marker = extract_marker(&output).unwrap_or_else(|| {
+                    panic!("fixture {name} shortened output without atomcode marker")
+                });
+                let recovered = session
+                    .get_raw_blob_ref(&marker.raw_ref)
+                    .await
+                    .unwrap_or_else(|| {
+                        panic!("fixture {name} marker raw_ref did not recover raw output")
+                    });
+                assert_eq!(&*recovered, raw, "fixture {name} raw_ref mismatch");
+            }
+        }
     }
 }
 

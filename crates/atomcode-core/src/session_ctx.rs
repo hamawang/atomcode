@@ -187,18 +187,18 @@ impl SessionCtx {
         )
     }
 
-    /// 把 normalized 内容按 sha256 哈希存入 raw_blob_store，返回 hash。
+    /// 把原始工具输出按 sha256 哈希存入 raw_blob_store，返回 hash。
     /// Task 6 起带 5MB 软上限：累加 store 内所有 value 字节，超 cap 即 pop_lru
     /// 直到低于上限，再 put 新 blob。
-    pub async fn store_raw_blob(&self, normalized: &str) -> [u8; 32] {
+    pub async fn store_raw_blob(&self, raw: &str) -> [u8; 32] {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
-        hasher.update(normalized.as_bytes());
+        hasher.update(raw.as_bytes());
         let hash: [u8; 32] = hasher.finalize().into();
         let mut store = self.raw_blob_store.write().await;
 
         // 软上限：累加 store 内所有 value 字节，超 5MB 时 pop_lru 直到低于上限
-        let new_blob_len = normalized.len();
+        let new_blob_len = raw.len();
         let mut current_size: usize = store.iter().map(|(_, v)| v.len()).sum();
         while current_size + new_blob_len > RAW_BLOB_SIZE_CAP_BYTES && !store.is_empty() {
             if let Some((_, v)) = store.pop_lru() {
@@ -206,8 +206,12 @@ impl SessionCtx {
             }
         }
 
-        store.put(hash, Arc::from(normalized));
+        store.put(hash, Arc::from(raw));
         hash
+    }
+
+    pub fn raw_blob_ref(&self, sha: &[u8; 32]) -> String {
+        format!("sha256:{}", hex_full(sha))
     }
 
     /// 显式收缩：把 store 缩到 `keep_recent` 条以内（保留 LRU 头部）。
@@ -223,10 +227,32 @@ impl SessionCtx {
     pub async fn get_raw_blob(&self, sha: &[u8; 32]) -> Option<Arc<str>> {
         self.raw_blob_store.write().await.get(sha).cloned()
     }
+
+    pub async fn get_raw_blob_ref(&self, raw_ref: &str) -> Option<Arc<str>> {
+        let hex = raw_ref.strip_prefix("sha256:")?;
+        let sha = parse_sha256_hex(hex)?;
+        self.get_raw_blob(&sha).await
+    }
 }
 
 /// raw_blob_store 软上限（字节）。超过即按 LRU 顺序淘汰旧 blob。
 const RAW_BLOB_SIZE_CAP_BYTES: usize = 5 * 1024 * 1024;
+
+fn hex_full(sha: &[u8; 32]) -> String {
+    sha.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn parse_sha256_hex(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (idx, chunk) in hex.as_bytes().chunks_exact(2).enumerate() {
+        let s = std::str::from_utf8(chunk).ok()?;
+        out[idx] = u8::from_str_radix(s, 16).ok()?;
+    }
+    Some(out)
+}
 
 /// 构造一个 disabled (no-op) telemetry 句柄。测试与 `ToolContext::new`
 /// 这种没真实 telemetry 配置的场景使用。`crate::tool::disabled_telemetry`

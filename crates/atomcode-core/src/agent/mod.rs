@@ -1479,6 +1479,7 @@ impl AgentLoop {
                     "list_directory",
                     "web_search",
                     "web_fetch",
+                    "read_tool_output",
                     "trace_callees",
                     "trace_callers",
                     "trace_chain",

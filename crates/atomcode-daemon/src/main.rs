@@ -1710,8 +1710,9 @@ async fn process_chat_request(
 ) -> anyhow::Result<()> {
     use atomcode_core::tool::{
         bash::BashTool, edit::EditFileTool, glob::GlobTool, grep::GrepTool, list_dir::ListDirTool,
-        read::ReadFileTool, search_replace::SearchReplaceTool, web_fetch::WebFetchTool,
-        web_search::WebSearchTool, write::WriteFileTool,
+        read::ReadFileTool, read_tool_output::ReadToolOutputTool,
+        search_replace::SearchReplaceTool, web_fetch::WebFetchTool, web_search::WebSearchTool,
+        write::WriteFileTool,
     };
     // Load config
     let config_path = Config::default_path();
@@ -1788,6 +1789,9 @@ async fn process_chat_request(
 
     if enabled("read_file") {
         tool_registry.register_sync(Box::new(ReadFileTool));
+    }
+    if enabled("read_tool_output") {
+        tool_registry.register_sync(Box::new(ReadToolOutputTool));
     }
     if enabled("write_file") {
         tool_registry.register_sync(Box::new(WriteFileTool));

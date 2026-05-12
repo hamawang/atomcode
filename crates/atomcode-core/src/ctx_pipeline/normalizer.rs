@@ -61,6 +61,10 @@ impl Normalizer {
         }
         NormalizedOutput(out)
     }
+
+    pub fn normalize_lossless(&self, raw: &str) -> NormalizedOutput {
+        NormalizedOutput(strip_ansi(raw))
+    }
 }
 
 fn ansi_re() -> &'static Regex {

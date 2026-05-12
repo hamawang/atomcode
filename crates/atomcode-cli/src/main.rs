@@ -29,6 +29,7 @@ use atomcode_core::tool::glob::GlobTool;
 use atomcode_core::tool::grep::GrepTool;
 use atomcode_core::tool::list_dir::ListDirTool;
 use atomcode_core::tool::read::ReadFileTool;
+use atomcode_core::tool::read_tool_output::ReadToolOutputTool;
 use atomcode_core::tool::search_replace::SearchReplaceTool;
 use atomcode_core::tool::web_fetch::WebFetchTool;
 use atomcode_core::tool::web_search::WebSearchTool;
@@ -1038,6 +1039,9 @@ async fn run() -> Result<i32> {
     let mut tool_registry = ToolRegistry::new();
     if enabled("read_file") {
         tool_registry.register_sync(Box::new(ReadFileTool));
+    }
+    if enabled("read_tool_output") {
+        tool_registry.register_sync(Box::new(ReadToolOutputTool));
     }
     if enabled("write_file") {
         tool_registry.register_sync(Box::new(WriteFileTool));

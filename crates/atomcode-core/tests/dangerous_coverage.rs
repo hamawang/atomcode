@@ -1,12 +1,12 @@
-//! 31 dangerous pattern 各自的覆盖测试。
+//! Dangerous pattern coverage tests.
 //!
 //! 实际覆盖（按当前 builtin_registry 实现）：
 //!  - 5 Git decision (git diff/log -p/show/blame/stash list)         → FullRaw "git-decision"
 //!  - 6 System state (df/du/lsof/ps/mount/netstat)                   → FullRaw "system-state"
 //!  - 6 Security audit (pip/npm/cargo audit/cargo tree/apt/brew)     → FullRaw "security-audit"
 //!  - 3 Permission (ls -la/stat/getfacl)                              → FullRaw "permission"
-//!  - 5 Test/Compile (cargo test/check/build/tsc/pytest)              → Partial
-//!  = 25 Bash sub_patterns
+//!  - 12 Test/Compile (cargo/npm/pnpm/yarn/go/mvn/pytest/ruff/tsc)     → Partial
+//!  = 32 Bash sub_patterns
 //!  + 4 Read content_predicates (toml/env/lockfile/license)           → FullRaw
 //!  + 2 Tool-level always_dangerous (Grep/FileDependencies)           → FullRaw
 //!  = 31 total
@@ -53,14 +53,10 @@ macro_rules! assert_full_raw {
                 "expected reason {:?}, got {:?}",
                 $expected_reason, r
             ),
-            DangerousMatch::Partial(_, r) => panic!(
-                "expected FullRaw({}), got Partial({})",
-                $expected_reason, r
-            ),
-            DangerousMatch::None => panic!(
-                "expected FullRaw({}), got None",
-                $expected_reason
-            ),
+            DangerousMatch::Partial(_, r) => {
+                panic!("expected FullRaw({}), got Partial({})", $expected_reason, r)
+            }
+            DangerousMatch::None => panic!("expected FullRaw({}), got None", $expected_reason),
         }
     };
 }
@@ -73,14 +69,10 @@ macro_rules! assert_partial {
                 "expected reason {:?}, got {:?}",
                 $expected_reason, r
             ),
-            DangerousMatch::FullRaw(r) => panic!(
-                "expected Partial({}), got FullRaw({})",
-                $expected_reason, r
-            ),
-            DangerousMatch::None => panic!(
-                "expected Partial({}), got None",
-                $expected_reason
-            ),
+            DangerousMatch::FullRaw(r) => {
+                panic!("expected Partial({}), got FullRaw({})", $expected_reason, r)
+            }
+            DangerousMatch::None => panic!("expected Partial({}), got None", $expected_reason),
         }
     };
 }
@@ -177,7 +169,7 @@ fn getfacl_full_raw() {
     assert_full_raw!(matcher(), bash_meta("getfacl /etc"), "permission");
 }
 
-// ── Test / Compile preserve (5) ──────────────────────────────────────────────
+// ── Test / Compile preserve ─────────────────────────────────────────────────
 #[test]
 fn cargo_test_partial() {
     assert_partial!(
@@ -199,6 +191,14 @@ fn cargo_build_partial() {
     );
 }
 #[test]
+fn cargo_clippy_partial() {
+    assert_partial!(
+        matcher(),
+        bash_meta("cargo clippy --all-targets"),
+        "compile-error"
+    );
+}
+#[test]
 fn tsc_partial() {
     assert_partial!(matcher(), bash_meta("tsc --noEmit"), "compile-error");
 }
@@ -209,6 +209,46 @@ fn pytest_v_partial() {
         bash_meta("pytest -v tests/"),
         "test-failure-preserved"
     );
+}
+#[test]
+fn pytest_plain_partial() {
+    assert_partial!(
+        matcher(),
+        bash_meta("pytest tests/"),
+        "test-failure-preserved"
+    );
+}
+#[test]
+fn npm_test_partial() {
+    assert_partial!(matcher(), bash_meta("npm test"), "test-failure-preserved");
+}
+#[test]
+fn pnpm_test_partial() {
+    assert_partial!(
+        matcher(),
+        bash_meta("pnpm test -- --runInBand"),
+        "test-failure-preserved"
+    );
+}
+#[test]
+fn yarn_test_partial() {
+    assert_partial!(matcher(), bash_meta("yarn test"), "test-failure-preserved");
+}
+#[test]
+fn go_test_partial() {
+    assert_partial!(
+        matcher(),
+        bash_meta("go test ./..."),
+        "test-failure-preserved"
+    );
+}
+#[test]
+fn mvn_test_partial() {
+    assert_partial!(matcher(), bash_meta("mvn test"), "test-failure-preserved");
+}
+#[test]
+fn ruff_partial() {
+    assert_partial!(matcher(), bash_meta("ruff check ."), "compile-error");
 }
 
 // ── Read content predicates (4 critical) ────────────────────────────────────

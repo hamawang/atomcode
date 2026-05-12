@@ -383,6 +383,61 @@ async fn test_turn_runner_executes_tool_call() {
 }
 
 #[tokio::test]
+async fn test_turn_runner_read_tool_output_bypasses_pipeline_and_legacy_caps() {
+    let raw = "x".repeat(30_000);
+    let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
+    sha2::Digest::update(&mut hasher, raw.as_bytes());
+    let raw_ref = format!(
+        "sha256:{}",
+        sha2::Digest::finalize(hasher)
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect::<String>()
+    );
+    let args = serde_json::json!({
+        "raw_ref": raw_ref,
+        "offset": 0,
+        "limit": 50_000
+    })
+    .to_string();
+
+    let tools = ToolRegistry::new();
+    tools
+        .register(Box::new(crate::tool::read_tool_output::ReadToolOutputTool))
+        .await;
+    let provider = MockProvider::with_tool_call("read_tool_output", &args);
+    let mut runner = make_runner(provider, tools, auto_bypass());
+    let stored = runner.context.session.store_raw_blob(&raw).await;
+    assert_eq!(runner.context.session.raw_blob_ref(&stored), raw_ref);
+
+    let mut conv = Conversation::new();
+    conv.add_user_message("recover output");
+    let (tx, _rx) = mpsc::unbounded_channel();
+
+    let result = runner
+        .run(&mut conv, "system", &tx, CancellationToken::new())
+        .await;
+
+    match result {
+        TurnResult::UsedTools { tool_count, .. } => assert_eq!(tool_count, 1),
+        other => panic!("Expected UsedTools, got {:?}", other),
+    }
+
+    let last = conv.messages.last().unwrap();
+    if let crate::conversation::message::MessageContent::ToolResult(ref r) = last.content {
+        assert!(r.output.contains("returned_chars=20000"));
+        assert!(r.output.contains("more=true"));
+        assert!(!r.output.contains("<atomcode-ctx"));
+        assert!(
+            r.output.len() > 20_000,
+            "legacy caps must not trim read_tool_output pages"
+        );
+    } else {
+        panic!("Expected ToolResult message");
+    }
+}
+
+#[tokio::test]
 async fn test_turn_runner_emits_tool_events() {
     let mut tools = ToolRegistry::new();
     tools.register(Box::new(EchoTool { name: "grep" })).await;

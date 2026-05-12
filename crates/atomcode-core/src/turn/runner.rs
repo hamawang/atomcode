@@ -917,7 +917,9 @@ impl TurnRunner {
             "", // fallback only — each result is keyed by its own
             // call_id → ATC.tool_name lookup (see ctx::truncate).
             context_window,
-        );
+            Some(self.context.session.as_ref()),
+        )
+        .await;
 
         tel_return!(
             TurnResult::UsedTools {
@@ -1241,6 +1243,20 @@ impl TurnRunner {
             self.hook_executor.run_post_tool_use(&call.name, &hook_ctx).await;
         }
 
+        // Recovery reads are already capped/paged by `read_tool_output` and
+        // must bypass the compression pipeline; otherwise reading a partial
+        // raw_ref can itself produce another partial raw_ref.
+        if call.name == "read_tool_output" {
+            let _ = event_tx.send(TurnEvent::ToolCallResult {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                output: tool_result.output.clone(),
+                success: tool_result.success,
+                duration,
+            });
+            return tool_result;
+        }
+
         // --- Task 9: 接入 tool 输出压缩 pipeline ---
         // 在 hook 之后、写 conversation / event_tx 之前调 pipeline.process。
         // tool.definition().name 是实际工具名（"bash" / "read_file" / ...），
@@ -1252,7 +1268,7 @@ impl TurnRunner {
             tool_name: tool_label,
             command_pattern: extract_command_pattern(&call.arguments, &call.name),
             target_path: extract_target_path(&call.arguments, &call.name),
-            ctx_window: self.config.default_context_window(),
+            ctx_window: self.context.session.ctx_renderer.ctx_window(),
             turn_budget_remaining: self
                 .turn
                 .token_budget

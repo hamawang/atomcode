@@ -1,4 +1,5 @@
 use crate::conversation::message::{Message, MessageContent};
+use crate::session_ctx::SessionCtx;
 use crate::tool::ToolResult;
 
 /// Dispatch to per-tool truncation based on tool name, then enforce universal upper bounds.
@@ -31,7 +32,11 @@ pub fn truncate_output(result: &mut ToolResult, tool_name: &str, context_window:
         // retry-loop bug class that smart-extraction was trying to
         // prevent.
         "bash" => {}
-        "read_file" => {} // Layer A in read.rs is the single authority. No post-hoc truncation.
+        // Layer A / recovery tools are their own authority. `read_tool_output`
+        // is already capped to 20k chars and must not be truncated again,
+        // otherwise the recovery path for partial pipeline output becomes
+        // recursive or incomplete.
+        "read_file" | "read_tool_output" => {}
         "web_fetch" => truncate_generic(result, 150, 20, 40),
         _ => truncate_generic(result, 200, 30, 50),
     }
@@ -47,7 +52,7 @@ pub fn truncate_output(result: &mut ToolResult, tool_name: &str, context_window:
     // Java 200-400 lines) — it cuts navItems/data definitions in the middle,
     // causing edit_file old_string mismatch on the next turn.
     // The hard_char_limit (Layer 3 below) still applies as the safety net.
-    if tool_name != "read_file" {
+    if !matches!(tool_name, "read_file" | "read_tool_output") {
         const UNIVERSAL_MAX_LINES: usize = 300;
         let line_count = result.output.lines().count();
         if line_count > UNIVERSAL_MAX_LINES {
@@ -76,11 +81,13 @@ pub fn truncate_output(result: &mut ToolResult, tool_name: &str, context_window:
     // Other tools (bash, grep, etc.) still get the char cap.
     // ────────────────────────────────────────────────────────────
     let hard_char_limit = (context_window / 8).min(32_000).max(8_000);
-    if tool_name == "read_file" {
+    if matches!(tool_name, "read_file" | "read_tool_output") {
         // read_file: no char cap. Managed by read.rs internally:
         // 1. auto_skeleton (file_tokens > budget/5)
         // 2. dynamic char_limit (budget-scaled, not hardcoded)
         // 3. truncate_read_file above (>2000 lines → outline)
+        // read_tool_output: no char cap here. The tool itself enforces a
+        // fixed 20k page cap and the caller can page with offset/limit.
     } else if result.output.len() > hard_char_limit {
         // Preserve head AND tail when cutting — tools often put errors/status at the end.
         let chars: Vec<char> = result.output.chars().collect();
@@ -134,12 +141,17 @@ pub(crate) fn truncate_generic(
 /// Two-pass: first per-result truncation, then per-turn budget enforcement.
 /// Per-turn budget = 1/4 of context window (max 16K chars). If all results
 /// in this turn exceed that, aggressively shrink the largest results.
-pub fn post_process_tool_results(
+pub async fn post_process_tool_results(
     messages: &mut Vec<Message>,
     tool_count: usize,
     current_tool_name: &str,
     context_window: usize,
+    session: Option<&SessionCtx>,
 ) {
+    if std::env::var("ATOMCODE_DISABLE_TOOL_COMPRESSION").is_ok() {
+        return;
+    }
+
     let len = messages.len();
     let start = len.saturating_sub(tool_count);
 
@@ -163,15 +175,17 @@ pub fn post_process_tool_results(
     // `current_tool_name` is the fallback for results with no paired
     // ATC in the message vec (e.g. orphaned test fixtures).
     for i in start..len {
-        if let MessageContent::ToolResult(ref r) = messages[i].content {
-            let tool_name = call_id_to_tool
-                .get(&r.call_id)
-                .map(|s| s.as_str())
-                .unwrap_or(current_tool_name);
-            let mut result = r.clone();
-            truncate_output(&mut result, tool_name, context_window);
-            messages[i].content = MessageContent::ToolResult(result);
+        let Some((mut result, tool_name)) =
+            tool_result_with_name(&messages[i], &call_id_to_tool, current_tool_name)
+        else {
+            continue;
+        };
+        if should_skip_legacy_post_process(&result, &tool_name, session).await {
+            continue;
         }
+
+        truncate_output(&mut result, &tool_name, context_window);
+        messages[i].content = MessageContent::ToolResult(result);
     }
 
     // Pass 2: per-turn budget enforcement.
@@ -183,32 +197,77 @@ pub fn post_process_tool_results(
     let turn_budget = (context_window / 4).min(64_000).max(4_000);
     let mut total_chars: usize = 0;
     for i in start..len {
-        if let MessageContent::ToolResult(ref r) = messages[i].content {
-            total_chars += r.output.len();
+        let Some((result, tool_name)) =
+            tool_result_with_name(&messages[i], &call_id_to_tool, current_tool_name)
+        else {
+            continue;
+        };
+        if should_skip_legacy_post_process(&result, &tool_name, session).await {
+            continue;
         }
+        total_chars += result.output.len();
     }
 
     if total_chars > turn_budget {
         let ratio = turn_budget as f64 / total_chars as f64;
         for i in start..len {
-            if let MessageContent::ToolResult(ref r) = messages[i].content {
-                let target = (r.output.len() as f64 * ratio) as usize;
-                if r.output.len() > target && target > 200 {
-                    let mut result = r.clone();
-                    let chars: Vec<char> = result.output.chars().collect();
-                    let head = target * 2 / 3;
-                    let tail = target / 3;
-                    let head_part: String = chars[..head.min(chars.len())].iter().collect();
-                    let tail_part: String =
-                        chars[chars.len().saturating_sub(tail)..].iter().collect();
-                    result.output = format!(
-                        "{}\n[... trimmed to fit turn budget ...]\n{}",
-                        head_part, tail_part,
-                    );
-                    messages[i].content = MessageContent::ToolResult(result);
-                }
+            let Some((mut result, tool_name)) =
+                tool_result_with_name(&messages[i], &call_id_to_tool, current_tool_name)
+            else {
+                continue;
+            };
+            if should_skip_legacy_post_process(&result, &tool_name, session).await {
+                continue;
+            }
+
+            let target = (result.output.len() as f64 * ratio) as usize;
+            if result.output.len() > target && target > 200 {
+                let chars: Vec<char> = result.output.chars().collect();
+                let head = target * 2 / 3;
+                let tail = target / 3;
+                let head_part: String = chars[..head.min(chars.len())].iter().collect();
+                let tail_part: String =
+                    chars[chars.len().saturating_sub(tail)..].iter().collect();
+                result.output = format!(
+                    "{}\n[... trimmed to fit turn budget ...]\n{}",
+                    head_part, tail_part,
+                );
+                messages[i].content = MessageContent::ToolResult(result);
             }
         }
+    }
+}
+
+fn tool_result_with_name(
+    message: &Message,
+    call_id_to_tool: &std::collections::HashMap<String, String>,
+    current_tool_name: &str,
+) -> Option<(ToolResult, String)> {
+    let MessageContent::ToolResult(r) = &message.content else {
+        return None;
+    };
+    let tool_name = call_id_to_tool
+        .get(&r.call_id)
+        .map_or_else(|| current_tool_name.to_string(), Clone::clone);
+    Some((r.clone(), tool_name))
+}
+
+async fn should_skip_legacy_post_process(
+    result: &ToolResult,
+    tool_name: &str,
+    session: Option<&SessionCtx>,
+) -> bool {
+    if tool_name == "read_tool_output" {
+        return true;
+    }
+
+    let Some(marker) = crate::ctx_pipeline::extract_terminal_marker(&result.output) else {
+        return false;
+    };
+
+    match session {
+        Some(session) => session.get_raw_blob_ref(&marker.raw_ref).await.is_some(),
+        None => true,
     }
 }
 
@@ -217,6 +276,8 @@ mod tests {
     use super::*;
     use crate::conversation::message::{Message, MessageContent, Role};
     use crate::tool::{ToolCall, ToolResult};
+    use std::path::PathBuf;
+    use std::sync::Arc;
 
     fn make_result(output: &str) -> ToolResult {
         ToolResult {
@@ -396,13 +457,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn truncate_output_read_tool_output_skips_legacy_caps() {
+        let output = "x".repeat(20_000);
+        let mut result = make_result(&output);
+
+        truncate_output(&mut result, "read_tool_output", 16_000);
+
+        assert_eq!(result.output, output);
+    }
+
     // --- post_process_tool_results tests ---
 
-    #[test]
-    fn post_process_truncates_results() {
+    #[tokio::test]
+    async fn post_process_truncates_results() {
         let large_output = "x".repeat(20000);
         let mut messages = vec![make_tool_result_message(&large_output)];
-        post_process_tool_results(&mut messages, 1, "unknown_tool", 16000);
+        post_process_tool_results(&mut messages, 1, "unknown_tool", 16000, None).await;
         // Should be truncated but remain inline ToolResult
         assert!(matches!(messages[0].content, MessageContent::ToolResult(_)));
         if let MessageContent::ToolResult(ref r) = messages[0].content {
@@ -411,11 +482,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn post_process_keeps_small_results_unchanged() {
+    #[tokio::test]
+    async fn post_process_keeps_small_results_unchanged() {
         let small_output = "short output";
         let mut messages = vec![make_tool_result_message(small_output)];
-        post_process_tool_results(&mut messages, 1, "bash", 16000);
+        post_process_tool_results(&mut messages, 1, "bash", 16000, None).await;
         assert!(matches!(messages[0].content, MessageContent::ToolResult(_)));
         if let MessageContent::ToolResult(ref r) = messages[0].content {
             assert_eq!(r.output, "short output");
@@ -429,8 +500,8 @@ mod tests {
     /// result in a `read_file → bash` turn loses its hard-char-limit
     /// exemption and gets shrunk to bash's HEAD+TAIL, defeating the
     /// file-content preservation invariant.
-    #[test]
-    fn post_process_keys_truncation_by_each_result_tool_not_current() {
+    #[tokio::test]
+    async fn post_process_keys_truncation_by_each_result_tool_not_current() {
         // 400-line "file content" — would trip bash's HEAD 10 + TAIL 20
         // and the universal 300-line cap if keyed as bash, but read_file
         // is explicitly exempt from both.
@@ -447,7 +518,7 @@ mod tests {
 
         // current_tool_name="bash" as if bash ran last in this turn.
         // The read_file result must still be recognized as read_file.
-        post_process_tool_results(&mut messages, 2, "bash", 128_000);
+        post_process_tool_results(&mut messages, 2, "bash", 128_000, None).await;
 
         if let MessageContent::ToolResult(ref r) = messages[1].content {
             assert_eq!(
@@ -458,6 +529,128 @@ mod tests {
                 r.output.lines().count(),
                 original_line_count,
             );
+        } else {
+            panic!("expected ToolResult at index 1");
+        }
+    }
+
+    #[tokio::test]
+    async fn post_process_skips_pipeline_managed_output() {
+        let session = Arc::new(SessionCtx::new_minimal(PathBuf::from("/")));
+        let sha = session.store_raw_blob("full raw output").await;
+        let raw_ref = session.raw_blob_ref(&sha);
+        let marker =
+            crate::ctx_pipeline::marker::format_partial_marker(&raw_ref, 900, "tail-truncate");
+        let output = format!("{}{}", "x".repeat(80_000), marker);
+        let original = output.clone();
+        let mut messages = vec![
+            make_atc("pipeline_call", "bash"),
+            make_tool_result_with_id("pipeline_call", &output),
+        ];
+
+        post_process_tool_results(
+            &mut messages,
+            1,
+            "bash",
+            16_000,
+            Some(session.as_ref()),
+        )
+        .await;
+
+        if let MessageContent::ToolResult(ref r) = messages[1].content {
+            assert_eq!(r.output, original);
+            assert!(crate::ctx_pipeline::has_terminal_pipeline_marker(&r.output));
+        } else {
+            panic!("expected ToolResult at index 1");
+        }
+    }
+
+    #[tokio::test]
+    async fn post_process_does_not_trust_unknown_terminal_marker() {
+        let session = Arc::new(SessionCtx::new_minimal(PathBuf::from("/")));
+        let raw_ref = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let marker =
+            crate::ctx_pipeline::marker::format_partial_marker(raw_ref, 900, "tail-truncate");
+        let output = format!("{}{}", "x".repeat(80_000), marker);
+        let original_len = output.len();
+        let mut messages = vec![
+            make_atc("fake_pipeline_call", "bash"),
+            make_tool_result_with_id("fake_pipeline_call", &output),
+        ];
+
+        post_process_tool_results(
+            &mut messages,
+            1,
+            "bash",
+            16_000,
+            Some(session.as_ref()),
+        )
+        .await;
+
+        if let MessageContent::ToolResult(ref r) = messages[1].content {
+            assert!(
+                r.output.len() < original_len,
+                "unknown raw_ref marker must not bypass legacy caps"
+            );
+        } else {
+            panic!("expected ToolResult at index 1");
+        }
+    }
+
+    #[tokio::test]
+    async fn post_process_does_not_skip_non_terminal_marker() {
+        let session = Arc::new(SessionCtx::new_minimal(PathBuf::from("/")));
+        let sha = session.store_raw_blob("full raw output").await;
+        let raw_ref = session.raw_blob_ref(&sha);
+        let marker =
+            crate::ctx_pipeline::marker::format_partial_marker(&raw_ref, 900, "tail-truncate");
+        let output = format!("{}{}{}", "x".repeat(40_000), marker, "y".repeat(40_000));
+        let original_len = output.len();
+        let mut messages = vec![
+            make_atc("embedded_marker_call", "bash"),
+            make_tool_result_with_id("embedded_marker_call", &output),
+        ];
+
+        post_process_tool_results(
+            &mut messages,
+            1,
+            "bash",
+            16_000,
+            Some(session.as_ref()),
+        )
+        .await;
+
+        if let MessageContent::ToolResult(ref r) = messages[1].content {
+            assert!(
+                r.output.len() < original_len,
+                "embedded marker must not bypass legacy caps"
+            );
+        } else {
+            panic!("expected ToolResult at index 1");
+        }
+    }
+
+    #[tokio::test]
+    async fn post_process_keeps_read_tool_output_page_intact() {
+        let session = Arc::new(SessionCtx::new_minimal(PathBuf::from("/")));
+        let output = "x".repeat(20_000);
+        let original = output.clone();
+        let mut messages = vec![
+            make_atc("recovery_call", "read_tool_output"),
+            make_tool_result_with_id("recovery_call", &output),
+        ];
+
+        post_process_tool_results(
+            &mut messages,
+            1,
+            "bash",
+            16_000,
+            Some(session.as_ref()),
+        )
+        .await;
+
+        if let MessageContent::ToolResult(ref r) = messages[1].content {
+            assert_eq!(r.output, original);
         } else {
             panic!("expected ToolResult at index 1");
         }

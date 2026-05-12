@@ -22,6 +22,10 @@ impl PreserveExecutor {
             }
         }
 
+        if !keep_idx.iter().any(|matched| *matched) {
+            return CompressOutcome::FallbackRaw("preserve-no-match");
+        }
+
         // 扩展前后 context_lines
         let mut expanded: Vec<bool> = vec![false; total];
         for (i, &is_match) in keep_idx.iter().enumerate() {
@@ -45,11 +49,16 @@ impl PreserveExecutor {
                 i += 1;
             } else {
                 let start = i;
-                while i < total && !expanded[i] { i += 1; }
+                while i < total && !expanded[i] {
+                    i += 1;
+                }
                 let gap = i - start;
                 dropped += gap;
                 if gap > 0 {
-                    out.push_str(&format!("<atomcode-ctx dropped=\"{}\" reason=\"between-preserve\"/>\n", gap));
+                    out.push_str(&format!(
+                        "<atomcode-ctx dropped=\"{}\" reason=\"between-preserve\"/>\n",
+                        gap
+                    ));
                 }
             }
         }
@@ -57,7 +66,11 @@ impl PreserveExecutor {
         if dropped == 0 {
             CompressOutcome::Skipped
         } else {
-            CompressOutcome::Compressed { text: out, dropped_lines: dropped, reason: "preserve-lines" }
+            CompressOutcome::Compressed {
+                text: out,
+                dropped_lines: dropped,
+                reason: "preserve-lines",
+            }
         }
     }
 }
@@ -68,17 +81,25 @@ mod tests {
 
     #[test]
     fn preserve_keeps_matching_lines_plus_context() {
-        let input = "line1\nline2\nFAILED line3\nline4\nline5\nline6\nFAILED line7\nline8\nline9\nline10";
-        let spec = PreserveSpec { keywords: &["FAILED"], context_lines: 1 };
+        let input =
+            "line1\nline2\nFAILED line3\nline4\nline5\nline6\nFAILED line7\nline8\nline9\nline10";
+        let spec = PreserveSpec {
+            keywords: &["FAILED"],
+            context_lines: 1,
+        };
         match PreserveExecutor::execute(input, &spec) {
-            CompressOutcome::Compressed { text, dropped_lines, .. } => {
+            CompressOutcome::Compressed {
+                text,
+                dropped_lines,
+                ..
+            } => {
                 assert!(text.contains("FAILED line3"));
                 assert!(text.contains("FAILED line7"));
-                assert!(text.contains("line2"));  // context
-                assert!(text.contains("line4"));  // context
-                assert!(!text.contains("line10"));  // dropped
+                assert!(text.contains("line2")); // context
+                assert!(text.contains("line4")); // context
+                assert!(!text.contains("line10")); // dropped
                 assert!(text.contains("<atomcode-ctx dropped="));
-                assert_eq!(dropped_lines, 4);  // line1, line9, line10 (and 1 more)
+                assert_eq!(dropped_lines, 4); // line1, line9, line10 (and 1 more)
             }
             _ => panic!("expected Compressed"),
         }
@@ -87,19 +108,26 @@ mod tests {
     #[test]
     fn preserve_skipped_when_all_kept() {
         let input = "FAILED a\nFAILED b\nFAILED c";
-        let spec = PreserveSpec { keywords: &["FAILED"], context_lines: 5 };
-        assert!(matches!(PreserveExecutor::execute(input, &spec), CompressOutcome::Skipped));
+        let spec = PreserveSpec {
+            keywords: &["FAILED"],
+            context_lines: 5,
+        };
+        assert!(matches!(
+            PreserveExecutor::execute(input, &spec),
+            CompressOutcome::Skipped
+        ));
     }
 
     #[test]
-    fn preserve_drops_all_when_no_match() {
+    fn preserve_falls_back_when_no_match() {
         let input = "line1\nline2\nline3";
-        let spec = PreserveSpec { keywords: &["FAILED"], context_lines: 0 };
-        match PreserveExecutor::execute(input, &spec) {
-            CompressOutcome::Compressed { dropped_lines, .. } => {
-                assert_eq!(dropped_lines, 3);
-            }
-            _ => panic!("expected Compressed"),
-        }
+        let spec = PreserveSpec {
+            keywords: &["FAILED"],
+            context_lines: 0,
+        };
+        assert!(matches!(
+            PreserveExecutor::execute(input, &spec),
+            CompressOutcome::FallbackRaw("preserve-no-match")
+        ));
     }
 }

@@ -24,7 +24,8 @@ impl AgentLoop {
         let wd: PathBuf = self
             .turn_runner
             .context
-            .session.working_dir
+            .session
+            .working_dir
             .try_read()
             .map(|g| g.clone())
             .unwrap_or_default();
@@ -64,9 +65,16 @@ impl AgentLoop {
         // Persistent memory
         {
             use crate::config::memory::MemoryStore;
-            let wd = self.turn_runner.context.session.working_dir.try_read()
-                .map(|g| g.clone()).unwrap_or_default();
-            let project_name = wd.file_name()
+            let wd = self
+                .turn_runner
+                .context
+                .session
+                .working_dir
+                .try_read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let project_name = wd
+                .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "project".to_string());
             let global = MemoryStore::global();
@@ -133,8 +141,8 @@ impl AgentLoop {
             prompt.push('\n');
         }
 
-        // Tool-output truncation marker documentation — explains the
-        // `<atomcode-ctx dropped=...>` tags the LLM will see in tool
+        // Tool-output marker documentation — explains the
+        // `<atomcode-ctx completeness=...>` tags the LLM will see in tool
         // observations. Placed AFTER RULES so it lives adjacent to other
         // tool-related guidance; the section is static text (same bytes
         // every turn) so prompt caching still hits a long stable prefix.
@@ -151,24 +159,30 @@ impl AgentLoop {
     }
 }
 
-/// Append the tool-output truncation marker documentation to a system
-/// prompt under construction. Explains the `<atomcode-ctx dropped=... />`
-/// XML tag the pipeline injects when tool observations are compressed,
-/// and tells the LLM how to surface the env var escape hatch to the user.
+/// Append the tool-output marker documentation to a system prompt under
+/// construction. Explains the `<atomcode-ctx completeness=... />` XML tag
+/// the pipeline injects when tool observations are complete or partial.
 ///
 /// Free function (not a method on `AgentLoop`) so unit tests can
 /// invariant-check the marker section without spinning up a full agent.
 pub(crate) fn append_truncation_marker_doc(prompt: &mut String) {
-    prompt.push_str("\n\n## Output truncation markers\n\n");
+    prompt.push_str("\n\n## Tool output completeness markers\n\n");
     prompt.push_str("Tool output may contain XML tags like:\n");
-    prompt.push_str("  <atomcode-ctx dropped=\"N\" reason=\"...\" sha256=\"...\"/>\n\n");
-    prompt.push_str("These mean N lines were elided by the output pipeline. The visible portion is\n");
-    prompt.push_str("PARTIAL — do NOT claim totality (e.g., \"the file has X lines\", \"only N errors\n");
-    prompt.push_str("exist\", \"no instances of foo found\") based on truncated output.\n\n");
-    prompt.push_str("Decision-critical outputs (git diff, git log -p, cargo test failures, config\n");
-    prompt.push_str("files, security audits) are NEVER truncated — you always see them raw.\n\n");
-    prompt.push_str("If you need the full content of a truncated output, tell the user to set\n");
-    prompt.push_str("ATOMCODE_DISABLE_TOOL_COMPRESSION=1 and retry.\n\n");
+    prompt.push_str("  <atomcode-ctx completeness=\"partial\" dropped_lines=\"N\" reason=\"...\" raw_ref=\"sha256:...\" recovery_tool=\"read_tool_output\"/>\n");
+    prompt.push_str("  <atomcode-ctx completeness=\"complete-raw\" dropped_lines=\"0\" reason=\"...\" raw_ref=\"sha256:...\" recovery_tool=\"read_tool_output\"/>\n\n");
+    prompt.push_str(
+        "`complete-raw` means the visible content before the marker is the raw tool output.\n",
+    );
+    prompt
+        .push_str("`partial` means some output was omitted. Do NOT claim totality (for example,\n");
+    prompt.push_str(
+        "\"only N errors exist\", \"no instances of foo found\", or \"this is the full diff\")\n",
+    );
+    prompt
+        .push_str("from partial output. Use `read_tool_output` with the marker's `raw_ref` when\n");
+    prompt.push_str("the omitted content could affect your decision.\n\n");
+    prompt.push_str("If the user asks to disable compression entirely, tell them to retry with\n");
+    prompt.push_str("ATOMCODE_DISABLE_TOOL_COMPRESSION=1.\n\n");
     // R6: 上下文恢复指令——教 agent 在长 session 后主动 re-fetch
     prompt.push_str("## Context recovery\n\n");
     prompt.push_str("In long sessions, earlier tool results may be condensed to summaries like\n");
@@ -192,8 +206,9 @@ mod tests {
     fn system_prompt_contains_truncation_marker_doc() {
         let mut prompt = String::new();
         append_truncation_marker_doc(&mut prompt);
-        assert!(prompt.contains("Output truncation markers"));
+        assert!(prompt.contains("Tool output completeness markers"));
         assert!(prompt.contains("ATOMCODE_DISABLE_TOOL_COMPRESSION=1"));
-        assert!(prompt.contains("NEVER truncated"));
+        assert!(prompt.contains("read_tool_output"));
+        assert!(!prompt.contains("NEVER truncated"));
     }
 }
