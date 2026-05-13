@@ -1709,6 +1709,7 @@ async fn process_chat_request(
     mcp_registry: Arc<McpRegistry>,
 ) -> anyhow::Result<()> {
     use atomcode_core::tool::{
+        apply_patch::ApplyPatchTool,
         bash::BashTool, edit::EditFileTool, glob::GlobTool, grep::GrepTool, list_dir::ListDirTool,
         read::ReadFileTool, search_replace::SearchReplaceTool, web_fetch::WebFetchTool,
         web_search::WebSearchTool, write::WriteFileTool,
@@ -1794,6 +1795,9 @@ async fn process_chat_request(
     }
     if enabled("edit_file") {
         tool_registry.register_sync(Box::new(EditFileTool));
+    }
+    if enabled("apply_patch") {
+        tool_registry.register_sync(Box::new(ApplyPatchTool));
     }
     if enabled("bash") {
         tool_registry.register_sync(Box::new(BashTool));

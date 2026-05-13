@@ -66,7 +66,16 @@ async fn run_background_inner(
     // api_key, base_url, model, and context_window from it. Only the tool
     // set is restricted; config fields are read-only and pose no risk.
     let bg_tools = crate::tool::ToolRegistry::new();
-    let essential = ["read_file", "write_file", "edit_file", "glob", "grep", "list_directory", "search_replace"];
+    let essential = [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "glob",
+        "grep",
+        "list_directory",
+        "search_replace",
+    ];
     for name in &essential {
         if let Some(tool) = tools.get(name).await {
             bg_tools.register_arc(name.to_string(), tool).await;

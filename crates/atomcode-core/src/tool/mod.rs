@@ -1,4 +1,5 @@
 pub mod auto_fix;
+pub mod apply_patch;
 pub mod bash;
 pub mod blast_radius;
 pub mod cd;

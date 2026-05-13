@@ -22,6 +22,7 @@ use atomcode_core::conversation::Conversation;
 use atomcode_core::mcp::{merge_stdio_mcp_server_into_json_file, register_mcp_tools, McpRegistry};
 use atomcode_core::provider::{create_provider, unavailable_provider};
 use atomcode_core::session::SessionManager;
+use atomcode_core::tool::apply_patch::ApplyPatchTool;
 use atomcode_core::tool::bash::BashTool;
 use atomcode_core::tool::cd::CdTool;
 use atomcode_core::tool::edit::EditFileTool;
@@ -1044,6 +1045,9 @@ async fn run() -> Result<i32> {
     }
     if enabled("edit_file") {
         tool_registry.register_sync(Box::new(EditFileTool));
+    }
+    if enabled("apply_patch") {
+        tool_registry.register_sync(Box::new(ApplyPatchTool));
     }
     if enabled("bash") {
         tool_registry.register_sync(Box::new(BashTool));
