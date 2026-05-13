@@ -949,6 +949,10 @@ mod tests {
             Ok(_) => panic!("bad reasoning_history value must reject"),
         };
         let msg = err.to_string();
+        assert!(
+            msg.contains("reasoning_history") && msg.contains("always"),
+            "error must name the bad field and value, got: {msg}"
+        );
     }
 
     #[test]

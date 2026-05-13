@@ -138,14 +138,13 @@ impl GeminiProvider {
                     }
                 }
                 MessageContent::ToolResult(r) => {
-                    let output = if r.output.is_empty() {
+                    // 保留完整输出用于工具调用，仅在显示时截断
+                    let full_output = if r.output.is_empty() {
                         "(empty)".to_string()
-                    } else if r.output.chars().count() > 200 {
-                        let truncated: String = r.output.chars().take(200).collect();
-                        format!("{}...", truncated)
                     } else {
                         r.output.clone()
                     };
+
                     // Use tool name (not call_id) so Gemini can match the response
                     let tool_name = call_id_to_name.get(&r.call_id).cloned()
                         .unwrap_or_else(|| {
@@ -158,7 +157,7 @@ impl GeminiProvider {
                             "functionResponse": {
                                 "name": tool_name,
                                 "response": {
-                                    "content": output
+                                    "content": full_output
                                 }
                             }
                         }]
@@ -167,9 +166,6 @@ impl GeminiProvider {
                 MessageContent::ToolResultRef(r) => {
                     let summary = if r.summary.is_empty() {
                         "(empty)".to_string()
-                    } else if r.summary.chars().count() > 200 {
-                        let truncated: String = r.summary.chars().take(200).collect();
-                        format!("{}...", truncated)
                     } else {
                         r.summary.clone()
                     };
@@ -582,7 +578,7 @@ impl LlmProvider for GeminiProvider {
                                         let _ = tx.send(Ok(StreamEvent::Delta(text_val.to_string())));
                                     }
 
-                                if let Some(fc) = part.get("functionCall").or_else(|| part.get("function_call")) {
+                                    if let Some(fc) = part.get("functionCall").or_else(|| part.get("function_call")) {
                                         // Starting a new tool call or continuing
                                         if let Some(name) = fc
                                             .get("name")
@@ -1102,7 +1098,7 @@ mod tests {
     }
 
     #[test]
-    fn format_messages_long_output_truncated() {
+    fn format_messages_long_output_full_content() {
         let cfg = sample_config();
         let prov = GeminiProvider::new(&cfg).unwrap();
         let long_output = "x".repeat(800);
@@ -1110,14 +1106,14 @@ mod tests {
             role: Role::Tool,
             content: MessageContent::ToolResult(ToolResult {
                 call_id: "call_long".to_string(),
-                output: long_output,
+                output: long_output.clone(),
                 success: true,
             }),
         }];
         let result = prov.format_messages(&msgs);
         assert_eq!(result.len(), 1);
-        // Output is truncated: 200 chars + "..." = 203 chars
-        assert_eq!(result[0]["parts"][0]["functionResponse"]["response"]["content"].as_str().unwrap().len(), 203);
+        // Output is no longer truncated; full content is preserved
+        assert_eq!(result[0]["parts"][0]["functionResponse"]["response"]["content"].as_str().unwrap(), &long_output);
     }
 
     #[test]
