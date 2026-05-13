@@ -83,6 +83,9 @@ impl OpenAiProvider {
     ///   message, or the API returns 400 "The `reasoning_content` in the
     ///   thinking mode must be passed back to the API". See
     ///   <https://api-docs.deepseek.com/zh-cn/guides/thinking_mode>.
+    /// - `mimo-*` / base_url contains `xiaomimimo` → Include. Mimo exposes
+    ///   thinking as reasoning_content in streaming chunks and rejects the
+    ///   next tool-call request if that history is not echoed back.
     /// - Other OpenAI-compatible endpoints → Exclude (safe default; normal
     ///   OpenAI models don't emit reasoning_content, so there's nothing to
     ///   strip, and non-thinking models typically ignore the field).
@@ -99,6 +102,8 @@ impl OpenAiProvider {
             || m.starts_with("moonshot")
             || u.contains("moonshot")
             || u.contains("kimi")
+            || m.starts_with("mimo-")
+            || u.contains("xiaomimimo")
         {
             return ReasoningPolicy::Include;
         }
@@ -870,6 +875,27 @@ mod tests {
         );
         assert_eq!(
             OpenAiProvider::derive_reasoning_policy("deepseek-v4", "https://api.deepseek.com"),
+            ReasoningPolicy::Include,
+        );
+    }
+
+    #[test]
+    fn reasoning_policy_mimo_routes_to_include() {
+        use super::{OpenAiProvider, ReasoningPolicy};
+        // Mimo streams thinking via reasoning_content and rejects the next
+        // tool-call continuation if that history is stripped.
+        assert_eq!(
+            OpenAiProvider::derive_reasoning_policy(
+                "mimo-v2.5-pro",
+                "https://token-plan-cn.xiaomimimo.com/v1"
+            ),
+            ReasoningPolicy::Include,
+        );
+        assert_eq!(
+            OpenAiProvider::derive_reasoning_policy(
+                "custom-model",
+                "https://token-plan-cn.xiaomimimo.com/v1"
+            ),
             ReasoningPolicy::Include,
         );
     }

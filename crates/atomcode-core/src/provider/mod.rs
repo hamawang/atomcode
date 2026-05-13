@@ -31,6 +31,9 @@ use crate::tool::ToolDef;
 /// - **MiniMax-M2 (default)** — thinking is embedded in content as
 ///   `<think>...</think>`, goes through the plain-text path; no separate field
 ///   handling needed.
+/// - **Mimo V2.5 / V2.5 Pro** — emits `reasoning_content` while streaming and
+///   requires that content to be echoed on historical assistant tool_call
+///   messages.
 /// - **Anthropic** — uses a different `thinking` block structure in its own
 ///   messages format; not affected by this policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
