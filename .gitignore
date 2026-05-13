@@ -48,6 +48,7 @@ config.toml
 /datalog/
 /site/datalog/
 /test-report.md
+/cargo_test_output.txt
 
 # Local docs (not pushed to remote)
 /doc/
