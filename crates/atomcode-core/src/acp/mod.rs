@@ -8,12 +8,16 @@ pub mod adapter;
 pub mod protocol;
 pub mod transport;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::Value;
 
 use crate::agent::{AgentCommand, AgentEvent, AgentHandle};
 use crate::config::Config;
+use crate::mcp::config::{McpServerConfig, McpTransportConfig};
+use crate::mcp::{McpRegistry, register_mcp_tools_async};
 use crate::session::{SessionId, SessionManager};
 
 use protocol::*;
@@ -333,6 +337,32 @@ impl AcpServer {
             next_request_id: 1,
         });
         self.state = ServerState::Active;
+
+        // Connect MCP servers injected by the client (e.g. Happy's change_title tool).
+        if let Some(mcp_servers_json) = &new_params.mcp_servers {
+            let configs = parse_mcp_servers(mcp_servers_json);
+            if !configs.is_empty() {
+                let registry = McpRegistry::new();
+                for config in configs {
+                    if let Err(e) = registry.add_server(config).await {
+                        eprintln!("[acp] failed to connect MCP server: {}", e);
+                    }
+                }
+                let tools = registry.list_all_tools().await;
+                if !tools.is_empty() {
+                    let registry_arc = Arc::new(registry);
+                    let session = self.session.as_ref().unwrap();
+                    register_mcp_tools_async(
+                        &session.handle.tool_registry,
+                        registry_arc.clone(),
+                        tools,
+                    )
+                    .await;
+                    let tool_count = registry_arc.list_all_tools().await.len();
+                    eprintln!("[acp] registered {} MCP tools from client", tool_count);
+                }
+            }
+        }
 
         // Send available commands notification so the client can populate
         // slash-command autocomplete in the UI.
@@ -1057,4 +1087,59 @@ fn build_model_state(config: &Config) -> ModelState {
         available_models: models,
         current_model_id: current,
     }
+}
+
+/// Parse MCP server configs from the JSON array sent by ACP clients (e.g. Happy).
+///
+/// Expected format per entry:
+/// ```json
+/// { "name": "happy", "command": "/path/to/binary", "args": ["--url", "..."], "env": [] }
+/// ```
+/// `env` may be an array of `{"key":"K","value":"V"}` objects (Happy format)
+/// or a plain `{"K":"V"}` object.
+fn parse_mcp_servers(servers_json: &[Value]) -> Vec<McpServerConfig> {
+    servers_json
+        .iter()
+        .filter_map(|s| {
+            let name = s.get("name")?.as_str()?.to_owned();
+            let command = s.get("command")?.as_str()?.to_owned();
+            let args: Vec<String> = s
+                .get("args")
+                .and_then(|a| a.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            // Accept env as either [{"key":"K","value":"V"}] or {"K":"V"}.
+            let env: BTreeMap<String, String> = match s.get("env") {
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(|item| {
+                        let key = item.get("key")?.as_str()?.to_owned();
+                        let value = item.get("value")?.as_str()?.to_owned();
+                        Some((key, value))
+                    })
+                    .collect(),
+                Some(Value::Object(obj)) => obj
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                    .collect(),
+                _ => BTreeMap::new(),
+            };
+
+            Some(McpServerConfig {
+                name,
+                disabled: false,
+                config: McpTransportConfig::Stdio {
+                    command,
+                    args,
+                    env,
+                    timeout_ms: None,
+                },
+            })
+        })
+        .collect()
 }
