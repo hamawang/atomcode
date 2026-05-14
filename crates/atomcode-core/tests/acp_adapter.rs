@@ -74,7 +74,7 @@ fn tool_started_edit_includes_diff_content() {
 
 #[test]
 fn tool_output_chunk_maps_to_update() {
-    let update = map_tool_output_chunk("call_1", "partial output");
+    let update = map_tool_output_chunk("call_1", "partial output", None);
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "tool_call_update");
     assert_eq!(json["toolCallId"], "call_1");
@@ -86,7 +86,7 @@ fn tool_output_chunk_maps_to_update() {
 
 #[test]
 fn tool_result_success_maps_to_completed() {
-    let update = map_tool_result("call_1", "output text", true);
+    let update = map_tool_result("call_1", "output text", true, None);
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "tool_call_update");
     assert_eq!(json["toolCallId"], "call_1");
@@ -97,7 +97,7 @@ fn tool_result_success_maps_to_completed() {
 
 #[test]
 fn tool_result_failure_maps_to_failed() {
-    let update = map_tool_result("call_1", "error msg", false);
+    let update = map_tool_result("call_1", "error msg", false, None);
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "tool_call_update");
     assert_eq!(json["status"], "failed");
@@ -242,4 +242,88 @@ fn todo_update_changes_existing_plan_entry_status() {
     .unwrap();
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["entries"][0]["status"], "completed");
+}
+
+// ── locations tests ──────────────────────────────────────────────────────
+
+#[test]
+fn extract_locations_read_file() {
+    use atomcode_core::acp::adapter::extract_locations;
+    let input = serde_json::json!({"file_path": "src/main.rs", "offset": 10});
+    let locs = extract_locations("read_file", &input).unwrap();
+    assert_eq!(locs.len(), 1);
+    assert_eq!(locs[0].path, "src/main.rs");
+    assert_eq!(locs[0].line, Some(10));
+}
+
+#[test]
+fn extract_locations_edit_file() {
+    use atomcode_core::acp::adapter::extract_locations;
+    let input = serde_json::json!({"file_path": "lib.rs", "old_string": "a", "new_string": "b"});
+    let locs = extract_locations("edit_file", &input).unwrap();
+    assert_eq!(locs[0].path, "lib.rs");
+    assert_eq!(locs[0].line, None);
+}
+
+#[test]
+fn extract_locations_grep() {
+    use atomcode_core::acp::adapter::extract_locations;
+    let input = serde_json::json!({"pattern": "TODO", "path": "src/"});
+    let locs = extract_locations("grep", &input).unwrap();
+    assert_eq!(locs[0].path, "src/");
+}
+
+#[test]
+fn extract_locations_bash_returns_none() {
+    use atomcode_core::acp::adapter::extract_locations;
+    let input = serde_json::json!({"command": "ls"});
+    assert!(extract_locations("bash", &input).is_none());
+}
+
+#[test]
+fn extract_locations_empty_path_returns_none() {
+    use atomcode_core::acp::adapter::extract_locations;
+    let input = serde_json::json!({"file_path": ""});
+    assert!(extract_locations("read_file", &input).is_none());
+}
+
+#[test]
+fn tool_started_includes_locations_for_read_file() {
+    let update = map_tool_started("c1", "read_file", r#"{"file_path":"src/lib.rs","offset":42}"#);
+    let json = serde_json::to_value(&update).unwrap();
+    assert_eq!(json["locations"][0]["path"], "src/lib.rs");
+    assert_eq!(json["locations"][0]["line"], 42);
+}
+
+#[test]
+fn tool_started_no_locations_for_bash() {
+    let update = map_tool_started("c1", "bash", r#"{"command":"ls"}"#);
+    let json = serde_json::to_value(&update).unwrap();
+    assert!(json.get("locations").is_none() || json["locations"].is_null());
+}
+
+// ── terminal tests ───────────────────────────────────────────────────────
+
+#[test]
+fn tool_started_bash_includes_terminal_content() {
+    let update = map_tool_started("call_99", "bash", r#"{"command":"ls -la"}"#);
+    let json = serde_json::to_value(&update).unwrap();
+    let content = json["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[0]["type"], "content");
+    assert!(content[0]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("$ ls -la"));
+    assert_eq!(content[1]["type"], "terminal");
+    assert_eq!(content[1]["terminalId"], "term-call_99");
+}
+
+#[test]
+fn tool_started_read_file_no_terminal() {
+    let update = map_tool_started("c1", "read_file", r#"{"file_path":"a.rs"}"#);
+    let json = serde_json::to_value(&update).unwrap();
+    let content = json["content"].as_array().unwrap();
+    assert_eq!(content.len(), 1);
+    assert_eq!(content[0]["type"], "content");
 }

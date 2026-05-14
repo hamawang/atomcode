@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::agent::{AgentCommand, AgentEvent, AgentHandle};
+use crate::agent::{AgentCommand, AgentEvent, AgentHandle, AgentPhase};
 use crate::config::Config;
 use crate::mcp::config::{McpServerConfig, McpTransportConfig};
 use crate::mcp::{register_mcp_tools_async, McpRegistry};
@@ -25,7 +25,31 @@ use transport::NdjsonTransport;
 
 const DEFAULT_MODE_ID: &str = "default";
 const PLAN_MODE_ID: &str = "plan";
+const AUTO_MODE_ID: &str = "auto";
+const ACCEPT_EDITS_MODE_ID: &str = "accept-edits";
+const BYPASS_MODE_ID: &str = "bypass-permissions";
 const LEGACY_CODE_MODE_ID: &str = "code";
+
+/// Controls how ApprovalNeeded events are handled based on the current mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApprovePolicy {
+    Interactive,
+    ApproveAll,
+    ApproveEditsOnly,
+}
+
+fn is_edit_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "edit_file" | "search_replace" | "write_file" | "create_file"
+    )
+}
+
+/// Metadata cached per in-flight tool call.
+struct ToolCallMeta {
+    name: String,
+    input: Value,
+}
 
 // ── Server state ──────────────────────────────────────────────────────────
 
@@ -62,6 +86,13 @@ struct ActiveSession {
     /// ACP plan entries mirrored from AtomCode's lightweight `todo` tool.
     todo_plan_entries: Vec<PlanEntry>,
     next_todo_plan_id: usize,
+    /// Cached tool call metadata for locations lookup on result/output events.
+    tool_call_meta: std::collections::HashMap<String, ToolCallMeta>,
+    /// Permission auto-approval policy based on current mode.
+    approve_policy: ApprovePolicy,
+    /// Cumulative token usage for /cost command.
+    total_prompt_tokens: usize,
+    total_completion_tokens: usize,
 }
 
 impl ActiveSession {
@@ -342,6 +373,10 @@ impl AcpServer {
             hidden_tool_calls: std::collections::HashSet::new(),
             todo_plan_entries: Vec::new(),
             next_todo_plan_id: 1,
+            tool_call_meta: std::collections::HashMap::new(),
+            approve_policy: ApprovePolicy::Interactive,
+            total_prompt_tokens: 0,
+            total_completion_tokens: 0,
         });
         self.state = ServerState::Active;
 
@@ -454,6 +489,10 @@ impl AcpServer {
                 hidden_tool_calls: std::collections::HashSet::new(),
                 todo_plan_entries: Vec::new(),
                 next_todo_plan_id: 1,
+                tool_call_meta: std::collections::HashMap::new(),
+                approve_policy: ApprovePolicy::Interactive,
+                total_prompt_tokens: 0,
+                total_completion_tokens: 0,
             });
             self.state = ServerState::Active;
         }
@@ -540,7 +579,9 @@ impl AcpServer {
         rpc_id: Value,
         params: Option<Value>,
     ) -> Result<Value, AcpError> {
-        let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
+        if self.session.is_none() {
+            return Err(AcpError::NoActiveSession);
+        }
 
         let prompt_params: PromptParams = params
             .map(|p| serde_json::from_value(p))
@@ -559,7 +600,27 @@ impl AcpServer {
             return Err(AcpError::Protocol("empty prompt".into()));
         }
 
+        eprintln!("[acp] prompt received: mode={} text={:.60}", self.current_mode_id, user_text);
+
+        // Try to handle slash commands locally.
+        if let Some((cmd, args)) = parse_slash_command(&user_text) {
+            if let Some(response) = self.execute_slash_command(&cmd, &args).await? {
+                // Use deferred response pattern (same as normal prompts) so
+                // Happy processes session updates before seeing the response.
+                let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
+                session.pending_prompt_id = Some(rpc_id);
+
+                let update = adapter::map_text_delta(&response);
+                self.send_session_update(update).await?;
+                self.send_prompt_response(crate::agent::TurnStopReason::Natural)
+                    .await?;
+                return Ok(Value::Null);
+            }
+            // None means fall through to agent (e.g. unrecognized command).
+        }
+
         // Record the rpc_id — response deferred until TurnComplete.
+        let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
         session.pending_prompt_id = Some(rpc_id);
 
         // On the first prompt, generate a title from the user's message
@@ -672,7 +733,7 @@ impl AcpServer {
     }
 
     async fn apply_mode(&mut self, mode_id: &str) -> Result<String, AcpError> {
-        let session = self.session.as_ref().ok_or(AcpError::NoActiveSession)?;
+        let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
 
         let normalized_mode_id = normalize_mode_id(mode_id)?;
 
@@ -683,6 +744,13 @@ impl AcpServer {
                 normalized_mode_id == PLAN_MODE_ID,
             ))
             .map_err(|_| AcpError::ChannelClosed)?;
+
+        session.approve_policy = match normalized_mode_id {
+            AUTO_MODE_ID | BYPASS_MODE_ID => ApprovePolicy::ApproveAll,
+            ACCEPT_EDITS_MODE_ID => ApprovePolicy::ApproveEditsOnly,
+            _ => ApprovePolicy::Interactive,
+        };
+
         self.current_mode_id = normalized_mode_id.to_owned();
         Ok(self.current_mode_id.clone())
     }
@@ -735,6 +803,7 @@ impl AcpServer {
     // ── Agent → Client event dispatch ────────────────────────────────────
 
     async fn dispatch_agent_event(&mut self, event: AgentEvent) -> Result<(), AcpError> {
+        eprintln!("[acp] event: {}", event_debug_name(&event));
         match event {
             AgentEvent::TextDelta(text) => {
                 let update = adapter::map_text_delta(&text);
@@ -767,6 +836,20 @@ impl AcpServer {
                     } else {
                         None
                     };
+
+                    // Cache metadata for output_chunk / result events.
+                    let raw_input: Value = serde_json::from_str(&arguments)
+                        .unwrap_or_else(|_| Value::String(arguments.clone()));
+                    if let Some(session) = self.session.as_mut() {
+                        session.tool_call_meta.insert(
+                            id.clone(),
+                            ToolCallMeta {
+                                name: name.clone(),
+                                input: raw_input,
+                            },
+                        );
+                    }
+
                     let update = adapter::map_tool_started(&id, &name, &arguments);
                     self.send_session_update(update).await?;
                     if let Some(update) = plan_update {
@@ -782,7 +865,12 @@ impl AcpServer {
                     .map(|s| s.hidden_tool_calls.contains(&call_id))
                     .unwrap_or(false);
                 if !hidden {
-                    let update = adapter::map_tool_output_chunk(&call_id, &chunk);
+                    let locations = self
+                        .session
+                        .as_ref()
+                        .and_then(|s| s.tool_call_meta.get(&call_id))
+                        .and_then(|meta| adapter::extract_locations(&meta.name, &meta.input));
+                    let update = adapter::map_tool_output_chunk(&call_id, &chunk, locations);
                     self.send_session_update(update).await?;
                 }
             }
@@ -799,7 +887,13 @@ impl AcpServer {
                     .map(|s| s.hidden_tool_calls.remove(&call_id))
                     .unwrap_or(false);
                 if !hidden {
-                    let update = adapter::map_tool_result(&call_id, &output, success);
+                    let locations = self
+                        .session
+                        .as_mut()
+                        .and_then(|s| s.tool_call_meta.remove(&call_id))
+                        .and_then(|meta| adapter::extract_locations(&meta.name, &meta.input));
+                    let update =
+                        adapter::map_tool_result(&call_id, &output, success, locations);
                     self.send_session_update(update).await?;
                     let keepalive = adapter::map_text_delta("");
                     self.send_session_update(keepalive).await?;
@@ -815,10 +909,28 @@ impl AcpServer {
                     if let Some(session) = &self.session {
                         let _ = session.handle.cmd_tx.send(AgentCommand::ApproveTool);
                     }
-                } else {
-                    self.send_permission_request(&tool_name, &reason, &call)
-                        .await?;
+                    return Ok(());
                 }
+
+                // Mode-based auto-approval.
+                if let Some(session) = &self.session {
+                    match session.approve_policy {
+                        ApprovePolicy::ApproveAll => {
+                            eprintln!("[acp] auto-approve (ApproveAll): {tool_name}");
+                            let _ = session.handle.cmd_tx.send(AgentCommand::ApproveTool);
+                            return Ok(());
+                        }
+                        ApprovePolicy::ApproveEditsOnly if is_edit_tool(&tool_name) => {
+                            eprintln!("[acp] auto-approve (EditsOnly): {tool_name}");
+                            let _ = session.handle.cmd_tx.send(AgentCommand::ApproveTool);
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
+
+                self.send_permission_request(&tool_name, &reason, &call)
+                    .await?;
             }
 
             AgentEvent::TurnComplete { stop_reason, .. } => {
@@ -857,6 +969,10 @@ impl AcpServer {
             }
 
             AgentEvent::TokenUsage(usage) => {
+                if let Some(session) = self.session.as_mut() {
+                    session.total_prompt_tokens += usage.prompt_tokens;
+                    session.total_completion_tokens += usage.completion_tokens;
+                }
                 let update = SessionUpdate::UsageUpdate {
                     size: usage.prompt_tokens + usage.completion_tokens,
                     used: usage.completion_tokens,
@@ -864,9 +980,15 @@ impl AcpServer {
                 self.send_session_update(update).await?;
             }
 
+            AgentEvent::PhaseChange(phase) => {
+                if matches!(phase, AgentPhase::Thinking) {
+                    let update = adapter::map_reasoning_delta("");
+                    self.send_session_update(update).await?;
+                }
+            }
+
             // Events we intentionally ignore in ACP mode.
             AgentEvent::ToolCallStreaming { .. }
-            | AgentEvent::PhaseChange(_)
             | AgentEvent::SubAgentProgress { .. }
             | AgentEvent::WorkingDirChanged(_)
             | AgentEvent::ContextStats { .. } => {
@@ -892,6 +1014,8 @@ impl AcpServer {
         let raw_input: Value = serde_json::from_str(&call.arguments)
             .unwrap_or_else(|_| Value::String(call.arguments.clone()));
 
+        let locations = adapter::extract_locations(tool_name, &raw_input);
+
         let params = RequestPermissionParams {
             session_id: session.session_id.clone(),
             tool_call: PermissionToolCall {
@@ -899,8 +1023,10 @@ impl AcpServer {
                 title: Some(format!("{}: {}", tool_name, reason)),
                 kind: Some(adapter::infer_tool_kind(tool_name)),
                 status: Some(ToolCallStatus::Pending),
-                content: Some(adapter::build_tool_input_content(tool_name, &raw_input)),
-                locations: None,
+                content: Some(adapter::build_tool_input_content(
+                    tool_name, &raw_input, &call.id,
+                )),
+                locations,
                 raw_input: Some(raw_input),
                 raw_output: None,
             },
@@ -968,6 +1094,210 @@ impl AcpServer {
         Ok(())
     }
 
+    // ── Slash command execution ─────────────────────────────────────────
+
+    /// Execute a recognized slash command. Returns `Some(feedback_text)` if
+    /// the command was handled, `None` if the command is unrecognized and
+    /// should fall through to the LLM.
+    async fn execute_slash_command(
+        &mut self,
+        cmd: &str,
+        args: &str,
+    ) -> Result<Option<String>, AcpError> {
+        let session = self.session.as_ref().ok_or(AcpError::NoActiveSession)?;
+
+        let feedback = match cmd {
+            "compact" => {
+                let prompt = if args.is_empty() {
+                    None
+                } else {
+                    Some(args.to_owned())
+                };
+                session
+                    .handle
+                    .cmd_tx
+                    .send(AgentCommand::Compact { prompt })
+                    .map_err(|_| AcpError::ChannelClosed)?;
+                "Compacting conversation...".to_owned()
+            }
+            "clear" | "session" => {
+                session
+                    .handle
+                    .cmd_tx
+                    .send(AgentCommand::ClearConversation)
+                    .map_err(|_| AcpError::ChannelClosed)?;
+                "Conversation cleared.".to_owned()
+            }
+            "cd" => {
+                if args.is_empty() {
+                    format!("Current directory: {}", self.working_dir.display())
+                } else {
+                    session
+                        .handle
+                        .cmd_tx
+                        .send(AgentCommand::ChangeDir(args.to_owned()))
+                        .map_err(|_| AcpError::ChannelClosed)?;
+                    self.working_dir = std::path::PathBuf::from(args);
+                    format!("Changed directory to: {args}")
+                }
+            }
+            "remember" => {
+                if args.is_empty() {
+                    return Ok(Some("Usage: /remember <content>".to_owned()));
+                }
+                let global = args.starts_with("--global ");
+                let content = if global {
+                    args.strip_prefix("--global ").unwrap_or(args).to_owned()
+                } else {
+                    args.to_owned()
+                };
+                session
+                    .handle
+                    .cmd_tx
+                    .send(AgentCommand::Remember { content, global })
+                    .map_err(|_| AcpError::ChannelClosed)?;
+                "Remembered.".to_owned()
+            }
+            "forget" => {
+                if args.is_empty() {
+                    return Ok(Some("Usage: /forget <keyword>".to_owned()));
+                }
+                session
+                    .handle
+                    .cmd_tx
+                    .send(AgentCommand::Forget {
+                        keyword: args.to_owned(),
+                    })
+                    .map_err(|_| AcpError::ChannelClosed)?;
+                "Forgotten.".to_owned()
+            }
+            "memory" => {
+                session
+                    .handle
+                    .cmd_tx
+                    .send(AgentCommand::ShowMemory)
+                    .map_err(|_| AcpError::ChannelClosed)?;
+                "Loading memories...".to_owned()
+            }
+            "background" => {
+                if args.is_empty() {
+                    return Ok(Some("Usage: /background <task description>".to_owned()));
+                }
+                session
+                    .handle
+                    .cmd_tx
+                    .send(AgentCommand::Background {
+                        task: args.to_owned(),
+                    })
+                    .map_err(|_| AcpError::ChannelClosed)?;
+                "Background task started.".to_owned()
+            }
+            "context" => {
+                session
+                    .handle
+                    .cmd_tx
+                    .send(AgentCommand::RefreshContextStats)
+                    .map_err(|_| AcpError::ChannelClosed)?;
+                "Refreshing context stats...".to_owned()
+            }
+            "help" => {
+                let commands = self.build_available_commands();
+                let mut help = String::from("Available commands:\n\n");
+                for cmd in &commands {
+                    help.push_str(&format!("  {}  — {}\n", cmd.name, cmd.description));
+                }
+                help
+            }
+            "diff" => {
+                let output = std::process::Command::new("git")
+                    .args(["diff", "--stat"])
+                    .current_dir(&self.working_dir)
+                    .output();
+                match output {
+                    Ok(out) => {
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        if stdout.is_empty() {
+                            "No changes.".to_owned()
+                        } else {
+                            stdout.to_string()
+                        }
+                    }
+                    Err(e) => format!("Failed to run git diff: {e}"),
+                }
+            }
+            "plan" => {
+                self.apply_mode(PLAN_MODE_ID).await?;
+                self.send_session_update(SessionUpdate::CurrentModeUpdate {
+                    current_mode_id: self.current_mode_id.clone(),
+                })
+                .await?;
+                self.send_session_update(SessionUpdate::ConfigOptionUpdate {
+                    config_options: build_config_options(&self.config, &self.current_mode_id),
+                })
+                .await?;
+                "Switched to Plan mode.".to_owned()
+            }
+            "build" | "code" => {
+                self.apply_mode(DEFAULT_MODE_ID).await?;
+                self.send_session_update(SessionUpdate::CurrentModeUpdate {
+                    current_mode_id: self.current_mode_id.clone(),
+                })
+                .await?;
+                self.send_session_update(SessionUpdate::ConfigOptionUpdate {
+                    config_options: build_config_options(&self.config, &self.current_mode_id),
+                })
+                .await?;
+                "Switched to Default mode.".to_owned()
+            }
+            "status" => {
+                let provider = &self.config.default_provider;
+                let model = self
+                    .config
+                    .providers
+                    .get(provider)
+                    .map(|p| p.model.as_str())
+                    .unwrap_or("unknown");
+                format!(
+                    "Provider: {provider}\nModel: {model}\nDirectory: {}\nMode: {}",
+                    self.working_dir.display(),
+                    self.current_mode_id
+                )
+            }
+            "config" => {
+                let config_path = dirs::home_dir()
+                    .map(|h| h.join(".atomcode/config.toml"))
+                    .unwrap_or_default();
+                format!("Config: {}", config_path.display())
+            }
+            "cost" => {
+                let total = session.total_prompt_tokens + session.total_completion_tokens;
+                format!(
+                    "Token usage:\n  Prompt: {}\n  Completion: {}\n  Total: {}",
+                    session.total_prompt_tokens, session.total_completion_tokens, total
+                )
+            }
+            "model" | "resume" | "init" => {
+                // These are handled by the client (Happy) via RPC methods.
+                return Ok(Some(format!(
+                    "/{cmd} is handled by the client UI. Use the menu or settings panel."
+                )));
+            }
+            _ => {
+                // Check if it's a skill invocation — pass through to agent.
+                if let Some(session) = &self.session {
+                    if let Ok(registry) = session.handle.skill_registry.read() {
+                        if registry.user_invocable().any(|s| s.name == cmd) {
+                            return Ok(None); // Fall through to agent.
+                        }
+                    }
+                }
+                return Ok(None); // Unrecognized — fall through to agent.
+            }
+        };
+
+        Ok(Some(feedback))
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────
 
     /// Build the list of available slash commands from built-in commands
@@ -979,16 +1309,23 @@ impl AcpServer {
         let builtins: &[(&str, &str)] = &[
             ("compact", "Compress conversation context"),
             ("clear", "Clear conversation history"),
+            ("session", "Start a new session (clears conversation)"),
             ("help", "Show available commands"),
-            ("init", "Initialize CLAUDE.md for this project"),
-            ("config", "Open settings"),
+            ("init", "Initialize project instructions"),
+            ("config", "Show config path"),
             ("model", "Switch AI model"),
             ("cost", "Show token usage and cost"),
             ("memory", "Show or manage memory files"),
+            ("remember", "Save a fact to memory"),
+            ("forget", "Remove matching memories"),
             ("context", "Show context budget breakdown"),
             ("resume", "Resume a previous session"),
             ("cd", "Change working directory"),
             ("background", "Run a task in the background"),
+            ("diff", "Show git diff"),
+            ("plan", "Switch to Plan mode (read-only)"),
+            ("build", "Switch to Build mode (full execution)"),
+            ("status", "Show session status"),
         ];
 
         for (id, desc) in builtins {
@@ -1060,6 +1397,27 @@ impl AcpServer {
 
 // ── Free helpers ──────────────────────────────────────────────────────────
 
+fn event_debug_name(event: &AgentEvent) -> &'static str {
+    match event {
+        AgentEvent::TextDelta(_) => "TextDelta",
+        AgentEvent::ReasoningDelta(_) => "ReasoningDelta",
+        AgentEvent::ToolCallStarted { .. } => "ToolCallStarted",
+        AgentEvent::ToolOutputChunk { .. } => "ToolOutputChunk",
+        AgentEvent::ToolCallResult { .. } => "ToolCallResult",
+        AgentEvent::ToolCallStreaming { .. } => "ToolCallStreaming",
+        AgentEvent::ApprovalNeeded { .. } => "ApprovalNeeded",
+        AgentEvent::TurnComplete { .. } => "TurnComplete",
+        AgentEvent::TurnCancelled { .. } => "TurnCancelled",
+        AgentEvent::Error(_) => "Error",
+        AgentEvent::BackgroundComplete { .. } => "BackgroundComplete",
+        AgentEvent::TokenUsage(_) => "TokenUsage",
+        AgentEvent::PhaseChange(_) => "PhaseChange",
+        AgentEvent::SubAgentProgress { .. } => "SubAgentProgress",
+        AgentEvent::WorkingDirChanged(_) => "WorkingDirChanged",
+        AgentEvent::ContextStats { .. } => "ContextStats",
+    }
+}
+
 fn prompt_block_to_text(block: &ContentBlock) -> Option<String> {
     match block {
         ContentBlock::Text { text } => Some(text.clone()),
@@ -1105,11 +1463,13 @@ fn normalize_mode_id(mode_id: &str) -> Result<&'static str, AcpError> {
     match mode_id {
         DEFAULT_MODE_ID | LEGACY_CODE_MODE_ID => Ok(DEFAULT_MODE_ID),
         PLAN_MODE_ID => Ok(PLAN_MODE_ID),
+        AUTO_MODE_ID => Ok(AUTO_MODE_ID),
+        ACCEPT_EDITS_MODE_ID => Ok(ACCEPT_EDITS_MODE_ID),
+        BYPASS_MODE_ID => Ok(BYPASS_MODE_ID),
         other => Err(AcpError::Protocol(format!("unknown mode: {other}"))),
     }
 }
 
-/// Build the default mode set (default + plan).
 fn build_modes(current_mode_id: &str) -> Modes {
     let current_mode_id = normalize_mode_id(current_mode_id).unwrap_or(DEFAULT_MODE_ID);
 
@@ -1123,11 +1483,66 @@ fn build_modes(current_mode_id: &str) -> Modes {
             Mode {
                 id: PLAN_MODE_ID.into(),
                 name: "Plan".into(),
-                description: Some("Read-only exploration mode — no file edits or commands.".into()),
+                description: Some(
+                    "Read-only exploration mode — no file edits or commands.".into(),
+                ),
+            },
+            Mode {
+                id: AUTO_MODE_ID.into(),
+                name: "Auto".into(),
+                description: Some("Autonomous mode — all tool calls auto-approved.".into()),
+            },
+            Mode {
+                id: ACCEPT_EDITS_MODE_ID.into(),
+                name: "Accept Edits".into(),
+                description: Some(
+                    "File edits auto-approved, other tools require confirmation.".into(),
+                ),
+            },
+            Mode {
+                id: BYPASS_MODE_ID.into(),
+                name: "Bypass Permissions".into(),
+                description: Some(
+                    "All tool calls auto-approved — no permission prompts.".into(),
+                ),
             },
         ],
         current_mode_id: current_mode_id.into(),
     }
+}
+
+/// Parse `/command args...` or `//command args...` from user input.
+/// Happy uses `//` prefix for agent commands (vs `/` for client commands).
+fn parse_slash_command(text: &str) -> Option<(String, String)> {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    // Strip leading slashes (Happy sends // for agent commands).
+    let stripped = trimmed.trim_start_matches('/');
+    if stripped.is_empty() {
+        return None;
+    }
+    // Reject file paths: if the first segment looks like a directory.
+    let first_char = stripped.chars().next()?;
+    if first_char.is_uppercase() || stripped.starts_with("tmp/") || stripped.starts_with("var/")
+        || stripped.starts_with("home/") || stripped.starts_with("etc/") || stripped.starts_with("opt/")
+    {
+        return None;
+    }
+    let (cmd, args) = match stripped.find(|c: char| c.is_whitespace()) {
+        Some(pos) => (&stripped[..pos], stripped[pos..].trim()),
+        None => (stripped, ""),
+    };
+    // Command must be ASCII alphanumeric + _/-/:
+    if cmd.is_empty()
+        || !cmd
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':')
+    {
+        return None;
+    }
+    Some((cmd.to_owned(), args.to_owned()))
 }
 
 fn build_config_options(config: &Config, current_mode_id: &str) -> Vec<ConfigOption> {
@@ -1337,7 +1752,58 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(modes.current_mode_id, "default");
-        assert_eq!(ids, vec!["default", "plan"]);
+        assert_eq!(
+            ids,
+            vec!["default", "plan", "auto", "accept-edits", "bypass-permissions"]
+        );
+    }
+
+    #[test]
+    fn normalize_mode_id_accepts_extended_modes() {
+        assert_eq!(normalize_mode_id("auto").unwrap(), "auto");
+        assert_eq!(normalize_mode_id("accept-edits").unwrap(), "accept-edits");
+        assert_eq!(
+            normalize_mode_id("bypass-permissions").unwrap(),
+            "bypass-permissions"
+        );
+        assert!(normalize_mode_id("unknown").is_err());
+    }
+
+    #[test]
+    fn normalize_mode_id_legacy_code_maps_to_default() {
+        assert_eq!(normalize_mode_id("code").unwrap(), "default");
+    }
+
+    #[test]
+    fn parse_slash_command_basic() {
+        let (cmd, args) = parse_slash_command("/compact").unwrap();
+        assert_eq!(cmd, "compact");
+        assert_eq!(args, "");
+    }
+
+    #[test]
+    fn parse_slash_command_with_args() {
+        let (cmd, args) = parse_slash_command("/remember hello world").unwrap();
+        assert_eq!(cmd, "remember");
+        assert_eq!(args, "hello world");
+    }
+
+    #[test]
+    fn parse_slash_command_double_slash() {
+        let (cmd, args) = parse_slash_command("//cost").unwrap();
+        assert_eq!(cmd, "cost");
+        assert_eq!(args, "");
+    }
+
+    #[test]
+    fn parse_slash_command_rejects_paths() {
+        assert!(parse_slash_command("/Users/me/file.txt").is_none());
+        assert!(parse_slash_command("/tmp/test").is_none());
+    }
+
+    #[test]
+    fn parse_slash_command_rejects_non_slash() {
+        assert!(parse_slash_command("hello world").is_none());
     }
 
     #[test]

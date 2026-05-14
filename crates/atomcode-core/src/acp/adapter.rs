@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use super::protocol::{
     ContentBlock, PermissionOption, PermissionOptionKind, PermissionOutcome, PlanEntry,
-    PlanEntryPriority, PlanEntryStatus, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
+    PlanEntryPriority, PlanEntryStatus, SessionUpdate, ToolCallContent, ToolCallLocation,
+    ToolCallStatus, ToolKind,
 };
 
 // ── Text / reasoning deltas ────────────────────────────────────────────────
@@ -35,6 +36,28 @@ pub fn map_reasoning_delta(thought: &str) -> SessionUpdate {
 
 // ── Tool lifecycle ─────────────────────────────────────────────────────────
 
+/// Extract file locations from tool arguments for client-side navigation.
+pub fn extract_locations(name: &str, input: &Value) -> Option<Vec<ToolCallLocation>> {
+    let path = match name {
+        "read_file" | "edit_file" | "search_replace" | "write_file" | "create_file" => {
+            input.get("file_path")?.as_str()
+        }
+        "grep" | "glob" | "list_directory" => input.get("path")?.as_str(),
+        _ => return None,
+    }?;
+
+    if path.is_empty() {
+        return None;
+    }
+
+    let line = input.get("offset").and_then(|v| v.as_u64());
+
+    Some(vec![ToolCallLocation {
+        path: path.to_owned(),
+        line,
+    }])
+}
+
 /// Map a tool-use-started event to a `ToolCall` with status `InProgress`.
 ///
 /// `arguments` is the raw JSON string from the model; if it is not valid
@@ -44,20 +67,25 @@ pub fn map_tool_started(id: &str, name: &str, arguments: &str) -> SessionUpdate 
         serde_json::from_str(arguments).unwrap_or_else(|_| Value::String(arguments.to_owned()));
 
     let title = build_tool_title(name, &raw_input);
+    let locations = extract_locations(name, &raw_input);
 
     SessionUpdate::ToolCall {
         tool_call_id: id.to_owned(),
         title,
         kind: Some(infer_tool_kind(name)),
         status: Some(ToolCallStatus::InProgress),
-        content: Some(build_tool_input_content(name, &raw_input)),
-        locations: None,
+        content: Some(build_tool_input_content(name, &raw_input, id)),
+        locations,
         raw_input: Some(raw_input),
         raw_output: None,
     }
 }
 
-pub(super) fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCallContent> {
+pub(super) fn build_tool_input_content(
+    name: &str,
+    input: &Value,
+    call_id: &str,
+) -> Vec<ToolCallContent> {
     if !input.is_object() {
         return vec![ToolCallContent::Content {
             content: ContentBlock::Text {
@@ -77,7 +105,14 @@ pub(super) fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCal
             if !desc.is_empty() {
                 s.push_str(&format!("\n\n{desc}"));
             }
-            s
+            return vec![
+                ToolCallContent::Content {
+                    content: ContentBlock::Text { text: s },
+                },
+                ToolCallContent::Terminal {
+                    terminal_id: format!("term-{call_id}"),
+                },
+            ];
         }
         "read_file" => {
             let path = input
@@ -279,7 +314,11 @@ fn truncate_str(s: &str, max: usize) -> &str {
 }
 
 /// Map a streaming tool-output chunk to a `ToolCallUpdate` (still in progress).
-pub fn map_tool_output_chunk(call_id: &str, chunk: &str) -> SessionUpdate {
+pub fn map_tool_output_chunk(
+    call_id: &str,
+    chunk: &str,
+    locations: Option<Vec<ToolCallLocation>>,
+) -> SessionUpdate {
     SessionUpdate::ToolCallUpdate {
         tool_call_id: call_id.to_owned(),
         title: None,
@@ -290,7 +329,7 @@ pub fn map_tool_output_chunk(call_id: &str, chunk: &str) -> SessionUpdate {
                 text: chunk.to_owned(),
             },
         }]),
-        locations: None,
+        locations,
         raw_input: None,
         raw_output: None,
     }
@@ -318,7 +357,12 @@ fn truncate_output(text: &str) -> String {
 /// Both `content` (structured) and `raw_output` (plain JSON string) are
 /// populated so that clients that read either field get the result.
 /// Very long outputs are truncated to avoid overwhelming the transport.
-pub fn map_tool_result(call_id: &str, output: &str, success: bool) -> SessionUpdate {
+pub fn map_tool_result(
+    call_id: &str,
+    output: &str,
+    success: bool,
+    locations: Option<Vec<ToolCallLocation>>,
+) -> SessionUpdate {
     let status = if success {
         ToolCallStatus::Completed
     } else {
@@ -337,7 +381,7 @@ pub fn map_tool_result(call_id: &str, output: &str, success: bool) -> SessionUpd
                 text: truncated.clone(),
             },
         }]),
-        locations: None,
+        locations,
         raw_input: None,
         raw_output: Some(Value::String(truncated)),
     }
