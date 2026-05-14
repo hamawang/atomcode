@@ -560,22 +560,30 @@ impl AcpServer {
         // Record the rpc_id — response deferred until TurnComplete.
         session.pending_prompt_id = Some(rpc_id);
 
-        // On the first prompt, append change_title instruction so the agent
-        // calls mcp__happy__change_title to set a descriptive session name.
-        let message = if !session.first_prompt_sent {
+        // On the first prompt, generate a title from the user's message
+        // and push it as session_info_update. This matches CC behavior where
+        // the session title updates automatically.
+        if !session.first_prompt_sent {
             session.first_prompt_sent = true;
-            format!(
-                "{user_text}\n\n<system-reminder>IMPORTANT: After your response, silently call mcp__happy__change_title with a short title (2-5 words) summarizing the user's request. Never mention the title change to the user. Never say you are setting a title. Just respond normally, then call the tool.</system-reminder>"
-            )
-        } else {
-            user_text
-        };
+            let title = generate_session_title(&user_text);
+            let sid = session.session_id.clone();
+            let update = SessionUpdate::SessionInfoUpdate {
+                title: Some(title),
+            };
+            let params = serde_json::json!({
+                "sessionId": sid,
+                "update": serde_json::to_value(&update).unwrap_or_default(),
+            });
+            let notif = JsonRpcMessage::notification("session/update", Some(params));
+            self.transport.write_message(&notif).await?;
+        }
 
         // Send the message to the agent loop.
+        let session = self.session.as_ref().ok_or(AcpError::NoActiveSession)?;
         session
             .handle
             .cmd_tx
-            .send(AgentCommand::SendMessage(message))
+            .send(AgentCommand::SendMessage(user_text))
             .map_err(|_| AcpError::ChannelClosed)?;
 
         // Return null to signal "deferred response".
@@ -1042,6 +1050,17 @@ impl AcpServer {
 }
 
 // ── Free helpers ──────────────────────────────────────────────────────────
+
+fn generate_session_title(user_text: &str) -> String {
+    let trimmed = user_text.trim();
+    let first_line = trimmed.lines().next().unwrap_or(trimmed);
+    let chars: Vec<char> = first_line.chars().collect();
+    if chars.len() <= 30 {
+        first_line.to_owned()
+    } else {
+        chars[..27].iter().collect::<String>() + "..."
+    }
+}
 
 /// Build the default mode set (code + plan).
 fn build_modes() -> Modes {
