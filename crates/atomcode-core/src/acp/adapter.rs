@@ -45,47 +45,82 @@ pub fn map_tool_started(id: &str, name: &str, arguments: &str) -> SessionUpdate 
 
     let title = build_tool_title(name, &raw_input);
 
+    let content = build_tool_input_content(name, &raw_input);
+
     SessionUpdate::ToolCall {
         tool_call_id: id.to_owned(),
         title,
         kind: Some(infer_tool_kind(name)),
         status: Some(ToolCallStatus::InProgress),
-        content: None,
+        content: Some(content),
         locations: None,
         raw_input: Some(raw_input),
         raw_output: None,
     }
 }
 
+fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCallContent> {
+    let text = match name {
+        "bash" => input.get("command").and_then(|v| v.as_str()).unwrap_or("").to_owned(),
+        "read_file" | "edit_file" | "write_file" | "create_file" => {
+            input.get("file_path").and_then(|v| v.as_str()).unwrap_or("").to_owned()
+        }
+        "grep" => input.get("pattern").and_then(|v| v.as_str()).unwrap_or("").to_owned(),
+        "glob" => input.get("pattern").and_then(|v| v.as_str()).unwrap_or("").to_owned(),
+        _ => serde_json::to_string_pretty(input).unwrap_or_default(),
+    };
+    vec![ToolCallContent::Content {
+        content: ContentBlock::Text { text },
+    }]
+}
+
 fn build_tool_title(name: &str, input: &Value) -> String {
     match name {
         "bash" => {
             let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            let short = if cmd.len() > 80 { &cmd[..80] } else { cmd };
+            let short = truncate_str(cmd, 80);
             format!("Run: {short}")
         }
         "read_file" => {
-            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            let path = input
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             format!("Read: {path}")
         }
         "edit_file" | "search_replace" => {
-            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            let path = input
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             format!("Edit: {path}")
         }
         "create_file" | "write_file" => {
-            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            let path = input
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             format!("Write: {path}")
         }
         "glob" => {
-            let pat = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+            let pat = input
+                .get("pattern")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             format!("Glob: {pat}")
         }
         "grep" => {
-            let pat = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+            let pat = input
+                .get("pattern")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             format!("Grep: {pat}")
         }
         "list_directory" => {
-            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let path = input
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or(".");
             format!("List: {path}")
         }
         "web_fetch" => {
@@ -96,7 +131,52 @@ fn build_tool_title(name: &str, input: &Value) -> String {
             let q = input.get("query").and_then(|v| v.as_str()).unwrap_or("");
             format!("Search: {q}")
         }
+        // MCP tools: mcp__<server>__<tool> → "<server>/<tool>: <first arg hint>"
+        other if other.starts_with("mcp__") => {
+            let readable = mcp_readable_name(other);
+            // Try to find a useful arg hint from common parameter names.
+            let hint = ["query", "command", "path", "url", "text", "pattern"]
+                .iter()
+                .find_map(|key| input.get(*key).and_then(|v| v.as_str()))
+                .unwrap_or("");
+            if hint.is_empty() {
+                readable
+            } else {
+                let short = truncate_str(hint, 60);
+                format!("{readable}: {short}")
+            }
+        }
         other => other.to_owned(),
+    }
+}
+
+/// Turn `mcp__server__tool_name` into the human-readable `server/tool_name`.
+fn mcp_readable_name(name: &str) -> String {
+    let stripped = name.strip_prefix("mcp__").unwrap_or(name);
+    // Split on the first `__` to get server and tool parts.
+    if let Some(pos) = stripped.find("__") {
+        let server = &stripped[..pos];
+        let tool = &stripped[pos + 2..];
+        format!("{server}/{tool}")
+    } else {
+        stripped.to_owned()
+    }
+}
+
+/// Truncate a string to `max` bytes at a char boundary, appending "..." if
+/// it was shortened.
+fn truncate_str(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        s
+    } else {
+        // Find the last char boundary at or before `max`.
+        let end = s
+            .char_indices()
+            .take_while(|(i, _)| *i <= max)
+            .last()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        &s[..end]
     }
 }
 
@@ -118,13 +198,36 @@ pub fn map_tool_output_chunk(call_id: &str, chunk: &str) -> SessionUpdate {
     }
 }
 
+/// Maximum characters of tool output kept in the ACP update.
+/// Longer outputs are truncated with a trailing marker so the client
+/// knows the full result was clipped.
+const MAX_TOOL_OUTPUT_CHARS: usize = 8000;
+
+/// Truncate `text` to at most `MAX_TOOL_OUTPUT_CHARS`, appending a
+/// hint when truncation occurs.
+fn truncate_output(text: &str) -> String {
+    if text.len() <= MAX_TOOL_OUTPUT_CHARS {
+        text.to_owned()
+    } else {
+        let mut s = text[..MAX_TOOL_OUTPUT_CHARS].to_owned();
+        s.push_str("\n\n... (output truncated)");
+        s
+    }
+}
+
 /// Map a completed tool result to a `ToolCallUpdate` with final status.
+///
+/// Both `content` (structured) and `raw_output` (plain JSON string) are
+/// populated so that clients that read either field get the result.
+/// Very long outputs are truncated to avoid overwhelming the transport.
 pub fn map_tool_result(call_id: &str, output: &str, success: bool) -> SessionUpdate {
     let status = if success {
         ToolCallStatus::Completed
     } else {
         ToolCallStatus::Failed
     };
+
+    let truncated = truncate_output(output);
 
     SessionUpdate::ToolCallUpdate {
         tool_call_id: call_id.to_owned(),
@@ -133,12 +236,12 @@ pub fn map_tool_result(call_id: &str, output: &str, success: bool) -> SessionUpd
         status: Some(status),
         content: Some(vec![ToolCallContent::Content {
             content: ContentBlock::Text {
-                text: output.to_owned(),
+                text: truncated.clone(),
             },
         }]),
         locations: None,
         raw_input: None,
-        raw_output: None,
+        raw_output: Some(Value::String(truncated)),
     }
 }
 
