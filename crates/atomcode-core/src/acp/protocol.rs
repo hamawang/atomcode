@@ -277,10 +277,10 @@ pub enum ContentBlock {
 #[serde(tag = "sessionUpdate", rename_all = "snake_case")]
 pub enum SessionUpdate {
     AgentMessageChunk {
-        content: Vec<ContentBlock>,
+        content: ContentBlock,
     },
     AgentThoughtChunk {
-        thought: String,
+        content: ContentBlock,
     },
     #[serde(rename_all = "camelCase")]
     ToolCall {

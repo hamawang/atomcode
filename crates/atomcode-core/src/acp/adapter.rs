@@ -16,16 +16,18 @@ use super::protocol::{
 /// Map a text output delta to an `AgentMessageChunk`.
 pub fn map_text_delta(text: &str) -> SessionUpdate {
     SessionUpdate::AgentMessageChunk {
-        content: vec![ContentBlock::Text {
+        content: ContentBlock::Text {
             text: text.to_owned(),
-        }],
+        },
     }
 }
 
 /// Map a reasoning / thinking delta to an `AgentThoughtChunk`.
 pub fn map_reasoning_delta(thought: &str) -> SessionUpdate {
     SessionUpdate::AgentThoughtChunk {
-        thought: thought.to_owned(),
+        content: ContentBlock::Text {
+            text: thought.to_owned(),
+        },
     }
 }
 

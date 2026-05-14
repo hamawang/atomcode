@@ -6,8 +6,8 @@ fn text_delta_maps_to_agent_message_chunk() {
     let update = map_text_delta("hello world");
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "agent_message_chunk");
-    assert_eq!(json["content"][0]["type"], "text");
-    assert_eq!(json["content"][0]["text"], "hello world");
+    assert_eq!(json["content"]["type"], "text");
+    assert_eq!(json["content"]["text"], "hello world");
 }
 
 #[test]
@@ -15,7 +15,8 @@ fn reasoning_delta_maps_to_thought_chunk() {
     let update = map_reasoning_delta("thinking...");
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "agent_thought_chunk");
-    assert_eq!(json["thought"], "thinking...");
+    assert_eq!(json["content"]["type"], "text");
+    assert_eq!(json["content"]["text"], "thinking...");
 }
 
 #[test]
