@@ -939,7 +939,7 @@ async fn run() -> Result<i32> {
                 // async task, before any event loop starts.
                 let conversation = Conversation::new();
                 let (agent_loop, agent_handle) = AgentLoop::new(
-                    config,
+                    config.clone(),
                     provider,
                     tool_registry,
                     tool_context,
@@ -960,6 +960,7 @@ async fn run() -> Result<i32> {
                     transport,
                     agent_handle,
                     working_dir,
+                    config,
                 );
 
                 let exit_code = match server.run().await {

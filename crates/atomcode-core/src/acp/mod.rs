@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use crate::agent::{AgentCommand, AgentEvent, AgentHandle};
+use crate::config::Config;
 use crate::session::{SessionId, SessionManager};
 
 use protocol::*;
@@ -63,8 +64,8 @@ pub struct AcpServer {
     session: Option<ActiveSession>,
     session_manager: Option<SessionManager>,
     working_dir: PathBuf,
-    // Pre-created agent handle (moved in on session/new).
     agent_handle: Option<AgentHandle>,
+    config: Config,
 }
 
 /// Intermediate enum so `tokio::select!` borrows are released before
@@ -91,6 +92,7 @@ impl AcpServer {
         transport: NdjsonTransport,
         agent_handle: AgentHandle,
         working_dir: PathBuf,
+        config: Config,
     ) -> Self {
         Self {
             transport,
@@ -99,6 +101,7 @@ impl AcpServer {
             session_manager: None,
             working_dir,
             agent_handle: Some(agent_handle),
+            config,
         }
     }
 
@@ -328,7 +331,7 @@ impl AcpServer {
         let result = NewSessionResult {
             session_id,
             modes: Some(build_modes()),
-            config_options: Some(build_config_options()),
+            config_options: Some(build_config_options(&self.config)),
         };
         serde_json::to_value(result).map_err(AcpError::Json)
     }
@@ -417,7 +420,7 @@ impl AcpServer {
         let result = NewSessionResult {
             session_id: load_params.session_id,
             modes: Some(build_modes()),
-            config_options: Some(build_config_options()),
+            config_options: Some(build_config_options(&self.config)),
         };
         serde_json::to_value(result).map_err(AcpError::Json)
     }
@@ -554,7 +557,7 @@ impl AcpServer {
 
         // TODO: wire config changes to agent loop (e.g. model switch).
         // For now, reflect the value back in the updated config options.
-        let mut options = build_config_options();
+        let mut options = build_config_options(&self.config);
         for opt in &mut options {
             if opt.id == cfg_params.config_id {
                 opt.current_value = match &cfg_params.value {
@@ -891,25 +894,36 @@ fn build_modes() -> Modes {
     }
 }
 
-/// Build the default config options (model selector).
-fn build_config_options() -> Vec<ConfigOption> {
+fn build_config_options(config: &Config) -> Vec<ConfigOption> {
+    let mut model_options = Vec::new();
+    let mut current_model = String::new();
+
+    for (name, pc) in &config.providers {
+        let display = if name == &config.default_provider {
+            current_model = format!("{}/{}", name, pc.model);
+            format!("{} (default)", pc.model)
+        } else {
+            pc.model.clone()
+        };
+        model_options.push(ConfigSelectOption {
+            value: format!("{}/{}", name, pc.model),
+            name: display,
+            description: Some(format!("Provider: {}", name)),
+        });
+    }
+
+    if current_model.is_empty() {
+        if let Some(opt) = model_options.first() {
+            current_model = opt.value.clone();
+        }
+    }
+
     vec![ConfigOption {
         id: "model".into(),
         name: "Model".into(),
         option_type: "select".into(),
         category: Some("General".into()),
-        options: Some(vec![
-            ConfigSelectOption {
-                value: "claude-sonnet-4-20250514".into(),
-                name: "Claude Sonnet 4".into(),
-                description: Some("Balanced speed and capability.".into()),
-            },
-            ConfigSelectOption {
-                value: "claude-opus-4-20250514".into(),
-                name: "Claude Opus 4".into(),
-                description: Some("Most capable model.".into()),
-            },
-        ]),
-        current_value: "claude-sonnet-4-20250514".into(),
+        options: Some(model_options),
+        current_value: current_model,
     }]
 }
