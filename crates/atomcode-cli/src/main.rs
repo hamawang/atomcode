@@ -934,6 +934,23 @@ async fn run() -> Result<i32> {
                     ToolContext::with_telemetry(working_dir.clone(), "default", telemetry.clone());
                 tool_context.lsp = lsp_manager;
 
+                // Create AgentLoop BEFORE the ACP server. This is the
+                // same pattern as the TUI path: sync call on the main
+                // async task, before any event loop starts.
+                let conversation = Conversation::new();
+                let (agent_loop, agent_handle) = AgentLoop::new(
+                    config,
+                    provider,
+                    tool_registry,
+                    tool_context,
+                    conversation,
+                );
+
+                // Spawn the agent loop immediately.
+                tokio::spawn(async move {
+                    agent_loop.run().await;
+                });
+
                 // Create ACP transport and server.
                 let transport = atomcode_core::acp::transport::NdjsonTransport::new(
                     tokio::io::stdin(),
@@ -941,10 +958,7 @@ async fn run() -> Result<i32> {
                 );
                 let mut server = atomcode_core::acp::AcpServer::new(
                     transport,
-                    config,
-                    provider,
-                    tool_registry,
-                    tool_context,
+                    agent_handle,
                     working_dir,
                 );
 

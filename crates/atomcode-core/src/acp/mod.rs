@@ -1,3 +1,739 @@
+//! ACP (Agent Client Protocol) server.
+//!
+//! Reads JSON-RPC messages from stdin via [`NdjsonTransport`], dispatches them
+//! to handler methods, and forwards [`AgentEvent`]s from the agent loop as
+//! `session/update` notifications back to the client.
+
 pub mod adapter;
 pub mod protocol;
 pub mod transport;
+
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+use crate::agent::{AgentCommand, AgentEvent, AgentHandle};
+use crate::session::{SessionId, SessionManager};
+
+use protocol::*;
+use transport::NdjsonTransport;
+
+// ── Server state ──────────────────────────────────────────────────────────
+
+/// ACP server lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServerState {
+    /// Waiting for `initialize` request.
+    Created,
+    /// `initialize` succeeded; ready for `session/new`.
+    Ready,
+    /// A session is active (agent loop is running).
+    Active,
+    /// `session/close` received; shutting down.
+    Shutdown,
+}
+
+/// Active session bookkeeping (one per process).
+struct ActiveSession {
+    session_id: String,
+    handle: AgentHandle,
+    /// The rpc_id of the in-flight `session/prompt` request.
+    /// Stored when prompt is received, consumed when TurnComplete arrives.
+    pending_prompt_id: Option<Value>,
+    /// The rpc_id of the in-flight `session/request_permission` we sent to
+    /// the client. Stored when ApprovalNeeded is dispatched, consumed when
+    /// the client responds.
+    pending_permission_id: Option<Value>,
+    /// Counter for agent→client request ids.
+    next_request_id: u64,
+}
+
+impl ActiveSession {
+    fn alloc_request_id(&mut self) -> Value {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        Value::Number(id.into())
+    }
+}
+
+/// The ACP server — processes JSON-RPC over stdio.
+pub struct AcpServer {
+    transport: NdjsonTransport,
+    state: ServerState,
+    session: Option<ActiveSession>,
+    session_manager: Option<SessionManager>,
+    working_dir: PathBuf,
+    // Pre-created agent handle (moved in on session/new).
+    agent_handle: Option<AgentHandle>,
+}
+
+/// Intermediate enum so `tokio::select!` borrows are released before
+/// handler methods borrow `&mut self`.
+enum LoopAction {
+    ClientMessage(JsonRpcMessage),
+    AgentEvent(AgentEvent),
+    Eof,
+    ChannelClosed,
+}
+
+// ── Construction ──────────────────────────────────────────────────────────
+
+impl AcpServer {
+    /// Create a new ACP server.
+    ///
+    /// The `agent_handle` is consumed on `session/new` — it cannot be
+    /// reused for a second session (one session per process).
+    /// `AgentLoop::new()` and `agent_loop.run()` must be called BEFORE
+    /// constructing the server (in the CLI entry point), because
+    /// `AgentLoop::new()` does blocking I/O that would deadlock the
+    /// tokio executor if called from inside the event loop.
+    pub fn new(
+        transport: NdjsonTransport,
+        agent_handle: AgentHandle,
+        working_dir: PathBuf,
+    ) -> Self {
+        Self {
+            transport,
+            state: ServerState::Created,
+            session: None,
+            session_manager: None,
+            working_dir,
+            agent_handle: Some(agent_handle),
+        }
+    }
+
+    // ── Main event loop ───────────────────────────────────────────────────
+
+    /// Run the server until EOF or shutdown.
+    pub async fn run(&mut self) -> Result<(), AcpError> {
+        loop {
+            if self.state == ServerState::Shutdown {
+                break;
+            }
+
+            let action = self.next_action().await?;
+
+            match action {
+                LoopAction::ClientMessage(msg) => {
+                    self.dispatch_client_message(msg).await?;
+                }
+                LoopAction::AgentEvent(event) => {
+                    self.dispatch_agent_event(event).await?;
+                }
+                LoopAction::Eof | LoopAction::ChannelClosed => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Wait for the next actionable event (client message OR agent event).
+    ///
+    /// When a session is active we multiplex both channels; otherwise we
+    /// only read stdin.
+    async fn next_action(&mut self) -> Result<LoopAction, AcpError> {
+        if let Some(session) = &mut self.session {
+            let transport = &mut self.transport;
+            let event_rx = &mut session.handle.event_rx;
+            tokio::select! {
+                biased;
+                msg = transport.read_message() => match msg? {
+                    Some(m) => Ok(LoopAction::ClientMessage(m)),
+                    None => Ok(LoopAction::Eof),
+                },
+                event = event_rx.recv() => match event {
+                    Some(e) => Ok(LoopAction::AgentEvent(e)),
+                    None => Ok(LoopAction::ChannelClosed),
+                },
+            }
+        } else {
+            match self.transport.read_message().await? {
+                Some(m) => Ok(LoopAction::ClientMessage(m)),
+                None => Ok(LoopAction::Eof),
+            }
+        }
+    }
+
+    // ── Client → Agent dispatch ──────────────────────────────────────────
+
+    async fn dispatch_client_message(&mut self, msg: JsonRpcMessage) -> Result<(), AcpError> {
+        match msg {
+            JsonRpcMessage::Request {
+                id,
+                method,
+                params,
+                ..
+            } => {
+                let result = match method.as_str() {
+                    "initialize" => self.handle_initialize(params).await,
+                    "session/new" => self.handle_session_new(params).await,
+                    "session/load" => self.handle_session_load(params).await,
+                    "session/resume" => self.handle_session_load(params).await,
+                    "session/list" => self.handle_session_list().await,
+                    "session/close" => self.handle_session_close().await,
+                    "session/prompt" => self.handle_session_prompt(id.clone(), params).await,
+                    "session/set_mode" => self.handle_set_mode(params).await,
+                    "session/set_config_option" => self.handle_set_config_option(params).await,
+                    _ => Err(AcpError::Protocol(format!(
+                        "unknown method: {}",
+                        method
+                    ))),
+                };
+
+                match result {
+                    Ok(value) => {
+                        // session/prompt is async — response is deferred until
+                        // TurnComplete. A null result means "deferred".
+                        if !value.is_null() {
+                            let resp = JsonRpcMessage::success_response(id, value);
+                            self.transport.write_message(&resp).await?;
+                        }
+                    }
+                    Err(e) => {
+                        let resp = JsonRpcMessage::error_response(
+                            id,
+                            RpcError {
+                                code: -32000,
+                                message: e.to_string(),
+                                data: None,
+                            },
+                        );
+                        self.transport.write_message(&resp).await?;
+                    }
+                }
+            }
+
+            // Notifications (no id).
+            JsonRpcMessage::Notification { method, .. } => match method.as_str() {
+                "session/cancel" => {
+                    self.handle_cancel().await?;
+                }
+                "notifications/initialized" => {
+                    // Client acknowledged our initialize response — no-op.
+                }
+                _ => {
+                    eprintln!("[acp] unknown notification: {}", method);
+                }
+            },
+
+            // Responses to our agent→client requests (e.g. permission).
+            JsonRpcMessage::Response {
+                id, result, error, ..
+            } => {
+                self.handle_client_response(id, result, error).await?;
+            }
+        }
+        Ok(())
+    }
+
+    // ── Handler: initialize ──────────────────────────────────────────────
+
+    async fn handle_initialize(
+        &mut self,
+        params: Option<Value>,
+    ) -> Result<Value, AcpError> {
+        if self.state != ServerState::Created {
+            return Err(AcpError::Protocol("already initialized".into()));
+        }
+
+        // Parse client info (for logging).
+        if let Some(p) = &params {
+            if let Ok(init) = serde_json::from_value::<InitializeParams>(p.clone()) {
+                eprintln!(
+                    "[acp] client: {} v{}",
+                    init.client_info.name, init.client_info.version
+                );
+            }
+        }
+
+        self.state = ServerState::Ready;
+
+        let result = InitializeResult {
+            agent_info: AgentInfo {
+                name: "atomcode".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+            },
+            capabilities: AgentCapabilities {
+                prompts: Some(PromptCapabilities { supported: true }),
+                mcp: Some(McpCapabilities { supported: false }),
+            },
+            session_capabilities: SessionCapabilitiesCfg {
+                modes: Some(build_modes()),
+                config_options: None,
+            },
+        };
+
+        serde_json::to_value(result).map_err(AcpError::Json)
+    }
+
+    // ── Handler: session/new ─────────────────────────────────────────────
+
+    async fn handle_session_new(
+        &mut self,
+        params: Option<Value>,
+    ) -> Result<Value, AcpError> {
+        if self.state != ServerState::Ready {
+            return Err(AcpError::Protocol(
+                "not ready (call initialize first, or session already active)".into(),
+            ));
+        }
+
+        let new_params: NewSessionParams = match params {
+            Some(p) => serde_json::from_value(p)?,
+            None => NewSessionParams {
+                session_id: None,
+                cwd: None,
+                mcp_servers: None,
+            },
+        };
+
+        // Override working directory if provided.
+        if let Some(wd) = &new_params.cwd {
+            self.working_dir = PathBuf::from(wd);
+        }
+
+        eprintln!("[acp] session/new cwd={}", self.working_dir.display());
+
+        // Take the pre-created agent handle (created in CLI entry point).
+        let handle = self
+            .agent_handle
+            .take()
+            .ok_or_else(|| AcpError::Internal("agent_handle already consumed".into()))?;
+
+        // Create session manager.
+        let session_mgr = SessionManager::new(&self.working_dir);
+        self.session_manager = Some(session_mgr);
+
+        // Generate session id.
+        let session_id = new_params
+            .session_id
+            .unwrap_or_else(|| SessionId::new().to_string());
+
+        self.session = Some(ActiveSession {
+            session_id: session_id.clone(),
+            handle,
+            pending_prompt_id: None,
+            pending_permission_id: None,
+            next_request_id: 1,
+        });
+        self.state = ServerState::Active;
+
+        let result = NewSessionResult {
+            session_id,
+            modes: Some(build_modes()),
+            config_options: None,
+        };
+        serde_json::to_value(result).map_err(AcpError::Json)
+    }
+
+    // ── Handler: session/load (and session/resume) ───────────────────────
+    // NOTE: session/load is disabled — it requires re-creating AgentLoop
+    // which has the same deadlock issue. Will be addressed later.
+
+    async fn handle_session_load(
+        &mut self,
+        _params: Option<Value>,
+    ) -> Result<Value, AcpError> {
+        Err(AcpError::Protocol(
+            "session/load is not yet supported in ACP mode".into(),
+        ))
+    }
+
+    // ── Handler: session/list ────────────────────────────────────────────
+
+    async fn handle_session_list(&mut self) -> Result<Value, AcpError> {
+        let session_mgr = self
+            .session_manager
+            .get_or_insert_with(|| SessionManager::new(&self.working_dir));
+
+        let metas = session_mgr.list().map_err(|e| {
+            AcpError::Internal(format!("failed to list sessions: {}", e))
+        })?;
+
+        // Map to a JSON array of session summaries.
+        let sessions: Vec<Value> = metas
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "sessionId": m.id.as_str(),
+                    "name": m.name,
+                    "workingDirectory": m.working_dir.to_string_lossy(),
+                    "createdAt": m.created_at,
+                    "updatedAt": m.updated_at,
+                    "messageCount": m.message_count,
+                })
+            })
+            .collect();
+
+        Ok(Value::Array(sessions))
+    }
+
+    // ── Handler: session/close ───────────────────────────────────────────
+
+    async fn handle_session_close(&mut self) -> Result<Value, AcpError> {
+        if let Some(session) = &self.session {
+            let _ = session.handle.cmd_tx.send(AgentCommand::Shutdown);
+        }
+        self.state = ServerState::Shutdown;
+        Ok(Value::Object(serde_json::Map::new()))
+    }
+
+    // ── Handler: session/prompt ──────────────────────────────────────────
+
+    async fn handle_session_prompt(
+        &mut self,
+        rpc_id: Value,
+        params: Option<Value>,
+    ) -> Result<Value, AcpError> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AcpError::NoActiveSession)?;
+
+        let prompt_params: PromptParams = params
+            .map(|p| serde_json::from_value(p))
+            .transpose()?
+            .ok_or_else(|| AcpError::Protocol("session/prompt requires params".into()))?;
+
+        // Build user message from content blocks.
+        let user_text = prompt_params
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                ContentBlock::Image { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        if user_text.is_empty() {
+            return Err(AcpError::Protocol("empty prompt".into()));
+        }
+
+        // Record the rpc_id — response deferred until TurnComplete.
+        session.pending_prompt_id = Some(rpc_id);
+
+        // Send the message to the agent loop.
+        session
+            .handle
+            .cmd_tx
+            .send(AgentCommand::SendMessage(user_text))
+            .map_err(|_| AcpError::ChannelClosed)?;
+
+        // Return null to signal "deferred response".
+        Ok(Value::Null)
+    }
+
+    // ── Handler: session/set_mode ────────────────────────────────────────
+
+    async fn handle_set_mode(
+        &mut self,
+        params: Option<Value>,
+    ) -> Result<Value, AcpError> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or(AcpError::NoActiveSession)?;
+
+        let mode_params: SetModeParams = params
+            .map(|p| serde_json::from_value(p))
+            .transpose()?
+            .ok_or_else(|| AcpError::Protocol("session/set_mode requires params".into()))?;
+
+        let plan_mode = mode_params.mode_slug == "plan";
+
+        session
+            .handle
+            .cmd_tx
+            .send(AgentCommand::SetPlanMode(plan_mode))
+            .map_err(|_| AcpError::ChannelClosed)?;
+
+        Ok(serde_json::json!({ "modeSlug": mode_params.mode_slug }))
+    }
+
+    // ── Handler: session/set_config_option ────────────────────────────────
+
+    async fn handle_set_config_option(
+        &mut self,
+        params: Option<Value>,
+    ) -> Result<Value, AcpError> {
+        let _session = self
+            .session
+            .as_ref()
+            .ok_or(AcpError::NoActiveSession)?;
+
+        // Placeholder — config option changes are not yet wired.
+        let _cfg_params: SetConfigOptionParams = params
+            .map(|p| serde_json::from_value(p))
+            .transpose()?
+            .ok_or_else(|| {
+                AcpError::Protocol("session/set_config_option requires params".into())
+            })?;
+
+        Ok(Value::Object(serde_json::Map::new()))
+    }
+
+    // ── Handler: session/cancel (notification) ───────────────────────────
+
+    async fn handle_cancel(&mut self) -> Result<(), AcpError> {
+        if let Some(session) = &self.session {
+            let _ = session.handle.cmd_tx.send(AgentCommand::Cancel);
+        }
+        Ok(())
+    }
+
+    // ── Agent → Client event dispatch ────────────────────────────────────
+
+    async fn dispatch_agent_event(&mut self, event: AgentEvent) -> Result<(), AcpError> {
+        match event {
+            AgentEvent::TextDelta(text) => {
+                let update = adapter::map_text_delta(&text);
+                self.send_session_update(update).await?;
+            }
+
+            AgentEvent::ReasoningDelta(text) => {
+                let update = adapter::map_reasoning_delta(&text);
+                self.send_session_update(update).await?;
+            }
+
+            AgentEvent::ToolCallStarted {
+                id,
+                name,
+                arguments,
+            } => {
+                let update = adapter::map_tool_started(&id, &name, &arguments);
+                self.send_session_update(update).await?;
+            }
+
+            AgentEvent::ToolOutputChunk { call_id, chunk } => {
+                let update = adapter::map_tool_output_chunk(&call_id, &chunk);
+                self.send_session_update(update).await?;
+            }
+
+            AgentEvent::ToolCallResult {
+                call_id,
+                output,
+                success,
+                ..
+            } => {
+                let update = adapter::map_tool_result(&call_id, &output, success);
+                self.send_session_update(update).await?;
+            }
+
+            AgentEvent::ApprovalNeeded {
+                tool_name,
+                reason,
+                call,
+            } => {
+                self.send_permission_request(&tool_name, &reason, &call)
+                    .await?;
+            }
+
+            AgentEvent::TurnComplete {
+                stop_reason,
+                ..
+            } => {
+                self.send_prompt_response(stop_reason).await?;
+            }
+
+            AgentEvent::TurnCancelled { .. } => {
+                self.send_prompt_response(crate::agent::TurnStopReason::Cancelled)
+                    .await?;
+            }
+
+            AgentEvent::Error(msg) => {
+                // If there's a pending prompt, respond with an error.
+                if let Some(session) = &mut self.session {
+                    if let Some(rpc_id) = session.pending_prompt_id.take() {
+                        let resp = JsonRpcMessage::error_response(
+                            rpc_id,
+                            RpcError {
+                                code: -32000,
+                                message: msg.clone(),
+                                data: None,
+                            },
+                        );
+                        self.transport.write_message(&resp).await?;
+                        return Ok(());
+                    }
+                }
+                // Otherwise emit as a session/update text.
+                let update = adapter::map_text_delta(&format!("[error] {}", msg));
+                self.send_session_update(update).await?;
+            }
+
+            AgentEvent::BackgroundComplete { summary, .. } => {
+                let update = adapter::map_text_delta(&summary);
+                self.send_session_update(update).await?;
+            }
+
+            // Events we intentionally ignore in ACP mode.
+            AgentEvent::ToolCallStreaming { .. }
+            | AgentEvent::TokenUsage(_)
+            | AgentEvent::PhaseChange(_)
+            | AgentEvent::SubAgentProgress { .. }
+            | AgentEvent::WorkingDirChanged(_)
+            | AgentEvent::ContextStats { .. } => {
+                // Silent — these are TUI-specific or internal telemetry.
+            }
+        }
+        Ok(())
+    }
+
+    // ── Permission flow: Agent → Client request / Client → Agent response ─
+
+    async fn send_permission_request(
+        &mut self,
+        tool_name: &str,
+        reason: &str,
+        call: &crate::tool::ToolCall,
+    ) -> Result<(), AcpError> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AcpError::NoActiveSession)?;
+
+        let request_id = session.alloc_request_id();
+        session.pending_permission_id = Some(request_id.clone());
+
+        let input: Value = serde_json::from_str(&call.arguments)
+            .unwrap_or_else(|_| Value::String(call.arguments.clone()));
+
+        let params = RequestPermissionParams {
+            tool_call_info: ToolCallInfo {
+                tool_call_id: call.id.clone(),
+                tool_name: tool_name.to_owned(),
+                tool_input: input,
+                description: Some(reason.to_owned()),
+            },
+            options: adapter::build_permission_options(),
+        };
+
+        let msg = JsonRpcMessage::request(
+            request_id,
+            "session/request_permission",
+            Some(serde_json::to_value(params)?),
+        );
+
+        self.transport.write_message(&msg).await?;
+        Ok(())
+    }
+
+    /// Handle a JSON-RPC response from the client (answer to our request).
+    async fn handle_client_response(
+        &mut self,
+        id: Value,
+        result: Option<Value>,
+        error: Option<RpcError>,
+    ) -> Result<(), AcpError> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AcpError::NoActiveSession)?;
+
+        // Check if this is a response to our permission request.
+        let is_permission_response = session
+            .pending_permission_id
+            .as_ref()
+            .map(|pid| *pid == id)
+            .unwrap_or(false);
+
+        if is_permission_response {
+            session.pending_permission_id = None;
+
+            if error.is_some() {
+                // Client returned an error — treat as denial.
+                let _ = session.handle.cmd_tx.send(AgentCommand::DenyTool);
+                return Ok(());
+            }
+
+            match adapter::parse_permission_outcome(&result) {
+                Some(PermissionOutcome::Allowed) => {
+                    let _ = session.handle.cmd_tx.send(AgentCommand::ApproveTool);
+                }
+                Some(PermissionOutcome::AllowedAlways) => {
+                    let _ = session.handle.cmd_tx.send(AgentCommand::ApproveToolAlways);
+                }
+                Some(PermissionOutcome::Denied) | None => {
+                    let _ = session.handle.cmd_tx.send(AgentCommand::DenyTool);
+                }
+            }
+        } else {
+            eprintln!("[acp] unexpected response id: {:?}", id);
+        }
+
+        Ok(())
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────
+
+    /// Send a `session/update` notification to the client.
+    async fn send_session_update(&mut self, update: SessionUpdate) -> Result<(), AcpError> {
+        let session = match &self.session {
+            Some(s) => s,
+            None => return Ok(()), // No session — discard silently.
+        };
+
+        let params = serde_json::json!({
+            "sessionId": session.session_id,
+            "update": serde_json::to_value(&update)?,
+        });
+
+        let msg = JsonRpcMessage::notification("session/update", Some(params));
+        self.transport.write_message(&msg).await?;
+        Ok(())
+    }
+
+    /// Send the deferred `session/prompt` response on TurnComplete / TurnCancelled.
+    async fn send_prompt_response(
+        &mut self,
+        stop_reason: crate::agent::TurnStopReason,
+    ) -> Result<(), AcpError> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or(AcpError::NoActiveSession)?;
+
+        let rpc_id = match session.pending_prompt_id.take() {
+            Some(id) => id,
+            None => {
+                // No pending prompt — turn completed without a prompt
+                // (e.g. agent self-started). Ignore.
+                return Ok(());
+            }
+        };
+
+        let result = PromptResult {
+            stop_reason: Some(map_stop_reason(stop_reason).to_owned()),
+        };
+
+        let resp = JsonRpcMessage::success_response(
+            rpc_id,
+            serde_json::to_value(result)?,
+        );
+        self.transport.write_message(&resp).await?;
+        Ok(())
+    }
+}
+
+// ── Free helpers ──────────────────────────────────────────────────────────
+
+/// Build the default mode set (code + plan).
+fn build_modes() -> Modes {
+    Modes {
+        available: vec![
+            Mode {
+                slug: "code".into(),
+                name: "Code".into(),
+                description: Some("Normal coding mode — read, write, and execute.".into()),
+            },
+            Mode {
+                slug: "plan".into(),
+                name: "Plan".into(),
+                description: Some(
+                    "Read-only exploration mode — no file edits or commands.".into(),
+                ),
+            },
+        ],
+        current: "code".into(),
+    }
+}
