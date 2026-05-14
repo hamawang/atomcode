@@ -70,30 +70,20 @@ impl GeminiProvider {
     }
 
     fn build_url(&self) -> String {
-        // If base_url already contains a :generateContent / :streamGenerateContent
-        // action, use it as-is (user-provided full endpoint).
-        let base = if self.base_url.contains(":generateContent")
-            || self.base_url.contains(":streamGenerateContent")
-        {
-            let trimmed = self.base_url.trim_end_matches('/');
-            // Strip any existing action so we can re-add :streamGenerateContent
-            if let Some(pos) = trimmed.rfind(":generateContent") {
-                trimmed[..pos].to_string()
-            } else if let Some(pos) = trimmed.rfind(":streamGenerateContent") {
-                trimmed[..pos].to_string()
-            } else {
-                trimmed.to_string()
-            }
-        } else if self.base_url.contains("/models/") {
-            // base_url already has /models/<model> — just append the action
-            self.base_url.trim_end_matches('/').to_string()
-        } else {
+        let trimmed = self.base_url.trim_end_matches('/');
+
+        // Strip any existing :generateContent / :streamGenerateContent action
+        // so we can re-add :streamGenerateContent consistently.
+        let base = if let Some(pos) = trimmed.rfind(":streamGenerateContent") {
+            trimmed[..pos].to_string()
+        } else if let Some(pos) = trimmed.rfind(":generateContent") {
+            trimmed[..pos].to_string()
+        } else if !trimmed.contains("/models/") {
             // Default: <base>/v1beta/models/<model>
-            format!(
-                "{}/v1beta/models/{}",
-                self.base_url.trim_end_matches('/'),
-                self.model
-            )
+            format!("{}/v1beta/models/{}", trimmed, self.model)
+        } else {
+            // base_url already has /models/<model> — just append the action
+            trimmed.to_string()
         };
 
         // Gemini SSE streaming requires :streamGenerateContent?alt=sse
@@ -122,9 +112,6 @@ impl GeminiProvider {
         for msg in messages {
             match &msg.content {
                 MessageContent::Text(s) => {
-                    if s.trim().is_empty() {
-                        continue;
-                    }
                     let role = match msg.role {
                         // System messages are handled by build_system_parts() via systemInstruction field.
                         // Skip them here to avoid duplication.
@@ -133,6 +120,9 @@ impl GeminiProvider {
                         Role::Assistant => "model",
                         Role::Tool => "user",
                     };
+                    // Preserve even empty messages to maintain conversation turn order.
+                    // Empty messages signal user acknowledgment (e.g. "") and skipping
+                    // them breaks the alternating role sequence Gemini expects.
                     contents.push(json!({
                         "role": role,
                         "parts": [{"text": s}]
@@ -183,14 +173,22 @@ impl GeminiProvider {
                             eprintln!("WARN: tool name not found for call_id={}, using call_id as fallback", r.call_id);
                             r.call_id.clone()
                         });
+
+                    // Gemini expects functionResponse.response to be an object (Struct format).
+                    // If the tool output is valid JSON object, use it directly;
+                    // otherwise wrap it in {"content": <string>}.
+                    let response_val = if let Ok(obj) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&full_output) {
+                        json!(obj)
+                    } else {
+                        json!({ "content": full_output })
+                    };
+
                     contents.push(json!({
                         "role": "user",
                         "parts": [{
                             "functionResponse": {
                                 "name": tool_name,
-                                "response": {
-                                    "content": full_output
-                                }
+                                "response": response_val
                             }
                         }]
                     }));
@@ -321,32 +319,33 @@ impl GeminiProvider {
             generation_config.insert("thinkingConfig".to_string(), json!(thinking_config));
         }
 
-        // Response modalities — only restrict when thinking is enabled
-        if generation_config.contains_key("thinkingConfig") {
-            generation_config.insert("responseModalities".to_string(), json!(["text"]));
-        }
-
         body["generationConfig"] = json!(generation_config);
 
-        // Safety settings
-        body["safetySettings"] = json!([
-            {
-                "category": "HARM_CATEGORY_HARASSMENT",
-                "threshold": "BLOCK_ONLY_HIGH"
-            },
-            {
-                "category": "HARM_CATEGORY_HATE_SPEECH",
-                "threshold": "BLOCK_ONLY_HIGH"
-            },
-            {
-                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
-                "threshold": "BLOCK_ONLY_HIGH"
-            },
-            {
-                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
-                "threshold": "BLOCK_ONLY_HIGH"
+        // Safety settings — use user-provided overrides if available, otherwise defaults
+        if let Some(ref custom) = self.config.safety_settings {
+            if !custom.is_empty() {
+                body["safetySettings"] = json!(custom);
             }
-        ]);
+        } else {
+            body["safetySettings"] = json!([
+                {
+                    "category": "HARM_CATEGORY_HARASSMENT",
+                    "threshold": "BLOCK_ONLY_HIGH"
+                },
+                {
+                    "category": "HARM_CATEGORY_HATE_SPEECH",
+                    "threshold": "BLOCK_ONLY_HIGH"
+                },
+                {
+                    "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                    "threshold": "BLOCK_ONLY_HIGH"
+                },
+                {
+                    "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                    "threshold": "BLOCK_ONLY_HIGH"
+                }
+            ]);
+        }
 
         body
     }
@@ -407,6 +406,8 @@ struct GeminiUsage {
     candidates_token_count: usize,
     #[serde(default)]
     total_token_count: usize,
+    #[serde(default)]
+    cached_token_count: usize,
 }
 
 #[async_trait]
@@ -451,6 +452,7 @@ impl LlmProvider for GeminiProvider {
             let mut byte_buffer: Vec<u8> = Vec::with_capacity(4096);
             let mut buffer = String::new();
             let mut tool_calls: Vec<(String, String, String)> = Vec::new();
+            let mut tool_call_counter: usize = 0;
             let mut last_usage: Option<GeminiUsage> = None;
             let mut saw_data_line = false;
             let mut saw_valid_chunk = false;
@@ -540,7 +542,7 @@ impl LlmProvider for GeminiProvider {
                                 crate::stream::TokenUsage {
                                     prompt_tokens: usage.prompt_token_count,
                                     completion_tokens: usage.candidates_token_count,
-                                    cached_tokens: 0,
+                                    cached_tokens: usage.cached_token_count,
                                 },
                             )));
                         }
@@ -582,7 +584,9 @@ impl LlmProvider for GeminiProvider {
                                                 let args = repair_tool_args(&args_raw);
 
                                                 let tool_id = if id.is_empty() {
-                                                    format!("fc_{}", tool_calls.len())
+                                                    let fid = format!("fc_{}", tool_call_counter);
+                                                    tool_call_counter += 1;
+                                                    fid
                                                 } else {
                                                     id
                                                 };
@@ -616,7 +620,7 @@ impl LlmProvider for GeminiProvider {
                                             crate::stream::TokenUsage {
                                                 prompt_tokens: usage.prompt_token_count,
                                                 completion_tokens: usage.candidates_token_count,
-                                                cached_tokens: 0,
+                                                cached_tokens: usage.cached_token_count,
                                             },
                                         )));
                                     }
@@ -656,10 +660,22 @@ impl LlmProvider for GeminiProvider {
                                         }
                                         _ => {
                                             // SAFETY, BLOCKLIST, RECITATION, OTHER, or unknown
+                                            // Flush accumulated tool calls before Error+Done
+                                            for (id, name, args) in &tool_calls {
+                                                let _ = tx.send(Ok(StreamEvent::ToolCallDone(
+                                                    ToolCall {
+                                                        id: id.clone(),
+                                                        name: name.clone(),
+                                                        arguments: args.clone(),
+                                                    },
+                                                )));
+                                            }
+                                            tool_calls.clear();
                                             let _ = tx.send(Ok(StreamEvent::Error(format!(
                                                 "Gemini blocked/stopped response: finish_reason={}",
                                                 reason
                                             ))));
+                                            let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
                                             return;
                                         }
                                     }
@@ -711,7 +727,7 @@ impl LlmProvider for GeminiProvider {
                     crate::stream::TokenUsage {
                         prompt_tokens: usage.prompt_token_count,
                         completion_tokens: usage.candidates_token_count,
-                        cached_tokens: 0,
+                        cached_tokens: usage.cached_token_count,
                     },
                 )));
             }
@@ -737,39 +753,51 @@ impl LlmProvider for GeminiProvider {
 
 /// Repair tool call JSON arguments — handle common issues like trailing commas,
 /// markdown code fences, and unbalanced braces.
+///
+/// Only attempts repair if the input is not already valid JSON; this avoids
+/// corrupting arguments that legitimately contain `},` or markdown fences
+/// inside string values.
 fn repair_tool_args(s: &str) -> String {
-    let mut r = s.trim().to_string();
+    let r = s.trim();
+
+    // If already valid JSON, return as-is — Gemini API guarantees valid args.
+    if serde_json::from_str::<serde_json::Value>(r).is_ok() {
+        return r.to_string();
+    }
+
+    // Otherwise, attempt repairs
+    let mut repaired = r.to_string();
 
     // Remove markdown code fences
-    if r.starts_with("```") {
-        r = r.lines().skip(1).collect::<Vec<_>>().join("\n");
+    if repaired.starts_with("```") {
+        repaired = repaired.lines().skip(1).collect::<Vec<_>>().join("\n");
     }
-    if r.ends_with("```") {
-        r = r.strip_suffix("```").unwrap_or(&r).trim().to_string();
+    if repaired.ends_with("```") {
+        repaired = repaired.strip_suffix("```").unwrap_or(&repaired).trim().to_string();
     }
 
     // Remove trailing commas before } or ]
     loop {
-        let before = r.clone();
-        r = r.replace(",}", "}").replace(",]", "]");
-        if r == before {
+        let before = repaired.clone();
+        repaired = repaired.replace(",}", "}").replace(",]", "]");
+        if repaired == before {
             break;
         }
     }
 
     // Ensure wrapped in braces
-    if !r.starts_with('{') && !r.starts_with('[') {
-        r = format!("{{{}}}", r);
+    if !repaired.starts_with('{') && !repaired.starts_with('[') {
+        repaired = format!("{{{}}}", repaired);
     }
 
     // Balance braces
-    let open = r.chars().filter(|c| *c == '{').count();
-    let close = r.chars().filter(|c| *c == '}').count();
+    let open = repaired.chars().filter(|c| *c == '{').count();
+    let close = repaired.chars().filter(|c| *c == '}').count();
     for _ in 0..open.saturating_sub(close) {
-        r.push('}');
+        repaired.push('}');
     }
 
-    r
+    repaired
 }
 
 /// Parse a complete non-streaming Gemini response into StreamEvents.
@@ -786,7 +814,7 @@ fn parse_nonstream_response(body: &str) -> Option<Vec<StreamEvent>> {
         events.push(StreamEvent::Usage(crate::stream::TokenUsage {
             prompt_tokens: usage.prompt_token_count,
             completion_tokens: usage.candidates_token_count,
-            cached_tokens: 0,
+            cached_tokens: usage.cached_token_count,
         }));
     }
 
@@ -837,9 +865,11 @@ fn parse_nonstream_response(body: &str) -> Option<Vec<StreamEvent>> {
     }
 
     if !events.is_empty() {
-        // Don't add a Done — the caller should do that if desired
-        // But we do add Done for consistency if non-streaming response had a candidate
-        if events.iter().any(|e| matches!(e, StreamEvent::Delta(_) | StreamEvent::ToolCallStart{..} | StreamEvent::ToolCallDone(_))) {
+        // Add Done if the response contained any substantive content.
+        // Include Reasoning so that thought-only responses (no Delta/ToolCall)
+        // still signal completion — TurnRunner promotes Reasoning to final
+        // text when content is empty.
+        if events.iter().any(|e| matches!(e, StreamEvent::Delta(_) | StreamEvent::Reasoning(_) | StreamEvent::ToolCallStart{..} | StreamEvent::ToolCallDone(_))) {
             events.push(StreamEvent::Done { truncated: false });
         }
         Some(events)
@@ -876,6 +906,7 @@ mod tests {
             top_p: None,
             top_k: None,
             stop_sequences: None,
+            safety_settings: None,
             skip_tls_verify: false,
             ephemeral: false,
         }
@@ -1021,7 +1052,8 @@ mod tests {
             },
         ];
         let result = prov.format_messages(&msgs);
-        assert_eq!(result.len(), 0);
+        // Whitespace-only messages are preserved to maintain alternating role sequence.
+        assert_eq!(result.len(), 1);
     }
 
     #[test]

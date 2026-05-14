@@ -81,6 +81,12 @@ pub struct ProviderConfig {
     /// Gemini maps to `stopSequences` in generationConfig.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_sequences: Option<Vec<String>>,
+    /// Override Gemini safety settings. Each entry is a JSON object with
+    /// "category" and "threshold" keys, e.g.
+    /// `{ category = "HARM_CATEGORY_HARASSMENT", threshold = "BLOCK_NONE" }`.
+    /// When set, replaces the default BLOCK_ONLY_HIGH for all categories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_settings: Option<Vec<serde_json::Value>>,
 }
 
 fn default_context_window() -> usize {
@@ -172,6 +178,7 @@ mod tests {
             top_p: None,
             top_k: None,
             stop_sequences: None,
+            safety_settings: None,
         };
         let serialized = toml::to_string(&cfg).expect("serialize");
         assert!(
@@ -202,6 +209,7 @@ mod tests {
             top_p: None,
             top_k: None,
             stop_sequences: None,
+            safety_settings: None,
         };
         let serialized = toml::to_string(&cfg).expect("serialize");
         assert!(
