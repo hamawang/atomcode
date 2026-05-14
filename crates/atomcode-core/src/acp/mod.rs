@@ -557,18 +557,35 @@ impl AcpServer {
                 AcpError::Protocol("session/set_config_option requires params".into())
             })?;
 
-        // TODO: wire config changes to agent loop (e.g. model switch).
-        // For now, reflect the value back in the updated config options.
-        let mut options = build_config_options(&self.config);
-        for opt in &mut options {
-            if opt.id == cfg_params.config_id {
-                opt.current_value = match &cfg_params.value {
-                    ConfigOptionValue::String(s) => s.clone(),
-                    ConfigOptionValue::Bool(b) => b.to_string(),
-                };
+        let value_str = match &cfg_params.value {
+            ConfigOptionValue::String(s) => s.clone(),
+            ConfigOptionValue::Bool(b) => b.to_string(),
+        };
+
+        if cfg_params.config_id == "model" {
+            // value format: "provider_name/model_name"
+            if let Some(slash) = value_str.find('/') {
+                let provider_name = &value_str[..slash];
+                let model_name = &value_str[slash + 1..];
+
+                if self.config.providers.contains_key(provider_name) {
+                    self.config.default_provider = provider_name.to_owned();
+                    if let Some(pc) = self.config.providers.get_mut(provider_name) {
+                        pc.model = model_name.to_owned();
+                    }
+
+                    if let Some(session) = &self.session {
+                        let _ = session.handle.cmd_tx.send(
+                            AgentCommand::ReloadConfig(self.config.clone()),
+                        );
+                    }
+
+                    eprintln!("[acp] model switched to {}/{}", provider_name, model_name);
+                }
             }
         }
 
+        let options = build_config_options(&self.config);
         Ok(serde_json::json!({ "configOptions": options }))
     }
 
