@@ -559,7 +559,7 @@ pub struct SetModeParams {
 pub struct SetConfigOptionParams {
     pub session_id: String,
     pub config_id: String,
-    pub value: ConfigOptionValue,
+    pub value: Value,
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────

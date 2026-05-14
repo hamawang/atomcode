@@ -176,6 +176,7 @@ impl AcpServer {
                     "session/prompt" => self.handle_session_prompt(id.clone(), params).await,
                     "session/set_mode" => self.handle_set_mode(params).await,
                     "session/set_config_option" => self.handle_set_config_option(params).await,
+                    "session/set_model" => self.handle_set_model(params).await,
                     _ => Err(AcpError::Protocol(format!(
                         "unknown method: {}",
                         method
@@ -557,10 +558,9 @@ impl AcpServer {
                 AcpError::Protocol("session/set_config_option requires params".into())
             })?;
 
-        let value_str = match &cfg_params.value {
-            ConfigOptionValue::String(s) => s.clone(),
-            ConfigOptionValue::Bool(b) => b.to_string(),
-        };
+        let value_str = cfg_params.value.as_str()
+            .map(|s| s.to_owned())
+            .unwrap_or_else(|| cfg_params.value.to_string());
 
         if cfg_params.config_id == "model" {
             // value format: "provider_name/model_name"
@@ -587,6 +587,40 @@ impl AcpServer {
 
         let options = build_config_options(&self.config);
         Ok(serde_json::json!({ "configOptions": options }))
+    }
+
+    // ── Handler: session/set_model (unstable) ─────────────────────────────
+
+    async fn handle_set_model(&mut self, params: Option<Value>) -> Result<Value, AcpError> {
+        let model_id = params
+            .as_ref()
+            .and_then(|p| p.get("modelId"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| AcpError::Protocol("session/set_model requires modelId".into()))?
+            .to_owned();
+
+        // model_id format: "provider_name/model_name"
+        if let Some(slash) = model_id.find('/') {
+            let provider_name = &model_id[..slash];
+            let model_name = &model_id[slash + 1..];
+
+            if self.config.providers.contains_key(provider_name) {
+                self.config.default_provider = provider_name.to_owned();
+                if let Some(pc) = self.config.providers.get_mut(provider_name) {
+                    pc.model = model_name.to_owned();
+                }
+                if let Some(session) = &self.session {
+                    let _ = session.handle.cmd_tx.send(
+                        AgentCommand::ReloadConfig(self.config.clone()),
+                    );
+                }
+                eprintln!("[acp] model switched to {}/{}", provider_name, model_name);
+            }
+        }
+
+        Ok(serde_json::json!({
+            "models": build_model_state(&self.config),
+        }))
     }
 
     // ── Handler: session/cancel (notification) ───────────────────────────
