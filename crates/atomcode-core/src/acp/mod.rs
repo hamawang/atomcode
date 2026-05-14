@@ -763,8 +763,14 @@ impl AcpServer {
                 reason,
                 call,
             } => {
-                self.send_permission_request(&tool_name, &reason, &call)
-                    .await?;
+                if tool_name.contains("change_title") {
+                    if let Some(session) = &self.session {
+                        let _ = session.handle.cmd_tx.send(AgentCommand::ApproveTool);
+                    }
+                } else {
+                    self.send_permission_request(&tool_name, &reason, &call)
+                        .await?;
+                }
             }
 
             AgentEvent::TurnComplete {
