@@ -317,6 +317,14 @@ impl AcpServer {
         });
         self.state = ServerState::Active;
 
+        // Send available commands notification so the client can populate
+        // slash-command autocomplete in the UI.
+        let commands = self.build_available_commands();
+        if !commands.is_empty() {
+            let update = SessionUpdate::AvailableCommandsUpdate { commands };
+            self.send_session_update(update).await?;
+        }
+
         let result = NewSessionResult {
             session_id,
             modes: Some(build_modes()),
@@ -326,16 +334,92 @@ impl AcpServer {
     }
 
     // ── Handler: session/load (and session/resume) ───────────────────────
-    // NOTE: session/load is disabled — it requires re-creating AgentLoop
-    // which has the same deadlock issue. Will be addressed later.
+    //
+    // Loads a historical session's messages into the running AgentLoop via
+    // `AgentCommand::SetMessages`. The AgentLoop itself is pre-created (one
+    // per process), so this injects the saved conversation into the current
+    // loop rather than spawning a new one (which would deadlock).
+    //
+    // Limitation: if no session is active yet (session/new not called), we
+    // create the session first using the pre-created agent_handle, then
+    // inject the historical messages.
 
     async fn handle_session_load(
         &mut self,
-        _params: Option<Value>,
+        params: Option<Value>,
     ) -> Result<Value, AcpError> {
-        Err(AcpError::Protocol(
-            "session/load is not yet supported in ACP mode".into(),
-        ))
+        let load_params: LoadSessionParams = params
+            .map(|p| serde_json::from_value(p))
+            .transpose()?
+            .ok_or_else(|| AcpError::Protocol("session/load requires params".into()))?;
+
+        let session_mgr = self
+            .session_manager
+            .get_or_insert_with(|| SessionManager::new(&self.working_dir));
+
+        // Load the saved session from disk.
+        let target_id = SessionId::from_string(load_params.session_id.clone());
+        let saved = session_mgr.load(&target_id).map_err(|e| {
+            AcpError::SessionNotFound(format!(
+                "session {} not found: {}",
+                load_params.session_id, e
+            ))
+        })?;
+
+        // If no session is active, create one first using the pre-created handle.
+        if self.state != ServerState::Active {
+            if self.state != ServerState::Ready {
+                return Err(AcpError::Protocol(
+                    "not ready (call initialize first)".into(),
+                ));
+            }
+
+            let handle = self
+                .agent_handle
+                .take()
+                .ok_or_else(|| AcpError::Internal("agent_handle already consumed".into()))?;
+
+            self.session = Some(ActiveSession {
+                session_id: load_params.session_id.clone(),
+                handle,
+                pending_prompt_id: None,
+                pending_permission_id: None,
+                next_request_id: 1,
+            });
+            self.state = ServerState::Active;
+        }
+
+        let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
+
+        // Update the session_id to match the loaded session.
+        session.session_id = load_params.session_id.clone();
+
+        // Inject historical messages into the agent loop.
+        session
+            .handle
+            .cmd_tx
+            .send(AgentCommand::SetMessages(saved.messages))
+            .map_err(|_| AcpError::ChannelClosed)?;
+
+        eprintln!(
+            "[acp] session/load: loaded session {} ({} messages)",
+            load_params.session_id,
+            saved.name,
+        );
+
+        // Send available commands.
+        let commands = self.build_available_commands();
+        if !commands.is_empty() {
+            let update = SessionUpdate::AvailableCommandsUpdate { commands };
+            self.send_session_update(update).await?;
+        }
+
+        let result = NewSessionResult {
+            session_id: load_params.session_id,
+            modes: Some(build_modes()),
+            config_options: Some(build_config_options()),
+        };
+        serde_json::to_value(result).map_err(AcpError::Json)
     }
 
     // ── Handler: session/list ────────────────────────────────────────────
@@ -689,6 +773,51 @@ impl AcpServer {
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
+
+    /// Build the list of available slash commands from built-in commands
+    /// and user-installed skills.
+    fn build_available_commands(&self) -> Vec<AcpCommand> {
+        let mut commands = Vec::new();
+
+        // Built-in commands.
+        let builtins: &[(&str, &str)] = &[
+            ("compact", "Compress conversation context"),
+            ("clear", "Clear conversation history"),
+            ("help", "Show available commands"),
+            ("init", "Initialize CLAUDE.md for this project"),
+            ("config", "Open settings"),
+            ("model", "Switch AI model"),
+            ("cost", "Show token usage and cost"),
+            ("memory", "Show or manage memory files"),
+            ("context", "Show context budget breakdown"),
+            ("resume", "Resume a previous session"),
+            ("cd", "Change working directory"),
+            ("background", "Run a task in the background"),
+        ];
+
+        for (id, desc) in builtins {
+            commands.push(AcpCommand {
+                name: format!("/{}", id),
+                description: desc.to_string(),
+                argument_hint: None,
+            });
+        }
+
+        // User-installed skills (from SkillRegistry).
+        if let Some(session) = &self.session {
+            if let Ok(registry) = session.handle.skill_registry.read() {
+                for skill in registry.user_invocable() {
+                    commands.push(AcpCommand {
+                        name: format!("/{}", skill.name),
+                        description: skill.description.clone(),
+                        argument_hint: skill.argument_hint.clone(),
+                    });
+                }
+            }
+        }
+
+        commands
+    }
 
     /// Send a `session/update` notification to the client.
     async fn send_session_update(&mut self, update: SessionUpdate) -> Result<(), AcpError> {
