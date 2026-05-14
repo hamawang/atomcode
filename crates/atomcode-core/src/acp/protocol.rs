@@ -351,7 +351,7 @@ pub enum SessionUpdate {
     },
     #[serde(rename_all = "camelCase")]
     AvailableCommandsUpdate {
-        commands: Vec<AcpCommand>,
+        available_commands: Vec<AcpCommand>,
     },
 }
 

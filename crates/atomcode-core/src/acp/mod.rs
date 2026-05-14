@@ -321,7 +321,7 @@ impl AcpServer {
         // slash-command autocomplete in the UI.
         let commands = self.build_available_commands();
         if !commands.is_empty() {
-            let update = SessionUpdate::AvailableCommandsUpdate { commands };
+            let update = SessionUpdate::AvailableCommandsUpdate { available_commands: commands };
             self.send_session_update(update).await?;
         }
 
@@ -410,7 +410,7 @@ impl AcpServer {
         // Send available commands.
         let commands = self.build_available_commands();
         if !commands.is_empty() {
-            let update = SessionUpdate::AvailableCommandsUpdate { commands };
+            let update = SessionUpdate::AvailableCommandsUpdate { available_commands: commands };
             self.send_session_update(update).await?;
         }
 
