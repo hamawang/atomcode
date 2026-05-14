@@ -320,7 +320,7 @@ impl AcpServer {
         let result = NewSessionResult {
             session_id,
             modes: Some(build_modes()),
-            config_options: None,
+            config_options: Some(build_config_options()),
         };
         serde_json::to_value(result).map_err(AcpError::Json)
     }
@@ -439,7 +439,7 @@ impl AcpServer {
             .transpose()?
             .ok_or_else(|| AcpError::Protocol("session/set_mode requires params".into()))?;
 
-        let plan_mode = mode_params.mode_slug == "plan";
+        let plan_mode = mode_params.mode_id == "plan";
 
         session
             .handle
@@ -447,7 +447,7 @@ impl AcpServer {
             .send(AgentCommand::SetPlanMode(plan_mode))
             .map_err(|_| AcpError::ChannelClosed)?;
 
-        Ok(serde_json::json!({ "modeSlug": mode_params.mode_slug }))
+        Ok(serde_json::json!({ "currentModeId": mode_params.mode_id }))
     }
 
     // ── Handler: session/set_config_option ────────────────────────────────
@@ -461,15 +461,26 @@ impl AcpServer {
             .as_ref()
             .ok_or(AcpError::NoActiveSession)?;
 
-        // Placeholder — config option changes are not yet wired.
-        let _cfg_params: SetConfigOptionParams = params
+        let cfg_params: SetConfigOptionParams = params
             .map(|p| serde_json::from_value(p))
             .transpose()?
             .ok_or_else(|| {
                 AcpError::Protocol("session/set_config_option requires params".into())
             })?;
 
-        Ok(Value::Object(serde_json::Map::new()))
+        // TODO: wire config changes to agent loop (e.g. model switch).
+        // For now, reflect the value back in the updated config options.
+        let mut options = build_config_options();
+        for opt in &mut options {
+            if opt.id == cfg_params.config_id {
+                opt.current_value = match &cfg_params.value {
+                    ConfigOptionValue::String(s) => s.clone(),
+                    ConfigOptionValue::Bool(b) => b.to_string(),
+                };
+            }
+        }
+
+        Ok(serde_json::json!({ "configOptions": options }))
     }
 
     // ── Handler: session/cancel (notification) ───────────────────────────
@@ -733,20 +744,43 @@ impl AcpServer {
 /// Build the default mode set (code + plan).
 fn build_modes() -> Modes {
     Modes {
-        available: vec![
+        available_modes: vec![
             Mode {
-                slug: "code".into(),
+                id: "code".into(),
                 name: "Code".into(),
                 description: Some("Normal coding mode — read, write, and execute.".into()),
             },
             Mode {
-                slug: "plan".into(),
+                id: "plan".into(),
                 name: "Plan".into(),
                 description: Some(
                     "Read-only exploration mode — no file edits or commands.".into(),
                 ),
             },
         ],
-        current: "code".into(),
+        current_mode_id: "code".into(),
     }
+}
+
+/// Build the default config options (model selector).
+fn build_config_options() -> Vec<ConfigOption> {
+    vec![ConfigOption {
+        id: "model".into(),
+        name: "Model".into(),
+        option_type: "select".into(),
+        category: Some("General".into()),
+        options: Some(vec![
+            ConfigSelectOption {
+                value: "claude-sonnet-4-20250514".into(),
+                name: "Claude Sonnet 4".into(),
+                description: Some("Balanced speed and capability.".into()),
+            },
+            ConfigSelectOption {
+                value: "claude-opus-4-20250514".into(),
+                name: "Claude Opus 4".into(),
+                description: Some("Most capable model.".into()),
+            },
+        ]),
+        current_value: "claude-sonnet-4-20250514".into(),
+    }]
 }

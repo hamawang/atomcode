@@ -215,14 +215,14 @@ pub struct LoadSessionParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Modes {
-    pub available: Vec<Mode>,
-    pub current: String,
+    pub available_modes: Vec<Mode>,
+    pub current_mode_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Mode {
-    pub slug: String,
+    pub id: String,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -231,11 +231,24 @@ pub struct Mode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigOption {
+    pub id: String,
     pub name: String,
-    pub label: String,
+    #[serde(rename = "type")]
+    pub option_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<ConfigSelectOption>>,
+    pub current_value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigSelectOption {
+    pub value: String,
+    pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    pub value: ConfigOptionValue,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -329,12 +342,12 @@ pub enum SessionUpdate {
     },
     #[serde(rename_all = "camelCase")]
     CurrentModeUpdate {
-        mode_slug: String,
+        current_mode_id: String,
     },
     #[serde(rename_all = "camelCase")]
     ConfigOptionUpdate {
-        name: String,
-        value: ConfigOptionValue,
+        config_id: String,
+        current_value: String,
     },
     #[serde(rename_all = "camelCase")]
     AvailableCommandsUpdate {
@@ -520,14 +533,14 @@ pub enum PermissionOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct SetModeParams {
     pub session_id: String,
-    pub mode_slug: String,
+    pub mode_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetConfigOptionParams {
     pub session_id: String,
-    pub name: String,
+    pub config_id: String,
     pub value: ConfigOptionValue,
 }
 
