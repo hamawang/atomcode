@@ -60,11 +60,12 @@ fn parse_jsonrpc_response() {
 #[test]
 fn serialize_session_update_text() {
     let update = SessionUpdate::AgentMessageChunk {
-        text: "hello world".into(),
+        content: vec![ContentBlock::Text { text: "hello world".into() }],
     };
     let v = serde_json::to_value(&update).unwrap();
     assert_eq!(v["sessionUpdate"], "agent_message_chunk");
-    assert_eq!(v["text"], "hello world");
+    assert_eq!(v["content"][0]["type"], "text");
+    assert_eq!(v["content"][0]["text"], "hello world");
 }
 
 #[test]

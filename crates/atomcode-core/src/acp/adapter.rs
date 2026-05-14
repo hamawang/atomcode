@@ -7,7 +7,8 @@
 use serde_json::Value;
 
 use super::protocol::{
-    PermissionOption, PermissionOptionKind, PermissionOutcome, SessionUpdate, ToolKind, ToolStatus,
+    ContentBlock, PermissionOption, PermissionOptionKind, PermissionOutcome, SessionUpdate,
+    ToolKind, ToolStatus,
 };
 
 // ── Text / reasoning deltas ────────────────────────────────────────────────
@@ -15,14 +16,16 @@ use super::protocol::{
 /// Map a text output delta to an `AgentMessageChunk`.
 pub fn map_text_delta(text: &str) -> SessionUpdate {
     SessionUpdate::AgentMessageChunk {
-        text: text.to_owned(),
+        content: vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
     }
 }
 
 /// Map a reasoning / thinking delta to an `AgentThoughtChunk`.
 pub fn map_reasoning_delta(thought: &str) -> SessionUpdate {
     SessionUpdate::AgentThoughtChunk {
-        text: thought.to_owned(),
+        thought: thought.to_owned(),
     }
 }
 
