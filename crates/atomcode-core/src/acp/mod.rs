@@ -685,6 +685,12 @@ impl AcpServer {
             } => {
                 let update = adapter::map_tool_result(&call_id, &output, success);
                 self.send_session_update(update).await?;
+                // Send a zero-width text chunk so Happy resets its idle timeout
+                // instead of emitting idle immediately after completeToolCall.
+                // Without this, Happy considers the turn ended too early when
+                // there is more text output after the tool call.
+                let keepalive = adapter::map_text_delta("");
+                self.send_session_update(keepalive).await?;
             }
 
             AgentEvent::ApprovalNeeded {
