@@ -45,6 +45,7 @@ pub struct ProviderConfig {
     pub reasoning_history: Option<String>,
     /// Whether extended thinking is enabled for this provider.
     /// For Claude: sends `thinking.type = "enabled"` in request body.
+    /// For Gemini: sends `thinkingType = "enabled"` in generationConfig.
     /// Default: not set (thinking disabled).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_enabled: Option<bool>,

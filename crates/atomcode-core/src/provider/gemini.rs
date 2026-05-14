@@ -1,6 +1,6 @@
 use std::pin::Pin;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use futures::stream::StreamExt;
 use futures::Stream;
@@ -14,7 +14,7 @@ use crate::stream::StreamEvent;
 use crate::tool::{ToolCall, ToolDef};
 
 use super::retry::RetryPolicy;
-use super::LlmProvider;
+use super::{LlmProvider, ReasoningPolicy};
 
 pub struct GeminiProvider {
     client: Client,
@@ -22,16 +22,33 @@ pub struct GeminiProvider {
     api_key: String,
     base_url: String,
     max_tokens: Option<i32>,
+    reasoning_history_override: Option<ReasoningPolicy>,
     config: ProviderConfig,
 }
 
 impl GeminiProvider {
     pub fn new(config: &ProviderConfig) -> Result<Self> {
-        let api_key = match &config.api_key {
-            Some(k) if !k.trim().is_empty() => k.clone(),
-            _ => anyhow::bail!("API key required for Gemini provider"),
+        let api_key_raw = config
+            .api_key
+            .clone()
+            .context("Gemini provider requires an api_key")?;
+        let api_key = api_key_raw.trim().to_string();
+        if api_key.is_empty() {
+            anyhow::bail!("Gemini provider requires an api_key (provided key was empty or whitespace-only)");
+        }
+        let reasoning_history_override = match config.reasoning_history.as_deref() {
+            None => None,
+            Some(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "include" => Some(ReasoningPolicy::Include),
+                "exclude" => Some(ReasoningPolicy::Exclude),
+                other => anyhow::bail!(
+                    "Invalid `reasoning_history` value {:?} for provider type '{}' — \
+                     expected \"include\" or \"exclude\" (unset = use auto-detect)",
+                    other,
+                    config.provider_type,
+                ),
+            },
         };
-
         let base_url = config
             .base_url
             .clone()
@@ -47,31 +64,44 @@ impl GeminiProvider {
             api_key,
             base_url,
             max_tokens: config.max_tokens.map(|m| m as i32),
+            reasoning_history_override,
             config: config.clone(),
         })
     }
 
     fn build_url(&self) -> String {
-        let url = if self.base_url.contains(":generateContent")
+        // If base_url already contains a :generateContent / :streamGenerateContent
+        // action, use it as-is (user-provided full endpoint).
+        let base = if self.base_url.contains(":generateContent")
             || self.base_url.contains(":streamGenerateContent")
         {
-            self.base_url.clone()
+            let trimmed = self.base_url.trim_end_matches('/');
+            // Strip any existing action so we can re-add :streamGenerateContent
+            if let Some(pos) = trimmed.rfind(":generateContent") {
+                trimmed[..pos].to_string()
+            } else if let Some(pos) = trimmed.rfind(":streamGenerateContent") {
+                trimmed[..pos].to_string()
+            } else {
+                trimmed.to_string()
+            }
         } else if self.base_url.contains("/models/") {
-            format!(
-                "{}:streamGenerateContent",
-                self.base_url.trim_end_matches('/')
-            )
+            // base_url already has /models/<model> — just append the action
+            self.base_url.trim_end_matches('/').to_string()
         } else {
+            // Default: <base>/v1beta/models/<model>
             format!(
-                "{}/v1beta/models/{}:streamGenerateContent",
+                "{}/v1beta/models/{}",
                 self.base_url.trim_end_matches('/'),
                 self.model
             )
         };
-        if url.contains('?') {
-            format!("{}&key={}", url, self.api_key)
+
+        // Gemini SSE streaming requires :streamGenerateContent?alt=sse
+        // Without alt=sse, the endpoint returns a JSON array, not SSE format.
+        if base.contains('?') {
+            format!("{}:streamGenerateContent&alt=sse", base)
         } else {
-            format!("{}?key={}", url, self.api_key)
+            format!("{}:streamGenerateContent?alt=sse", base)
         }
     }
 
@@ -115,7 +145,9 @@ impl GeminiProvider {
                 } => {
                     let mut parts = Vec::new();
                     if let Some(rc) = reasoning_content.as_ref().filter(|s| !s.is_empty()) {
-                        parts.push(json!({"text": rc}));
+                        // Gemini thinking models use {"thought": true, "text": "..."}
+                        // for thought parts, not plain text parts.
+                        parts.push(json!({"thought": true, "text": rc}));
                     }
                     if let Some(t) = text.as_ref().filter(|s| !s.is_empty()) {
                         parts.push(json!({"text": t}));
@@ -174,7 +206,10 @@ impl GeminiProvider {
                     let tool_name = call_id_to_name
                         .get(&r.call_id)
                         .cloned()
-                        .unwrap_or_else(|| "tool_result".to_string());
+                        .unwrap_or_else(|| {
+                            eprintln!("WARN: tool name not found for call_id={}, using call_id as fallback", r.call_id);
+                            r.call_id.clone()
+                        });
                     contents.push(json!({
                         "role": "user",
                         "parts": [{
@@ -269,18 +304,25 @@ impl GeminiProvider {
             }
         }
 
-        // Thinking config
+        // Thinking config — must be nested inside generationConfig.thinkingConfig
+        // per Gemini REST API spec:
+        //   generationConfig.thinkingConfig.thinkingType = "enabled" | "disabled"
+        //   generationConfig.thinkingConfig.thinkingBudget = <int>
         if let Some(thinking_enabled) = self.config.thinking_enabled {
+            let mut thinking_config = serde_json::Map::new();
             if thinking_enabled {
-                generation_config.insert("thinkingType".to_string(), json!("enabled"));
+                thinking_config.insert("thinkingType".to_string(), json!("enabled"));
                 if let Some(budget) = self.config.thinking_budget {
-                    generation_config.insert("thinkingBudget".to_string(), json!(budget as i32));
+                    thinking_config.insert("thinkingBudget".to_string(), json!(budget as i32));
                 }
+            } else {
+                thinking_config.insert("thinkingType".to_string(), json!("disabled"));
             }
+            generation_config.insert("thinkingConfig".to_string(), json!(thinking_config));
         }
 
         // Response modalities — only restrict when thinking is enabled
-        if generation_config.contains_key("thinkingType") {
+        if generation_config.contains_key("thinkingConfig") {
             generation_config.insert("responseModalities".to_string(), json!(["text"]));
         }
 
@@ -326,6 +368,7 @@ impl GeminiProvider {
 
 #[derive(Deserialize)]
 #[allow(dead_code)]
+#[serde(rename_all = "camelCase")]
 struct GeminiSSE {
     candidates: Option<Vec<GeminiCandidate>>,
     #[serde(default)]
@@ -334,6 +377,7 @@ struct GeminiSSE {
 
 #[derive(Deserialize)]
 #[allow(dead_code)]
+#[serde(rename_all = "camelCase")]
 struct GeminiCandidate {
     #[serde(default)]
     content: Option<GeminiContent>,
@@ -345,6 +389,7 @@ struct GeminiCandidate {
 
 #[derive(Deserialize)]
 #[allow(dead_code)]
+#[serde(rename_all = "camelCase")]
 struct GeminiContent {
     #[serde(default)]
     role: Option<String>,
@@ -354,6 +399,7 @@ struct GeminiContent {
 
 #[derive(Deserialize)]
 #[allow(dead_code)]
+#[serde(rename_all = "camelCase")]
 struct GeminiUsage {
     #[serde(default)]
     prompt_token_count: usize,
@@ -377,8 +423,8 @@ impl LlmProvider for GeminiProvider {
             .client
             .post(&url)
             .header("Content-Type", "application/json")
+            .header("x-goog-api-key", &self.api_key)
             .json(&body);
-
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
 
         tokio::spawn(async move {
@@ -386,10 +432,7 @@ impl LlmProvider for GeminiProvider {
             let response = match crate::provider::retry::send_with_retry(request, &policy).await {
                 Ok(resp) => resp,
                 Err(e) => {
-                    let _ = tx.send(Err(anyhow::anyhow!(
-                        "Connection failed: {}",
-                        e
-                    )));
+                    let _ = tx.send(Ok(StreamEvent::Error(format!("Connection failed: {}", e))));
                     return;
                 }
             };
@@ -397,257 +440,273 @@ impl LlmProvider for GeminiProvider {
             if !response.status().is_success() {
                 let status = response.status();
                 let body = response.text().await.unwrap_or_default();
-                let _ = tx.send(Err(anyhow::anyhow!(
+                let _ = tx.send(Ok(StreamEvent::Error(format!(
                     "Gemini API error ({}): {}",
-                    status,
-                    body
-                )));
+                    status, body
+                ))));
                 return;
             }
 
-            let mut stream = response.bytes_stream();
-            // Persistent SSE buffer — accumulates partial data across HTTP chunk boundaries.
-            // A single SSE JSON object may be split across multiple chunks.
-            let mut sse_buffer = String::new();
-            const SSE_BUFFER_MAX: usize = 512 * 1024; // 512KB safety cap
-            let mut in_tool_call = false;
-            let mut current_tool_name: Option<String> = None;
-            let mut current_tool_args = String::new();
-            let mut current_tool_args_json = String::new();
-            let mut current_tool_id: Option<String> = None;
+            let mut byte_stream = response.bytes_stream();
+            let mut byte_buffer: Vec<u8> = Vec::with_capacity(4096);
+            let mut buffer = String::new();
+            let mut tool_calls: Vec<(String, String, String)> = Vec::new();
             let mut last_usage: Option<GeminiUsage> = None;
+            let mut saw_data_line = false;
+            let mut saw_valid_chunk = false;
+            let mut invalid_chunk_samples: Vec<String> = Vec::new();
 
-            while let Some(chunk_result) = stream.next().await {
-                let chunk = match chunk_result {
-                    Ok(bytes) => bytes,
-                    Err(e) => {
-                        let _ = tx.send(Err(anyhow::anyhow!("Stream error: {}", e)));
-                        break;
+            loop {
+                let chunk = match tokio::time::timeout(
+                    std::time::Duration::from_secs(120),
+                    byte_stream.next(),
+                )
+                .await
+                {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => break,
+                    Err(_) => {
+                        let _ = tx.send(Ok(StreamEvent::Error(
+                            "Stream timeout: no data received for 120 seconds".to_string(),
+                        )));
+                        return;
                     }
                 };
 
-                let text = match String::from_utf8(chunk.to_vec()) {
-                    Ok(t) => t,
-                    Err(_) => continue,
-                };
-
-                // SSE buffer: accumulate partial data across chunk boundaries.
-                sse_buffer.push_str(&text);
-
-                // Safety cap: prevent unbounded memory growth from malformed SSE (no newline).
-                if sse_buffer.len() > SSE_BUFFER_MAX {
-                    sse_buffer.clear();
-                    let _ = tx.send(Err(anyhow::anyhow!(
-                        "SSE buffer overflow (>{}) — dropping stream",
-                        SSE_BUFFER_MAX
-                    )));
-                    break;
+                match chunk {
+                    Ok(bytes) => {
+                        // Fix #1: extend byte_buffer, don't replace
+                        byte_buffer.extend_from_slice(&bytes);
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Ok(StreamEvent::Error(e.to_string())));
+                        return;
+                    }
                 }
 
-                // Process complete SSE lines from the buffer
-                while let Some(newline_pos) = sse_buffer.find('\n') {
-                    let line = sse_buffer[..newline_pos].to_string();
-                    sse_buffer = sse_buffer[newline_pos + 1..].to_string();
-                    if !line.starts_with("data: ") {
-                        continue;
+                // Convert bytes to string, preserving incomplete UTF-8 sequences
+                let text = match String::from_utf8(byte_buffer.clone()) {
+                    Ok(s) => {
+                        byte_buffer.clear();
+                        s
                     }
-                    let json_str = &line[6..];
-                    let trimmed = json_str.trim();
-                    if trimmed.is_empty() || trimmed == "{}" {
+                    Err(e) => {
+                        let valid_len = e.utf8_error().valid_up_to();
+                        if valid_len == 0 {
+                            // No valid UTF-8 yet, wait for more bytes
+                            continue;
+                        }
+                        let valid = String::from_utf8_lossy(&byte_buffer[..valid_len]).to_string();
+                        byte_buffer = byte_buffer[valid_len..].to_vec();
+                        valid
+                    }
+                };
+
+                buffer.push_str(&text);
+
+                // Gemini SSE lines may start with "data: " or be raw JSON
+                while let Some(pos) = buffer.find('\n') {
+                    let line = buffer[..pos].trim().to_string();
+                    buffer = buffer[pos + 1..].to_string();
+
+                    if line.is_empty() {
                         continue;
                     }
 
-                    let parsed: Result<GeminiSSE, _> = serde_json::from_str(trimmed);
-                    let sse = match parsed {
-                        Ok(s) => s,
-                        Err(_) => continue,
+                    saw_data_line = true;
+
+                    // Strip SSE "data: " prefix if present
+                    let json_str = if let Some(stripped) = line.strip_prefix("data:") {
+                        stripped.trim()
+                    } else {
+                        &line
                     };
 
-                    // Capture usage metadata
-                    if let Some(usage) = sse.usage_metadata {
-                        last_usage = Some(usage);
-                        continue;
-                    }
-
-                    let candidates = match sse.candidates {
-                        Some(c) => c,
-                        None => continue,
-                    };
-
-                    for candidate in candidates {
-                        if let Some(finish_reason) = candidate.finish_reason {
-                            if finish_reason == "STOP" {
-                                // Normal completion — flush any pending tool call
-                                if in_tool_call {
-                                    if let Some(id) = current_tool_id.clone() {
-                                        let _ = tx.send(Ok(StreamEvent::ToolCallDelta(
-                                            current_tool_args.clone(),
-                                        )));
-                                        let _ = tx.send(Ok(StreamEvent::ToolCallDone(
-                                            ToolCall {
-                                                id,
-                                                name: current_tool_name
-                                                    .clone()
-                                                    .unwrap_or_default(),
-                                                arguments: current_tool_args.clone(),
-                                            },
-                                        )));
-                                    }
-                                    in_tool_call = false;
-                                }
-
-                                // Send usage
-                                if let Some(ref usage) = last_usage {
-                                    let _ = tx.send(Ok(StreamEvent::Usage(
-                                        crate::stream::TokenUsage {
-                                            prompt_tokens: usage.prompt_token_count,
-                                            completion_tokens: usage.candidates_token_count,
-                                            cached_tokens: 0,
-                                        },
-                                    )));
-                                }
-
-                                let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
-                                return;
-                            }
-
-                            if finish_reason == "MAX_TOKENS" {
-                                // Truncated — flush pending tool call, report truncation
-                                if in_tool_call {
-                                    if let Some(id) = current_tool_id.clone() {
-                                        let _ = tx.send(Ok(StreamEvent::ToolCallDelta(
-                                            current_tool_args.clone(),
-                                        )));
-                                        let _ = tx.send(Ok(StreamEvent::ToolCallDone(
-                                            ToolCall {
-                                                id,
-                                                name: current_tool_name
-                                                    .clone()
-                                                    .unwrap_or_default(),
-                                                arguments: current_tool_args.clone(),
-                                            },
-                                        )));
-                                    }
-                                }
-
-                                if let Some(ref usage) = last_usage {
-                                    let _ = tx.send(Ok(StreamEvent::Usage(
-                                        crate::stream::TokenUsage {
-                                            prompt_tokens: usage.prompt_token_count,
-                                            completion_tokens: usage.candidates_token_count,
-                                            cached_tokens: 0,
-                                        },
-                                    )));
-                                }
-
-                                let _ = tx.send(Ok(StreamEvent::Done { truncated: true }));
-                                return;
-                            }
-
-                            // SAFETY, RECITATION, BLOCKLIST, OTHER — report as error
-                            let _ = tx.send(Err(anyhow::anyhow!(
-                                "Gemini blocked response: finish_reason={}",
-                                finish_reason
+                    // Handle [DONE] sentinel — flush tool_calls, emit usage, and exit.
+                    if json_str == "[DONE]" {
+                        // Flush any pending tool calls that weren't emitted by a finish_reason.
+                        for (id, name, args) in &tool_calls {
+                            let _ = tx.send(Ok(StreamEvent::ToolCallDone(
+                                ToolCall {
+                                    id: id.clone(),
+                                    name: name.clone(),
+                                    arguments: args.clone(),
+                                },
                             )));
-                            return;
+                        }
+                        tool_calls.clear();
+                        if let Some(usage) = last_usage.take() {
+                            let _ = tx.send(Ok(StreamEvent::Usage(
+                                crate::stream::TokenUsage {
+                                    prompt_tokens: usage.prompt_token_count,
+                                    completion_tokens: usage.candidates_token_count,
+                                    cached_tokens: 0,
+                                },
+                            )));
+                        }
+                        let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
+                        return;
+                    }
+
+                    if let Ok(sse) = serde_json::from_str::<GeminiSSE>(json_str) {
+                        saw_valid_chunk = true;
+
+                        // Track usage_metadata from any SSE chunk
+                        if let Some(usage) = sse.usage_metadata {
+                            last_usage = Some(usage);
                         }
 
-                        if let Some(content) = candidate.content {
-                            if let Some(parts) = content.parts {
-                                for part in parts {
-                                    if let Some(text_val) = part.get("text").and_then(|t| t.as_str()) {
-                                        // If we were in a tool call and now see text, flush it
-                                        if in_tool_call {
-                                            if let Some(ref id) = current_tool_id {
-                                                let _ = tx.send(Ok(StreamEvent::ToolCallDelta(
-                                                    current_tool_args.clone(),
-                                                )));
+                        if let Some(candidates) = sse.candidates {
+                            for candidate in candidates {
+                                if let Some(content) = candidate.content {
+                                    if let Some(parts) = content.parts {
+                                        for part in parts {
+                                            // thought part (Gemini thinking models)
+                                            if part.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                                if let Some(text_val) = part.get("text").and_then(|v| v.as_str()) {
+                                                    if !text_val.is_empty() {
+                                                        let _ = tx.send(Ok(StreamEvent::Reasoning(text_val.to_string())));
+                                                    }
+                                                }
+                                            // text part
+                                            } else if let Some(text_val) = part.get("text").and_then(|v| v.as_str()) {
+                                                if !text_val.is_empty() {
+                                                    let _ = tx.send(Ok(StreamEvent::Delta(text_val.to_string())));
+                                                }
+                                            }
+                                            // functionCall part
+                                            if let Some(fc) = part.get("functionCall") {
+                                                let name = fc.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+                                                let id = fc.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+                                                let args_raw = fc.get("args").map(|a| a.to_string()).unwrap_or_default();
+                                                let args = repair_tool_args(&args_raw);
+
+                                                let tool_id = if id.is_empty() {
+                                                    format!("fc_{}", tool_calls.len())
+                                                } else {
+                                                    id
+                                                };
+
+                                                let _ = tx.send(Ok(StreamEvent::ToolCallStart {
+                                                    id: tool_id.clone(),
+                                                    name: name.clone(),
+                                                }));
+                                                // Gemini delivers the full args in one shot
+                                                // (no incremental streaming). Send the complete
+                                                // args via ToolCallDelta so TurnRunner can build
+                                                // the argument string incrementally — but since
+                                                // this is the *only* delta, the buffer ends up
+                                                // with exactly the right content.
+                                                if !args.is_empty() {
+                                                    let _ = tx.send(Ok(StreamEvent::ToolCallDelta(args.clone())));
+                                                }
+                                                // ToolCallDone carries the same final args.
+                                                // TurnRunner replaces the buffer with this value,
+                                                // so the double-send does NOT cause duplication.
+                                                tool_calls.push((tool_id, name, args));
+                                            } // close if let Some(fc)
+                                        } // close for part in parts
+                                    } // close if let Some(parts)
+                                } // close if let Some(content)
+
+                                if let Some(ref reason) = candidate.finish_reason {
+                                    // Emit usage before Done
+                                    if let Some(usage) = last_usage.take() {
+                                        let _ = tx.send(Ok(StreamEvent::Usage(
+                                            crate::stream::TokenUsage {
+                                                prompt_tokens: usage.prompt_token_count,
+                                                completion_tokens: usage.candidates_token_count,
+                                                cached_tokens: 0,
+                                            },
+                                        )));
+                                    }
+                                    match reason.as_str() {
+                                        "STOP" | "stop" => {
+                                            // Flush accumulated tool calls before Done.
+                                            // Gemini often sends functionCall parts and finishReason
+                                            // in the same chunk — without this flush, tool calls are
+                                            // collected but never emitted as ToolCallDone events.
+                                            for (id, name, args) in &tool_calls {
                                                 let _ = tx.send(Ok(StreamEvent::ToolCallDone(
                                                     ToolCall {
                                                         id: id.clone(),
-                                                        name: current_tool_name
-                                                            .clone()
-                                                            .unwrap_or_default(),
-                                                        arguments: current_tool_args.clone(),
+                                                        name: name.clone(),
+                                                        arguments: args.clone(),
                                                     },
                                                 )));
                                             }
-                                            in_tool_call = false;
+                                            tool_calls.clear();
+                                            let _ = tx.send(Ok(StreamEvent::Done { truncated: false }));
+                                            return;
                                         }
-
-                                        let _ = tx.send(Ok(StreamEvent::Delta(text_val.to_string())));
-                                    }
-
-                                    if let Some(fc) = part.get("functionCall").or_else(|| part.get("function_call")) {
-                                        // Starting a new tool call or continuing
-                                        if let Some(name) = fc
-                                            .get("name")
-                                            .and_then(|n| n.as_str())
-                                        {
-                                            if !in_tool_call {
-                                                // New tool call
-
-                                                let call_id =
-                                                    format!("gc_{}", uuid::Uuid::new_v4().simple());
-                                                current_tool_id = Some(call_id.clone());
-                                                current_tool_name = Some(name.to_string());
-                                                current_tool_args = String::new();
-                                                current_tool_args_json = String::new();
-                                                in_tool_call = true;
-
-                                                let _ = tx.send(Ok(StreamEvent::ToolCallStart {
-                                                    id: call_id,
-                                                    name: name.to_string(),
-                                                }));
+                                        "MAX_TOKENS" | "max_tokens" => {
+                                            // Flush accumulated tool calls before truncated Done
+                                            for (id, name, args) in &tool_calls {
+                                                let _ = tx.send(Ok(StreamEvent::ToolCallDone(
+                                                    ToolCall {
+                                                        id: id.clone(),
+                                                        name: name.clone(),
+                                                        arguments: args.clone(),
+                                                    },
+                                                )));
                                             }
+                                            tool_calls.clear();
+                                            let _ = tx.send(Ok(StreamEvent::Done { truncated: true }));
+                                            return;
                                         }
-
-                                        // Accumulate args — track only the delta to handle
-                                        // Gemini's streaming where each chunk sends the full
-                                        // JSON object but with progressively more characters.
-                                        if in_tool_call {
-                                            if let Some(args) = fc.get("args") {
-                                                let args_str = args.to_string();
-                                                let new_len = args_str.len();
-                                                let old_len = current_tool_args_json.len();
-                                                if new_len > old_len {
-                                                    let delta = &args_str[old_len..];
-                                                    current_tool_args_json.push_str(delta);
-                                                    current_tool_args = current_tool_args_json.clone();
-                                                    let _ = tx.send(Ok(StreamEvent::ToolCallDelta(
-                                                        current_tool_args.clone(),
-                                                    )));
-                                                }
-                                            }
+                                        _ => {
+                                            // SAFETY, BLOCKLIST, RECITATION, OTHER, or unknown
+                                            let _ = tx.send(Ok(StreamEvent::Error(format!(
+                                                "Gemini blocked/stopped response: finish_reason={}",
+                                                reason
+                                            ))));
+                                            return;
                                         }
                                     }
                                 }
-                            }
-                        }
+                            } // close for candidate in candidates
+                        } // close if let Some(candidates)
+                    } else if invalid_chunk_samples.len() < 3 && !json_str.is_empty() {
+                        invalid_chunk_samples.push(json_str.chars().take(200).collect());
                     }
                 }
-            }
+            } // close loop
 
-            // Flush any pending tool call on stream end
-            if in_tool_call {
-                if let Some(ref id) = current_tool_id {
-                    let _ = tx.send(Ok(StreamEvent::ToolCallDelta(
-                        current_tool_args.clone(),
-                    )));
-                    let _ = tx.send(Ok(StreamEvent::ToolCallDone(
-                        ToolCall {
-                            id: id.clone(),
-                            name: current_tool_name
-                                .clone()
-                                .unwrap_or_default(),
-                            arguments: current_tool_args.clone(),
-                        },
-                    )));
+            // Non-streaming fallback (Fix #2): if buffer has remaining content,
+            // try to parse as a complete JSON response
+            let tail = buffer.trim();
+            if !tail.is_empty() {
+                if let Some(events) = parse_nonstream_response(tail) {
+                    for event in events {
+                        let _ = tx.send(Ok(event));
+                    }
+                    return;
                 }
             }
 
-            // Send usage
-            if let Some(usage) = last_usage {
+            if saw_data_line && !saw_valid_chunk {
+                let detail = if invalid_chunk_samples.is_empty() {
+                    "no chunk could be parsed".to_string()
+                } else {
+                    format!("samples: {}", invalid_chunk_samples.join(" | "))
+                };
+                let _ = tx.send(Ok(StreamEvent::Error(format!(
+                    "Provider returned an unparseable stream ({})",
+                    detail
+                ))));
+                return;
+            }
+
+            if !tail.is_empty() {
+                let _ = tx.send(Ok(StreamEvent::Error(format!(
+                    "Provider returned a non-SSE response AtomCode could not parse: {}",
+                    tail.chars().take(200).collect::<String>()
+                ))));
+                return;
+            }
+
+            // Emit remaining usage if any (for streams with usage_metadata but no finish_reason)
+            if let Some(usage) = last_usage.take() {
                 let _ = tx.send(Ok(StreamEvent::Usage(
                     crate::stream::TokenUsage {
                         prompt_tokens: usage.prompt_token_count,
@@ -667,6 +726,125 @@ impl LlmProvider for GeminiProvider {
 
     fn model_name(&self) -> &str {
         &self.model
+    }
+
+    fn reasoning_history_policy(&self) -> ReasoningPolicy {
+        self.reasoning_history_override.unwrap_or(ReasoningPolicy::Exclude)
+    }
+}
+
+// ── Helper functions ───────────────────────────────────────────────────────────
+
+/// Repair tool call JSON arguments — handle common issues like trailing commas,
+/// markdown code fences, and unbalanced braces.
+fn repair_tool_args(s: &str) -> String {
+    let mut r = s.trim().to_string();
+
+    // Remove markdown code fences
+    if r.starts_with("```") {
+        r = r.lines().skip(1).collect::<Vec<_>>().join("\n");
+    }
+    if r.ends_with("```") {
+        r = r.strip_suffix("```").unwrap_or(&r).trim().to_string();
+    }
+
+    // Remove trailing commas before } or ]
+    loop {
+        let before = r.clone();
+        r = r.replace(",}", "}").replace(",]", "]");
+        if r == before {
+            break;
+        }
+    }
+
+    // Ensure wrapped in braces
+    if !r.starts_with('{') && !r.starts_with('[') {
+        r = format!("{{{}}}", r);
+    }
+
+    // Balance braces
+    let open = r.chars().filter(|c| *c == '{').count();
+    let close = r.chars().filter(|c| *c == '}').count();
+    for _ in 0..open.saturating_sub(close) {
+        r.push('}');
+    }
+
+    r
+}
+
+/// Parse a complete non-streaming Gemini response into StreamEvents.
+/// The response has the same structure as an SSE chunk:
+/// ```json
+/// {"candidates":[{"content":{"parts":[{"text":"..."}],"role":"model"},"finishReason":"STOP"}]}
+/// ```
+fn parse_nonstream_response(body: &str) -> Option<Vec<StreamEvent>> {
+    let sse: GeminiSSE = serde_json::from_str(body).ok()?;
+    let mut events = Vec::new();
+    let mut tool_call_counter: usize = 0;
+
+    if let Some(ref usage) = sse.usage_metadata {
+        events.push(StreamEvent::Usage(crate::stream::TokenUsage {
+            prompt_tokens: usage.prompt_token_count,
+            completion_tokens: usage.candidates_token_count,
+            cached_tokens: 0,
+        }));
+    }
+
+    if let Some(candidates) = &sse.candidates {
+        for candidate in candidates {
+            if let Some(content) = &candidate.content {
+                if let Some(parts) = &content.parts {
+                    for part in parts {
+                        // thought part (Gemini thinking models)
+                        if part.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            if let Some(text_val) = part.get("text").and_then(|v| v.as_str()) {
+                                if !text_val.is_empty() {
+                                    events.push(StreamEvent::Reasoning(text_val.to_string()));
+                                }
+                            }
+                        } else if let Some(text_val) = part.get("text").and_then(|v| v.as_str()) {
+                            if !text_val.is_empty() {
+                                events.push(StreamEvent::Delta(text_val.to_string()));
+                            }
+                        }
+                        if let Some(fc) = part.get("functionCall") {
+                            let name = fc.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+                            let id = fc.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+                            let args_raw = fc.get("args").map(|a| a.to_string()).unwrap_or_default();
+                            let args = repair_tool_args(&args_raw);
+
+                            let tool_id = if id.is_empty() {
+                                format!("fc_{}", tool_call_counter)
+                            } else {
+                                id
+                            };
+                            tool_call_counter += 1;
+
+                            events.push(StreamEvent::ToolCallStart {
+                                id: tool_id.clone(),
+                                name: name.clone(),
+                            });
+                            events.push(StreamEvent::ToolCallDone(ToolCall {
+                                id: tool_id,
+                                name,
+                                arguments: args,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !events.is_empty() {
+        // Don't add a Done — the caller should do that if desired
+        // But we do add Done for consistency if non-streaming response had a candidate
+        if events.iter().any(|e| matches!(e, StreamEvent::Delta(_) | StreamEvent::ToolCallStart{..} | StreamEvent::ToolCallDone(_))) {
+            events.push(StreamEvent::Done { truncated: false });
+        }
+        Some(events)
+    } else {
+        None
     }
 }
 
@@ -737,7 +915,7 @@ mod tests {
         let url = prov.build_url();
         assert_eq!(
             url,
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?key=test-key"
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse"
         );
     }
 
@@ -751,7 +929,7 @@ mod tests {
         let url = prov.build_url();
         assert_eq!(
             url,
-            "https://my-proxy.googleapis.com/v1beta/models/gemini-1.5-pro:streamGenerateContent?key=test-key"
+            "https://my-proxy.googleapis.com/v1beta/models/gemini-1.5-pro:streamGenerateContent?alt=sse"
         );
     }
 
@@ -765,7 +943,7 @@ mod tests {
         let url = prov.build_url();
         assert_eq!(
             url,
-            "https://api.example.com/v1/models/gemini-2.0-flash:generateContent?key=test-key"
+            "https://api.example.com/v1/models/gemini-2.0-flash:streamGenerateContent?alt=sse"
         );
     }
 
@@ -779,7 +957,7 @@ mod tests {
         let url = prov.build_url();
         assert_eq!(
             url,
-            "https://api.example.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?key=test-key"
+            "https://api.example.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse"
         );
     }
 
@@ -793,7 +971,7 @@ mod tests {
         let url = prov.build_url();
         assert_eq!(
             url,
-            "https://api.example.com/v1beta/models/gemini-2.0-flash:generateContent?key=test-key"
+            "https://api.example.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse"
         );
     }
 
@@ -1143,7 +1321,7 @@ mod tests {
         let url = prov.build_url();
         assert_eq!(
             url,
-            "https://api.example.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?key=test-key"
+            "https://api.example.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse"
         );
     }
 
@@ -1157,7 +1335,7 @@ mod tests {
         let url = prov.build_url();
         assert_eq!(
             url,
-            "https://my-proxy.googleapis.com/v1beta/models/gemini-1.5-pro:streamGenerateContent?key=test-key"
+            "https://my-proxy.googleapis.com/v1beta/models/gemini-1.5-pro:streamGenerateContent?alt=sse"
         );
     }
 
@@ -1171,7 +1349,7 @@ mod tests {
         let url = prov.build_url();
         assert_eq!(
             url,
-            "https://custom.api.com/v1/v1beta/models/gemini-2.0-flash:streamGenerateContent?key=test-key"
+            "https://custom.api.com/v1/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse"
         );
     }
 

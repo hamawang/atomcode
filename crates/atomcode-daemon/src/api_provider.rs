@@ -261,8 +261,8 @@ pub(crate) async fn patch_provider(
     if let Some(tt) = req.thinking_type {
         existing.thinking_type = tt;
     }
-    if let Some(tk) = req.thinking_keep {
-        existing.thinking_keep = tk;
+    if let Some(tk_keep) = req.thinking_keep {
+        existing.thinking_keep = tk_keep;
     }
     if let Some(rh) = req.reasoning_history {
         existing.reasoning_history = rh;
