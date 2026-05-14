@@ -396,12 +396,9 @@ pub enum SessionUpdate {
         #[serde(skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
-    #[serde(rename_all = "camelCase")]
     UsageUpdate {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        input_tokens: Option<usize>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        output_tokens: Option<usize>,
+        size: usize,
+        used: usize,
     },
 }
 

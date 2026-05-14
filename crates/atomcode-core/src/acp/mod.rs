@@ -808,8 +808,8 @@ impl AcpServer {
 
             AgentEvent::TokenUsage(usage) => {
                 let update = SessionUpdate::UsageUpdate {
-                    input_tokens: Some(usage.prompt_tokens),
-                    output_tokens: Some(usage.completion_tokens),
+                    size: usage.prompt_tokens + usage.completion_tokens,
+                    used: usage.completion_tokens,
                 };
                 self.send_session_update(update).await?;
             }
