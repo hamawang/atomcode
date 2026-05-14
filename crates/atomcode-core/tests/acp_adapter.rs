@@ -25,11 +25,11 @@ fn tool_started_maps_to_tool_call() {
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "tool_call");
     assert_eq!(json["toolCallId"], "call_1");
-    assert_eq!(json["toolName"], "bash");
-    assert_eq!(json["toolKind"], "native");
-    assert_eq!(json["status"], "running");
-    // input should be parsed JSON
-    assert_eq!(json["input"]["command"], "ls");
+    assert_eq!(json["title"], "bash");
+    assert_eq!(json["kind"], "execute");
+    assert_eq!(json["status"], "in_progress");
+    // rawInput should be parsed JSON
+    assert_eq!(json["rawInput"]["command"], "ls");
 }
 
 #[test]
@@ -37,14 +37,14 @@ fn tool_started_with_invalid_json_uses_raw_string() {
     let update = map_tool_started("call_2", "bash", "not json");
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "tool_call");
-    assert_eq!(json["input"], "not json");
+    assert_eq!(json["rawInput"], "not json");
 }
 
 #[test]
 fn tool_started_mcp_tool() {
     let update = map_tool_started("call_3", "mcp__server__tool", "{}");
     let json = serde_json::to_value(&update).unwrap();
-    assert_eq!(json["toolKind"], "mcp");
+    assert_eq!(json["kind"], "other");
 }
 
 #[test]
@@ -53,8 +53,10 @@ fn tool_output_chunk_maps_to_update() {
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "tool_call_update");
     assert_eq!(json["toolCallId"], "call_1");
-    assert_eq!(json["status"], "running");
-    assert_eq!(json["output"], "partial output");
+    assert_eq!(json["status"], "in_progress");
+    // Content should be an array with one content block
+    assert_eq!(json["content"][0]["type"], "content");
+    assert_eq!(json["content"][0]["content"]["text"], "partial output");
 }
 
 #[test]
@@ -64,8 +66,8 @@ fn tool_result_success_maps_to_completed() {
     assert_eq!(json["sessionUpdate"], "tool_call_update");
     assert_eq!(json["toolCallId"], "call_1");
     assert_eq!(json["status"], "completed");
-    assert_eq!(json["output"], "output text");
-    assert!(json["error"].is_null());
+    assert_eq!(json["content"][0]["type"], "content");
+    assert_eq!(json["content"][0]["content"]["text"], "output text");
 }
 
 #[test]
@@ -74,79 +76,96 @@ fn tool_result_failure_maps_to_failed() {
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "tool_call_update");
     assert_eq!(json["status"], "failed");
-    assert_eq!(json["error"], "error msg");
-    assert!(json["output"].is_null());
+    assert_eq!(json["content"][0]["type"], "content");
+    assert_eq!(json["content"][0]["content"]["text"], "error msg");
 }
 
 #[test]
-fn infer_tool_kind_native_tools() {
-    // All built-in tools should be Native
-    assert_eq!(infer_tool_kind("read_file"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("edit_file"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("bash"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("glob"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("grep"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("create_file"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("write_file"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("search_replace"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("list_directory"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("web_fetch"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("web_search"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("read_tool_output"), ToolKind::Native);
-    assert_eq!(infer_tool_kind("file_dependencies"), ToolKind::Native);
+fn infer_tool_kind_read_tools() {
+    assert_eq!(infer_tool_kind("read_file"), ToolKind::Read);
+    assert_eq!(infer_tool_kind("glob"), ToolKind::Read);
+    assert_eq!(infer_tool_kind("grep"), ToolKind::Read);
+    assert_eq!(infer_tool_kind("list_directory"), ToolKind::Read);
+    assert_eq!(infer_tool_kind("read_tool_output"), ToolKind::Read);
+    assert_eq!(infer_tool_kind("file_dependencies"), ToolKind::Read);
+}
+
+#[test]
+fn infer_tool_kind_edit_tools() {
+    assert_eq!(infer_tool_kind("edit_file"), ToolKind::Edit);
+    assert_eq!(infer_tool_kind("create_file"), ToolKind::Edit);
+    assert_eq!(infer_tool_kind("write_file"), ToolKind::Edit);
+    assert_eq!(infer_tool_kind("search_replace"), ToolKind::Edit);
+}
+
+#[test]
+fn infer_tool_kind_execute_tools() {
+    assert_eq!(infer_tool_kind("bash"), ToolKind::Execute);
+}
+
+#[test]
+fn infer_tool_kind_fetch_tools() {
+    assert_eq!(infer_tool_kind("web_fetch"), ToolKind::Fetch);
+    assert_eq!(infer_tool_kind("web_search"), ToolKind::Fetch);
 }
 
 #[test]
 fn infer_tool_kind_mcp_tools() {
-    assert_eq!(infer_tool_kind("mcp__server__tool"), ToolKind::Mcp);
-    assert_eq!(infer_tool_kind("mcp__chrome-devtools__click"), ToolKind::Mcp);
+    assert_eq!(infer_tool_kind("mcp__server__tool"), ToolKind::Other);
+    assert_eq!(infer_tool_kind("mcp__chrome-devtools__click"), ToolKind::Other);
 }
 
 #[test]
-fn infer_tool_kind_skill_tools() {
-    // skill__ prefix
-    assert_eq!(infer_tool_kind("skill__my_skill"), ToolKind::Skill);
-}
-
-#[test]
-fn infer_tool_kind_unknown_falls_to_native() {
-    // Unknown tools default to Native (built-in is the safe default)
-    assert_eq!(infer_tool_kind("unknown_tool"), ToolKind::Native);
+fn infer_tool_kind_unknown_falls_to_other() {
+    assert_eq!(infer_tool_kind("unknown_tool"), ToolKind::Other);
 }
 
 #[test]
 fn build_permission_options_has_three() {
     let opts = build_permission_options();
     assert_eq!(opts.len(), 3);
-    assert_eq!(opts[0].kind, PermissionOptionKind::Allow);
+    assert_eq!(opts[0].kind, PermissionOptionKind::AllowOnce);
+    assert_eq!(opts[0].option_id, "allow_once");
     assert_eq!(opts[1].kind, PermissionOptionKind::AllowAlways);
-    assert_eq!(opts[2].kind, PermissionOptionKind::Deny);
+    assert_eq!(opts[1].option_id, "allow_always");
+    assert_eq!(opts[2].kind, PermissionOptionKind::RejectOnce);
+    assert_eq!(opts[2].option_id, "reject_once");
 }
 
 #[test]
-fn parse_permission_outcome_allow() {
-    let val = serde_json::json!({ "outcome": "allowed" });
+fn parse_permission_outcome_selected() {
+    let val = serde_json::json!({
+        "outcome": { "outcome": "selected", "optionId": "allow_once" }
+    });
     assert_eq!(
         parse_permission_outcome(&Some(val)),
-        Some(PermissionOutcome::Allowed)
+        Some(PermissionOutcome::Selected {
+            option_id: "allow_once".into()
+        })
     );
 }
 
 #[test]
-fn parse_permission_outcome_deny() {
-    let val = serde_json::json!({ "outcome": "denied" });
+fn parse_permission_outcome_selected_always() {
+    let val = serde_json::json!({
+        "outcome": { "outcome": "selected", "optionId": "allow_always" }
+    });
     assert_eq!(
         parse_permission_outcome(&Some(val)),
-        Some(PermissionOutcome::Denied)
+        Some(PermissionOutcome::Selected {
+            option_id: "allow_always".into()
+        })
     );
 }
 
 #[test]
-fn parse_permission_outcome_always() {
-    let val = serde_json::json!({ "outcome": "allowed_always" });
+fn parse_permission_outcome_cancelled() {
+    let val = serde_json::json!({
+        "outcome": { "outcome": "cancelled" }
+    });
     assert_eq!(
         parse_permission_outcome(&Some(val)),
-        Some(PermissionOutcome::AllowedAlways)
+        Some(PermissionOutcome::Cancelled)
     );
 }
 

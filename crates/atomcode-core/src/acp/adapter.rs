@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::protocol::{
     ContentBlock, PermissionOption, PermissionOptionKind, PermissionOutcome, SessionUpdate,
-    ToolKind, ToolStatus,
+    ToolCallContent, ToolCallStatus, ToolKind,
 };
 
 // ── Text / reasoning deltas ────────────────────────────────────────────────
@@ -19,6 +19,7 @@ pub fn map_text_delta(text: &str) -> SessionUpdate {
         content: ContentBlock::Text {
             text: text.to_owned(),
         },
+        message_id: None,
     }
 }
 
@@ -28,56 +29,71 @@ pub fn map_reasoning_delta(thought: &str) -> SessionUpdate {
         content: ContentBlock::Text {
             text: thought.to_owned(),
         },
+        message_id: None,
     }
 }
 
 // ── Tool lifecycle ─────────────────────────────────────────────────────────
 
-/// Map a tool-use-started event to a `ToolCall` with status `Running`.
+/// Map a tool-use-started event to a `ToolCall` with status `InProgress`.
 ///
 /// `arguments` is the raw JSON string from the model; if it is not valid
 /// JSON it is stored as a plain JSON string value.
 pub fn map_tool_started(id: &str, name: &str, arguments: &str) -> SessionUpdate {
-    let input: Value =
+    let raw_input: Value =
         serde_json::from_str(arguments).unwrap_or_else(|_| Value::String(arguments.to_owned()));
 
     SessionUpdate::ToolCall {
         tool_call_id: id.to_owned(),
-        tool_name: name.to_owned(),
-        tool_kind: infer_tool_kind(name),
-        status: ToolStatus::Running,
-        input,
-        output: None,
-        error: None,
+        title: name.to_owned(),
+        kind: Some(infer_tool_kind(name)),
+        status: Some(ToolCallStatus::InProgress),
+        content: None,
+        locations: None,
+        raw_input: Some(raw_input),
+        raw_output: None,
     }
 }
 
-/// Map a streaming tool-output chunk to a `ToolCallUpdate` (still running).
+/// Map a streaming tool-output chunk to a `ToolCallUpdate` (still in progress).
 pub fn map_tool_output_chunk(call_id: &str, chunk: &str) -> SessionUpdate {
     SessionUpdate::ToolCallUpdate {
         tool_call_id: call_id.to_owned(),
-        status: ToolStatus::Running,
-        output: Some(chunk.to_owned()),
-        error: None,
+        title: None,
+        kind: None,
+        status: Some(ToolCallStatus::InProgress),
+        content: Some(vec![ToolCallContent::Content {
+            content: ContentBlock::Text {
+                text: chunk.to_owned(),
+            },
+        }]),
+        locations: None,
+        raw_input: None,
+        raw_output: None,
     }
 }
 
 /// Map a completed tool result to a `ToolCallUpdate` with final status.
 pub fn map_tool_result(call_id: &str, output: &str, success: bool) -> SessionUpdate {
-    if success {
-        SessionUpdate::ToolCallUpdate {
-            tool_call_id: call_id.to_owned(),
-            status: ToolStatus::Completed,
-            output: Some(output.to_owned()),
-            error: None,
-        }
+    let status = if success {
+        ToolCallStatus::Completed
     } else {
-        SessionUpdate::ToolCallUpdate {
-            tool_call_id: call_id.to_owned(),
-            status: ToolStatus::Failed,
-            output: None,
-            error: Some(output.to_owned()),
-        }
+        ToolCallStatus::Failed
+    };
+
+    SessionUpdate::ToolCallUpdate {
+        tool_call_id: call_id.to_owned(),
+        title: None,
+        kind: None,
+        status: Some(status),
+        content: Some(vec![ToolCallContent::Content {
+            content: ContentBlock::Text {
+                text: output.to_owned(),
+            },
+        }]),
+        locations: None,
+        raw_input: None,
+        raw_output: None,
     }
 }
 
@@ -85,58 +101,61 @@ pub fn map_tool_result(call_id: &str, output: &str, success: bool) -> SessionUpd
 
 /// Infer the [`ToolKind`] from a tool name string.
 ///
-/// - `mcp__*`    → `Mcp`
-/// - `skill__*`  → `Skill`
-/// - everything else → `Native` (built-in tool)
-///
-/// `Computer` is reserved for future computer-use tools and is not
-/// currently inferred from any name.
+/// Mapping (ACP SDK v0.21):
+/// - `read_file`, `glob`, `grep`, `list_directory`, `read_tool_output` → `Read`
+/// - `edit_file`, `create_file`, `write_file`, `search_replace` → `Edit`
+/// - `bash` → `Execute`
+/// - `web_fetch`, `web_search` → `Fetch`
+/// - `mcp__*` → `Other`
+/// - everything else → `Other`
 pub fn infer_tool_kind(tool_name: &str) -> ToolKind {
-    if tool_name.starts_with("mcp__") {
-        ToolKind::Mcp
-    } else if tool_name.starts_with("skill__") {
-        ToolKind::Skill
-    } else {
-        ToolKind::Native
+    match tool_name {
+        "read_file" | "glob" | "grep" | "list_directory" | "read_tool_output"
+        | "file_dependencies" => ToolKind::Read,
+        "edit_file" | "create_file" | "write_file" | "search_replace" => ToolKind::Edit,
+        "bash" => ToolKind::Execute,
+        "web_fetch" | "web_search" => ToolKind::Fetch,
+        name if name.starts_with("mcp__") => ToolKind::Other,
+        _ => ToolKind::Other,
     }
 }
 
 // ── Permission helpers ─────────────────────────────────────────────────────
 
-/// Build the three fixed permission options presented to the user.
+/// Fixed option IDs used when building permission options.
+pub const OPTION_ALLOW_ONCE: &str = "allow_once";
+pub const OPTION_ALLOW_ALWAYS: &str = "allow_always";
+pub const OPTION_REJECT_ONCE: &str = "reject_once";
+
+/// Build the permission options presented to the user.
 pub fn build_permission_options() -> Vec<PermissionOption> {
     vec![
         PermissionOption {
-            kind: PermissionOptionKind::Allow,
-            label: "Allow once".to_owned(),
-            description: Some("Allow this tool call to proceed.".to_owned()),
+            option_id: OPTION_ALLOW_ONCE.to_owned(),
+            name: "Allow once".to_owned(),
+            kind: PermissionOptionKind::AllowOnce,
         },
         PermissionOption {
+            option_id: OPTION_ALLOW_ALWAYS.to_owned(),
+            name: "Allow always".to_owned(),
             kind: PermissionOptionKind::AllowAlways,
-            label: "Allow always".to_owned(),
-            description: Some(
-                "Always allow this tool for the rest of the session.".to_owned(),
-            ),
         },
         PermissionOption {
-            kind: PermissionOptionKind::Deny,
-            label: "Deny".to_owned(),
-            description: Some("Reject this tool call.".to_owned()),
+            option_id: OPTION_REJECT_ONCE.to_owned(),
+            name: "Reject".to_owned(),
+            kind: PermissionOptionKind::RejectOnce,
         },
     ]
 }
 
 /// Parse the client's permission response into a [`PermissionOutcome`].
 ///
-/// Expects a JSON object like `{ "outcome": "allowed" }`.
+/// The SDK sends `{ "outcome": { "outcome": "selected", "optionId": "..." } }`
+/// or `{ "outcome": { "outcome": "cancelled" } }`.
 /// Returns `None` if the input is `None` or cannot be parsed.
 pub fn parse_permission_outcome(result: &Option<Value>) -> Option<PermissionOutcome> {
     let val = result.as_ref()?;
-    let outcome_str = val.get("outcome")?.as_str()?;
-    match outcome_str {
-        "allowed" => Some(PermissionOutcome::Allowed),
-        "denied" => Some(PermissionOutcome::Denied),
-        "allowed_always" => Some(PermissionOutcome::AllowedAlways),
-        _ => None,
-    }
+    // The result object has an `outcome` field containing the tagged enum.
+    let outcome_val = val.get("outcome")?;
+    serde_json::from_value::<PermissionOutcome>(outcome_val.clone()).ok()
 }

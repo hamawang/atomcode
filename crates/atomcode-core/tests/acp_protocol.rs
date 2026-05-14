@@ -61,80 +61,193 @@ fn parse_jsonrpc_response() {
 fn serialize_session_update_text() {
     let update = SessionUpdate::AgentMessageChunk {
         content: ContentBlock::Text { text: "hello world".into() },
+        message_id: None,
     };
     let v = serde_json::to_value(&update).unwrap();
     assert_eq!(v["sessionUpdate"], "agent_message_chunk");
     assert_eq!(v["content"]["type"], "text");
     assert_eq!(v["content"]["text"], "hello world");
+    // message_id is None → should be absent
+    assert!(v.get("messageId").is_none());
 }
 
 #[test]
 fn serialize_session_update_tool_call() {
     let update = SessionUpdate::ToolCall {
         tool_call_id: "tc-1".into(),
-        tool_name: "read_file".into(),
-        tool_kind: ToolKind::Native,
-        status: ToolStatus::Running,
-        input: json!({"path": "/tmp/test.rs"}),
-        output: None,
-        error: None,
+        title: "read_file".into(),
+        kind: Some(ToolKind::Read),
+        status: Some(ToolCallStatus::InProgress),
+        content: None,
+        locations: None,
+        raw_input: Some(json!({"path": "/tmp/test.rs"})),
+        raw_output: None,
     };
     let v = serde_json::to_value(&update).unwrap();
     assert_eq!(v["sessionUpdate"], "tool_call");
     assert_eq!(v["toolCallId"], "tc-1");
-    assert_eq!(v["toolName"], "read_file");
-    assert_eq!(v["toolKind"], "native");
-    assert_eq!(v["status"], "running");
-    assert_eq!(v["input"]["path"], "/tmp/test.rs");
-    // skip_serializing_if: output and error should be absent
-    assert!(v.get("output").is_none());
-    assert!(v.get("error").is_none());
+    assert_eq!(v["title"], "read_file");
+    assert_eq!(v["kind"], "read");
+    assert_eq!(v["status"], "in_progress");
+    assert_eq!(v["rawInput"]["path"], "/tmp/test.rs");
+    // Optional None fields should be absent
+    assert!(v.get("content").is_none());
+    assert!(v.get("locations").is_none());
+    assert!(v.get("rawOutput").is_none());
 }
 
 #[test]
 fn serialize_permission_request() {
     let params = RequestPermissionParams {
-        tool_call_info: ToolCallInfo {
+        session_id: "sess-1".into(),
+        tool_call: PermissionToolCall {
             tool_call_id: "tc-2".into(),
-            tool_name: "bash".into(),
-            tool_input: json!({"command": "ls"}),
-            description: Some("List files".into()),
+            title: Some("bash: List files".into()),
+            kind: Some(ToolKind::Execute),
+            status: Some(ToolCallStatus::Pending),
+            content: None,
+            locations: None,
+            raw_input: Some(json!({"command": "ls"})),
+            raw_output: None,
         },
         options: vec![
             PermissionOption {
-                kind: PermissionOptionKind::Allow,
-                label: "Allow once".into(),
-                description: None,
+                option_id: "allow_once".into(),
+                name: "Allow once".into(),
+                kind: PermissionOptionKind::AllowOnce,
             },
             PermissionOption {
-                kind: PermissionOptionKind::Deny,
-                label: "Deny".into(),
-                description: Some("Block this tool".into()),
+                option_id: "reject_once".into(),
+                name: "Reject".into(),
+                kind: PermissionOptionKind::RejectOnce,
             },
         ],
     };
     let v = serde_json::to_value(&params).unwrap();
-    assert_eq!(v["toolCallInfo"]["toolCallId"], "tc-2");
-    assert_eq!(v["toolCallInfo"]["toolName"], "bash");
-    assert_eq!(v["toolCallInfo"]["description"], "List files");
-    assert_eq!(v["options"][0]["kind"], "allow");
-    assert_eq!(v["options"][0]["label"], "Allow once");
-    assert!(v["options"][0].get("description").is_none());
-    assert_eq!(v["options"][1]["kind"], "deny");
-    assert_eq!(v["options"][1]["description"], "Block this tool");
+    assert_eq!(v["sessionId"], "sess-1");
+    assert_eq!(v["toolCall"]["toolCallId"], "tc-2");
+    assert_eq!(v["toolCall"]["title"], "bash: List files");
+    assert_eq!(v["toolCall"]["kind"], "execute");
+    assert_eq!(v["toolCall"]["status"], "pending");
+    assert_eq!(v["options"][0]["optionId"], "allow_once");
+    assert_eq!(v["options"][0]["name"], "Allow once");
+    assert_eq!(v["options"][0]["kind"], "allow_once");
+    assert_eq!(v["options"][1]["optionId"], "reject_once");
+    assert_eq!(v["options"][1]["kind"], "reject_once");
 }
 
 #[test]
 fn roundtrip_all_tool_kinds() {
     let kinds = vec![
-        ToolKind::Native,
-        ToolKind::Mcp,
-        ToolKind::Skill,
-        ToolKind::Computer,
+        ToolKind::Read,
+        ToolKind::Edit,
+        ToolKind::Delete,
+        ToolKind::Move,
+        ToolKind::Search,
+        ToolKind::Execute,
+        ToolKind::Think,
+        ToolKind::Fetch,
+        ToolKind::Other,
     ];
     for kind in kinds {
         let serialized = serde_json::to_string(&kind).unwrap();
         let deserialized: ToolKind = serde_json::from_str(&serialized).unwrap();
         assert_eq!(kind, deserialized);
     }
+}
+
+#[test]
+fn roundtrip_all_tool_call_statuses() {
+    let statuses = vec![
+        ToolCallStatus::Pending,
+        ToolCallStatus::InProgress,
+        ToolCallStatus::Completed,
+        ToolCallStatus::Failed,
+    ];
+    for status in statuses {
+        let serialized = serde_json::to_string(&status).unwrap();
+        let deserialized: ToolCallStatus = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(status, deserialized);
+    }
+}
+
+#[test]
+fn serialize_permission_outcome_selected() {
+    let outcome = PermissionOutcome::Selected {
+        option_id: "allow_once".into(),
+    };
+    let v = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(v["outcome"], "selected");
+    assert_eq!(v["optionId"], "allow_once");
+}
+
+#[test]
+fn serialize_permission_outcome_cancelled() {
+    let outcome = PermissionOutcome::Cancelled;
+    let v = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(v["outcome"], "cancelled");
+    assert!(v.get("optionId").is_none());
+}
+
+#[test]
+fn deserialize_permission_outcome_selected() {
+    let raw = json!({"outcome": "selected", "optionId": "allow_always"});
+    let outcome: PermissionOutcome = serde_json::from_value(raw).unwrap();
+    assert_eq!(
+        outcome,
+        PermissionOutcome::Selected {
+            option_id: "allow_always".into()
+        }
+    );
+}
+
+#[test]
+fn deserialize_permission_outcome_cancelled() {
+    let raw = json!({"outcome": "cancelled"});
+    let outcome: PermissionOutcome = serde_json::from_value(raw).unwrap();
+    assert_eq!(outcome, PermissionOutcome::Cancelled);
+}
+
+#[test]
+fn serialize_tool_call_content_variants() {
+    // Content variant
+    let content = ToolCallContent::Content {
+        content: ContentBlock::Text {
+            text: "hello".into(),
+        },
+    };
+    let v = serde_json::to_value(&content).unwrap();
+    assert_eq!(v["type"], "content");
+    assert_eq!(v["content"]["type"], "text");
+    assert_eq!(v["content"]["text"], "hello");
+
+    // Terminal variant
+    let terminal = ToolCallContent::Terminal {
+        command: Some("ls -la".into()),
+        output: Some("file1\nfile2".into()),
+    };
+    let v = serde_json::to_value(&terminal).unwrap();
+    assert_eq!(v["type"], "terminal");
+    assert_eq!(v["command"], "ls -la");
+    assert_eq!(v["output"], "file1\nfile2");
+}
+
+#[test]
+fn serialize_tool_call_location() {
+    let loc = ToolCallLocation {
+        path: "/src/main.rs".into(),
+        line: Some(42),
+    };
+    let v = serde_json::to_value(&loc).unwrap();
+    assert_eq!(v["path"], "/src/main.rs");
+    assert_eq!(v["line"], 42);
+
+    // Without line
+    let loc_no_line = ToolCallLocation {
+        path: "/src/lib.rs".into(),
+        line: None,
+    };
+    let v = serde_json::to_value(&loc_no_line).unwrap();
+    assert_eq!(v["path"], "/src/lib.rs");
+    assert!(v.get("line").is_none());
 }

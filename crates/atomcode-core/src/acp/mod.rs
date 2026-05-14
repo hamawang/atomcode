@@ -595,15 +595,20 @@ impl AcpServer {
         let request_id = session.alloc_request_id();
         session.pending_permission_id = Some(request_id.clone());
 
-        let input: Value = serde_json::from_str(&call.arguments)
+        let raw_input: Value = serde_json::from_str(&call.arguments)
             .unwrap_or_else(|_| Value::String(call.arguments.clone()));
 
         let params = RequestPermissionParams {
-            tool_call_info: ToolCallInfo {
+            session_id: session.session_id.clone(),
+            tool_call: PermissionToolCall {
                 tool_call_id: call.id.clone(),
-                tool_name: tool_name.to_owned(),
-                tool_input: input,
-                description: Some(reason.to_owned()),
+                title: Some(format!("{}: {}", tool_name, reason)),
+                kind: Some(adapter::infer_tool_kind(tool_name)),
+                status: Some(ToolCallStatus::Pending),
+                content: None,
+                locations: None,
+                raw_input: Some(raw_input),
+                raw_output: None,
             },
             options: adapter::build_permission_options(),
         };
@@ -647,13 +652,21 @@ impl AcpServer {
             }
 
             match adapter::parse_permission_outcome(&result) {
-                Some(PermissionOutcome::Allowed) => {
-                    let _ = session.handle.cmd_tx.send(AgentCommand::ApproveTool);
-                }
-                Some(PermissionOutcome::AllowedAlways) => {
+                Some(PermissionOutcome::Selected { ref option_id })
+                    if option_id == adapter::OPTION_ALLOW_ALWAYS =>
+                {
                     let _ = session.handle.cmd_tx.send(AgentCommand::ApproveToolAlways);
                 }
-                Some(PermissionOutcome::Denied) | None => {
+                Some(PermissionOutcome::Selected { ref option_id })
+                    if option_id == adapter::OPTION_ALLOW_ONCE =>
+                {
+                    let _ = session.handle.cmd_tx.send(AgentCommand::ApproveTool);
+                }
+                Some(PermissionOutcome::Selected { .. }) => {
+                    // Any other option_id (e.g. reject_once) → deny.
+                    let _ = session.handle.cmd_tx.send(AgentCommand::DenyTool);
+                }
+                Some(PermissionOutcome::Cancelled) | None => {
                     let _ = session.handle.cmd_tx.send(AgentCommand::DenyTool);
                 }
             }

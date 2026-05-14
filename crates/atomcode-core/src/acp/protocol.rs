@@ -278,30 +278,48 @@ pub enum ContentBlock {
 pub enum SessionUpdate {
     AgentMessageChunk {
         content: ContentBlock,
+        #[serde(skip_serializing_if = "Option::is_none", rename = "messageId")]
+        message_id: Option<String>,
     },
     AgentThoughtChunk {
         content: ContentBlock,
+        #[serde(skip_serializing_if = "Option::is_none", rename = "messageId")]
+        message_id: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     ToolCall {
         tool_call_id: String,
-        tool_name: String,
-        tool_kind: ToolKind,
-        status: ToolStatus,
-        input: Value,
+        title: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        output: Option<String>,
+        kind: Option<ToolKind>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
+        status: Option<ToolCallStatus>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content: Option<Vec<ToolCallContent>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        locations: Option<Vec<ToolCallLocation>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        raw_input: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        raw_output: Option<Value>,
     },
     #[serde(rename_all = "camelCase")]
     ToolCallUpdate {
         tool_call_id: String,
-        status: ToolStatus,
         #[serde(skip_serializing_if = "Option::is_none")]
-        output: Option<String>,
+        title: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
+        kind: Option<ToolKind>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<ToolCallStatus>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content: Option<Vec<ToolCallContent>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        locations: Option<Vec<ToolCallLocation>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        raw_input: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        raw_output: Option<Value>,
     },
     Plan {
         entries: Vec<PlanEntry>,
@@ -322,6 +340,37 @@ pub enum SessionUpdate {
     AvailableCommandsUpdate {
         commands: Vec<AcpCommand>,
     },
+}
+
+// ── Tool call content types ────────────────────────────────────────────────
+
+/// Content inside a ToolCall / ToolCallUpdate, discriminated by `type`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToolCallContent {
+    Content { content: ContentBlock },
+    Diff {
+        path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    Terminal {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    },
+}
+
+/// Location referenced by a ToolCall / ToolCallUpdate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallLocation {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
 }
 
 // ── Supporting types ────────────────────────────────────────────────────────
@@ -364,16 +413,22 @@ pub enum PlanEntryPriority {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolKind {
-    Native,
-    Mcp,
-    Skill,
-    Computer,
+    Read,
+    Edit,
+    Delete,
+    Move,
+    Search,
+    Execute,
+    Think,
+    Fetch,
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ToolStatus {
-    Running,
+pub enum ToolCallStatus {
+    Pending,
+    InProgress,
     Completed,
     Failed,
 }
@@ -389,38 +444,56 @@ pub struct AcpCommand {
 
 // ── Permission ──────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolCallInfo {
-    pub tool_call_id: String,
-    pub tool_name: String,
-    pub tool_input: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-}
-
+/// Permission request params sent to the client via `session/request_permission`.
+///
+/// `tool_call` uses the `ToolCallUpdate`-shaped fields (matches SDK's
+/// `ToolCallUpdate` schema, not a separate struct).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestPermissionParams {
-    pub tool_call_info: ToolCallInfo,
+    pub session_id: String,
+    pub tool_call: PermissionToolCall,
     pub options: Vec<PermissionOption>,
+}
+
+/// Subset of ToolCallUpdate used inside `RequestPermissionParams`.
+///
+/// Uses the same field names / casing as the SDK `ToolCallUpdate` schema.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionToolCall {
+    pub tool_call_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ToolKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<ToolCallStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<Vec<ToolCallContent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locations: Option<Vec<ToolCallLocation>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_input: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_output: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionOption {
+    pub option_id: String,
+    pub name: String,
     pub kind: PermissionOptionKind,
-    pub label: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionOptionKind {
-    Allow,
+    AllowOnce,
     AllowAlways,
-    Deny,
+    RejectOnce,
+    RejectAlways,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -429,12 +502,18 @@ pub struct RequestPermissionResult {
     pub outcome: PermissionOutcome,
 }
 
+/// The client's permission decision.
+///
+/// Serializes as `{"outcome":"selected","optionId":"..."}` or
+/// `{"outcome":"cancelled"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum PermissionOutcome {
-    Allowed,
-    Denied,
-    AllowedAlways,
+    Selected {
+        #[serde(rename = "optionId")]
+        option_id: String,
+    },
+    Cancelled,
 }
 
 // ── Mode / config setters ───────────────────────────────────────────────────
