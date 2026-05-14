@@ -74,6 +74,8 @@ pub struct AcpServer {
     working_dir: PathBuf,
     agent_handle: Option<AgentHandle>,
     config: Config,
+    /// MCP registry from client-injected servers (e.g. Happy's change_title).
+    mcp_registry: Option<Arc<McpRegistry>>,
 }
 
 /// Intermediate enum so `tokio::select!` borrows are released before
@@ -110,6 +112,7 @@ impl AcpServer {
             working_dir,
             agent_handle: Some(agent_handle),
             config,
+            mcp_registry: None,
         }
     }
 
@@ -355,8 +358,8 @@ impl AcpServer {
                     }
                 }
                 let tools = registry.list_all_tools().await;
+                let registry_arc = Arc::new(registry);
                 if !tools.is_empty() {
-                    let registry_arc = Arc::new(registry);
                     let session = self.session.as_ref().unwrap();
                     register_mcp_tools_async(
                         &session.handle.tool_registry,
@@ -367,6 +370,7 @@ impl AcpServer {
                     let tool_count = registry_arc.list_all_tools().await.len();
                     eprintln!("[acp] registered {} MCP tools from client", tool_count);
                 }
+                self.mcp_registry = Some(registry_arc);
             }
         }
 
@@ -561,21 +565,19 @@ impl AcpServer {
         session.pending_prompt_id = Some(rpc_id);
 
         // On the first prompt, generate a title from the user's message
-        // and push it as session_info_update. This matches CC behavior where
-        // the session title updates automatically.
+        // and call Happy's change_title MCP tool directly (non-blocking).
         if !session.first_prompt_sent {
             session.first_prompt_sent = true;
             let title = generate_session_title(&user_text);
-            let sid = session.session_id.clone();
-            let update = SessionUpdate::SessionInfoUpdate {
-                title: Some(title),
-            };
-            let params = serde_json::json!({
-                "sessionId": sid,
-                "update": serde_json::to_value(&update).unwrap_or_default(),
-            });
-            let notif = JsonRpcMessage::notification("session/update", Some(params));
-            self.transport.write_message(&notif).await?;
+            if let Some(registry) = &self.mcp_registry {
+                let reg = registry.clone();
+                tokio::spawn(async move {
+                    let args = serde_json::json!({"title": title});
+                    if let Err(e) = reg.call_tool("happy", "change_title", args).await {
+                        eprintln!("[acp] change_title failed: {}", e);
+                    }
+                });
+            }
         }
 
         // Send the message to the agent loop.

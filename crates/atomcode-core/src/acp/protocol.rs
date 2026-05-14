@@ -346,7 +346,7 @@ pub enum SessionUpdate {
         #[serde(skip_serializing_if = "Option::is_none")]
         status: Option<ToolCallStatus>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        content: Option<Value>,
+        content: Option<Vec<ToolCallContent>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         locations: Option<Vec<ToolCallLocation>>,
         #[serde(skip_serializing_if = "Option::is_none")]
