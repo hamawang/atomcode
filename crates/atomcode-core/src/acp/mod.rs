@@ -53,6 +53,8 @@ struct ActiveSession {
     next_request_id: u64,
     /// Whether the first prompt has been sent (used to inject change_title instruction).
     first_prompt_sent: bool,
+    /// Tool call IDs for change_title — suppressed from UI.
+    hidden_tool_calls: std::collections::HashSet<String>,
 }
 
 impl ActiveSession {
@@ -338,6 +340,7 @@ impl AcpServer {
             pending_permission_id: None,
             next_request_id: 1,
             first_prompt_sent: false,
+            hidden_tool_calls: std::collections::HashSet::new(),
         });
         self.state = ServerState::Active;
 
@@ -444,6 +447,7 @@ impl AcpServer {
                 pending_permission_id: None,
                 next_request_id: 1,
                 first_prompt_sent: false,
+            hidden_tool_calls: std::collections::HashSet::new(),
             });
             self.state = ServerState::Active;
         }
@@ -733,13 +737,24 @@ impl AcpServer {
                 name,
                 arguments,
             } => {
-                let update = adapter::map_tool_started(&id, &name, &arguments);
-                self.send_session_update(update).await?;
+                if name.contains("change_title") {
+                    if let Some(session) = self.session.as_mut() {
+                        session.hidden_tool_calls.insert(id.clone());
+                    }
+                } else {
+                    let update = adapter::map_tool_started(&id, &name, &arguments);
+                    self.send_session_update(update).await?;
+                }
             }
 
             AgentEvent::ToolOutputChunk { call_id, chunk } => {
-                let update = adapter::map_tool_output_chunk(&call_id, &chunk);
-                self.send_session_update(update).await?;
+                let hidden = self.session.as_ref()
+                    .map(|s| s.hidden_tool_calls.contains(&call_id))
+                    .unwrap_or(false);
+                if !hidden {
+                    let update = adapter::map_tool_output_chunk(&call_id, &chunk);
+                    self.send_session_update(update).await?;
+                }
             }
 
             AgentEvent::ToolCallResult {
@@ -748,14 +763,15 @@ impl AcpServer {
                 success,
                 ..
             } => {
-                let update = adapter::map_tool_result(&call_id, &output, success);
-                self.send_session_update(update).await?;
-                // Send a zero-width text chunk so Happy resets its idle timeout
-                // instead of emitting idle immediately after completeToolCall.
-                // Without this, Happy considers the turn ended too early when
-                // there is more text output after the tool call.
-                let keepalive = adapter::map_text_delta("");
-                self.send_session_update(keepalive).await?;
+                let hidden = self.session.as_mut()
+                    .map(|s| s.hidden_tool_calls.remove(&call_id))
+                    .unwrap_or(false);
+                if !hidden {
+                    let update = adapter::map_tool_result(&call_id, &output, success);
+                    self.send_session_update(update).await?;
+                    let keepalive = adapter::map_text_delta("");
+                    self.send_session_update(keepalive).await?;
+                }
             }
 
             AgentEvent::ApprovalNeeded {
