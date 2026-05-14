@@ -341,6 +341,21 @@ impl McpRegistry {
             connect_events: self.connect_events.clone(),
         })
     }
+
+    /// Shut down every connected server and clear the registry. Subprocess-
+    /// based clients (stdio) are killed and awaited; HTTP clients are no-op.
+    /// Safe to call on an empty registry.
+    pub async fn shutdown_all(&self) {
+        let drained: Vec<(String, Arc<dyn McpClient>)> = {
+            let mut servers = self.servers.write().await;
+            std::mem::take(&mut *servers).into_iter().collect()
+        };
+        for (name, client) in drained {
+            if let Err(e) = client.shutdown().await {
+                eprintln!("[mcp] shutdown {name} failed: {e}");
+            }
+        }
+    }
 }
 
 impl Default for McpRegistry {

@@ -226,6 +226,18 @@ impl McpClient for StdioClient {
             .map(|s| s.clone())
             .unwrap_or(ServerStatus::Disconnected)
     }
+
+    async fn shutdown(&self) -> Result<()> {
+        // Drop the writer/reader handles so the child sees EOF on stdin.
+        *self.stdin.lock().await = None;
+        *self.reader.lock().await = None;
+        if let Some(mut child) = self.process.lock().await.take() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
+        *self.status.lock().await = ServerStatus::Disconnected;
+        Ok(())
+    }
 }
 
 impl StdioClient {

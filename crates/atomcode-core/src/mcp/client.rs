@@ -31,4 +31,10 @@ pub trait McpClient: Send + Sync {
 
     /// Get the current server status.
     fn status(&self) -> ServerStatus;
+
+    /// Shut down the server and release any underlying resources
+    /// (subprocesses, sockets, etc.). Default: no-op.
+    async fn shutdown(&self) -> Result<()> {
+        Ok(())
+    }
 }

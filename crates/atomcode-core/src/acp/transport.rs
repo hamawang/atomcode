@@ -2,22 +2,40 @@
 //!
 //! Each JSON-RPC message is serialized as a single line. stdout carries only
 //! protocol frames — all logging must go to stderr.
+//!
+//! The reader/writer are dynamically dispatched so tests can substitute an
+//! in-memory duplex stream for stdin/stdout.
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Stdin, Stdout};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 use super::protocol::{AcpError, JsonRpcMessage};
 
 pub struct NdjsonTransport {
-    reader: BufReader<Stdin>,
-    writer: Stdout,
+    reader: Box<dyn AsyncBufRead + Send + Unpin>,
+    writer: Box<dyn AsyncWrite + Send + Unpin>,
     line_buf: String,
 }
 
 impl NdjsonTransport {
-    pub fn new(stdin: Stdin, stdout: Stdout) -> Self {
+    /// Construct over real stdin/stdout. The production entry point.
+    pub fn new(stdin: tokio::io::Stdin, stdout: tokio::io::Stdout) -> Self {
         Self {
-            reader: BufReader::new(stdin),
-            writer: stdout,
+            reader: Box::new(BufReader::new(stdin)),
+            writer: Box::new(stdout),
+            line_buf: String::with_capacity(4096),
+        }
+    }
+
+    /// Construct over arbitrary `AsyncRead` + `AsyncWrite`. Used by tests
+    /// to drive the server through an in-memory `tokio::io::duplex` pair.
+    pub fn from_io<R, W>(reader: R, writer: W) -> Self
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        Self {
+            reader: Box::new(BufReader::new(reader)),
+            writer: Box::new(writer),
             line_buf: String::with_capacity(4096),
         }
     }

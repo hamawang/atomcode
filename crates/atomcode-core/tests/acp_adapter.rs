@@ -220,9 +220,34 @@ fn todo_add_updates_plan_snapshot() {
     .unwrap();
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "plan");
-    assert_eq!(json["entries"][0]["id"], "1");
+    let id = json["entries"][0]["id"].as_str().unwrap();
+    // ID format: hash prefix + insertion counter, ending in `-1`.
+    assert!(id.ends_with("-1"), "expected counter suffix, got {id}");
+    assert!(id.starts_with('p'), "expected hash prefix, got {id}");
     assert_eq!(json["entries"][0]["content"], "Write compatibility tests");
     assert_eq!(json["entries"][0]["status"], "pending");
+}
+
+#[test]
+fn todo_add_yields_stable_id_for_same_content() {
+    let mut entries = Vec::new();
+    let mut next_id = 1;
+    map_todo_args_to_plan(
+        r#"{"action":"add","content":"Task A"}"#,
+        &mut entries,
+        &mut next_id,
+    );
+    let first_id = entries[0].id.clone();
+
+    // Reset and re-add the same content at the same counter.
+    let mut entries2 = Vec::new();
+    let mut next_id2 = 1;
+    map_todo_args_to_plan(
+        r#"{"action":"add","content":"Task A"}"#,
+        &mut entries2,
+        &mut next_id2,
+    );
+    assert_eq!(entries2[0].id, first_id, "same content + counter must yield same id");
 }
 
 #[test]

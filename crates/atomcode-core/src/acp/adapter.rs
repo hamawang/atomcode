@@ -216,71 +216,51 @@ fn format_tool_value(input: &Value) -> String {
     }
 }
 
+/// Lookup the title verb + JSON field for a tool. `None` means the tool is
+/// not a known built-in (caller falls back to MCP / generic rendering).
+fn title_presentation(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    // (verb, json field, fallback when field is missing/empty)
+    Some(match name {
+        "bash" => ("Run", "command", ""),
+        "read_file" => ("Read", "file_path", ""),
+        "edit_file" | "search_replace" => ("Edit", "file_path", ""),
+        "create_file" | "write_file" => ("Write", "file_path", ""),
+        "glob" => ("Glob", "pattern", ""),
+        "grep" => ("Grep", "pattern", ""),
+        "list_directory" => ("List", "path", "."),
+        "web_fetch" => ("Fetch", "url", ""),
+        "web_search" => ("Search", "query", ""),
+        _ => return None,
+    })
+}
+
+const TITLE_TRUNCATE_LIMIT: usize = 80;
+
 fn build_tool_title(name: &str, input: &Value) -> String {
-    match name {
-        "bash" => {
-            let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            let short = truncate_str(cmd, 80);
-            format!("Run: {short}")
+    if let Some((verb, field, fallback)) = title_presentation(name) {
+        let raw = input.get(field).and_then(|v| v.as_str()).unwrap_or(fallback);
+        if raw.is_empty() {
+            return verb.to_owned();
         }
-        "read_file" => {
-            let path = input
-                .get("file_path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            format!("Read: {path}")
-        }
-        "edit_file" | "search_replace" => {
-            let path = input
-                .get("file_path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            format!("Edit: {path}")
-        }
-        "create_file" | "write_file" => {
-            let path = input
-                .get("file_path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            format!("Write: {path}")
-        }
-        "glob" => {
-            let pat = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
-            format!("Glob: {pat}")
-        }
-        "grep" => {
-            let pat = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
-            format!("Grep: {pat}")
-        }
-        "list_directory" => {
-            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            format!("List: {path}")
-        }
-        "web_fetch" => {
-            let url = input.get("url").and_then(|v| v.as_str()).unwrap_or("");
-            format!("Fetch: {url}")
-        }
-        "web_search" => {
-            let q = input.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            format!("Search: {q}")
-        }
-        // MCP tools: mcp__<server>__<tool> → "<server>/<tool>: <first arg hint>"
-        other if other.starts_with("mcp__") => {
-            let readable = mcp_readable_name(other);
-            // Try to find a useful arg hint from common parameter names.
-            let hint = ["query", "command", "path", "url", "text", "pattern"]
-                .iter()
-                .find_map(|key| input.get(*key).and_then(|v| v.as_str()))
-                .unwrap_or("");
-            if hint.is_empty() {
-                readable
-            } else {
-                let short = truncate_str(hint, 60);
-                format!("{readable}: {short}")
-            }
-        }
-        other => other.to_owned(),
+        let short = truncate_str(raw, TITLE_TRUNCATE_LIMIT);
+        return format!("{verb}: {short}");
     }
+
+    // MCP tools: mcp__<server>__<tool> → "<server>/<tool>: <first arg hint>"
+    if name.starts_with("mcp__") {
+        let readable = mcp_readable_name(name);
+        let hint = ["query", "command", "path", "url", "text", "pattern"]
+            .iter()
+            .find_map(|key| input.get(*key).and_then(|v| v.as_str()))
+            .unwrap_or("");
+        if hint.is_empty() {
+            return readable;
+        }
+        let short = truncate_str(hint, 60);
+        return format!("{readable}: {short}");
+    }
+
+    name.to_owned()
 }
 
 /// Turn `mcp__server__tool_name` into the human-readable `server/tool_name`.
@@ -440,17 +420,33 @@ pub fn build_permission_options() -> Vec<PermissionOption> {
 
 /// Parse the client's permission response into a [`PermissionOutcome`].
 ///
-/// The SDK sends `{ "outcome": { "outcome": "selected", "optionId": "..." } }`
-/// or `{ "outcome": { "outcome": "cancelled" } }`.
-/// Returns `None` if the input is `None` or cannot be parsed.
+/// Supports both SDK shapes seen in the wild:
+///   - wrapped: `{"outcome": {"outcome": "selected", "optionId": "..."}}`
+///   - flat:    `{"outcome": "selected", "optionId": "..."}`
+///
+/// Returns `None` if the input is `None` or matches neither shape.
 pub fn parse_permission_outcome(result: &Option<Value>) -> Option<PermissionOutcome> {
     let val = result.as_ref()?;
-    // The result object has an `outcome` field containing the tagged enum.
-    let outcome_val = val.get("outcome")?;
-    serde_json::from_value::<PermissionOutcome>(outcome_val.clone()).ok()
+    // Try the wrapped shape first — older SDKs (incl. current Happy) double-wrap.
+    if let Some(inner) = val.get("outcome") {
+        if let Ok(outcome) = serde_json::from_value::<PermissionOutcome>(inner.clone()) {
+            return Some(outcome);
+        }
+    }
+    // Fall back to the flat shape — the schema-correct form per the ACP spec.
+    serde_json::from_value::<PermissionOutcome>(val.clone()).ok()
 }
 
 /// Apply AtomCode's `todo` tool args to an ACP `plan` snapshot.
+///
+/// IDs blend a content-derived hash with the insertion counter, so that
+/// (a) a given task keeps a stable id across an `add`/`update` pair even
+/// if a future `add` shifts the counter, and (b) the client sees a unique
+/// string id per entry.
+///
+/// `update` matches by *position* (the agent's `todo` tool uses 1-based
+/// sequence ids, which line up with our entries vector) rather than by id
+/// string, because the agent does not know the hash we generate.
 pub fn map_todo_args_to_plan(
     arguments: &str,
     entries: &mut Vec<PlanEntry>,
@@ -466,7 +462,7 @@ pub fn map_todo_args_to_plan(
                 .and_then(|v| v.as_str())
                 .unwrap_or("Untitled task")
                 .to_owned();
-            let id = next_id.to_string();
+            let id = stable_plan_id(&content, *next_id);
             *next_id += 1;
             entries.push(PlanEntry {
                 id,
@@ -477,13 +473,30 @@ pub fn map_todo_args_to_plan(
             });
         }
         "update" => {
-            let id = input.get("id")?.as_u64()?.to_string();
+            // Agent's `todo` tool uses 1-based sequence ids matching our
+            // entry order. Match by position, then by id-suffix as a fallback.
+            let raw_id = input.get("id")?.as_u64()?;
+            let agent_id_str = raw_id.to_string();
             let status = input
                 .get("status")
                 .and_then(|v| v.as_str())
                 .map(todo_status_to_plan_status)
                 .unwrap_or(PlanEntryStatus::InProgress);
-            let entry = entries.iter_mut().find(|entry| entry.id == id)?;
+            let position = (raw_id as usize).checked_sub(1);
+            // NLL-friendly chained lookup: by index first, then by id suffix.
+            let entry = if let Some(p) = position {
+                if entries.get(p).is_some() {
+                    entries.get_mut(p)
+                } else {
+                    entries
+                        .iter_mut()
+                        .find(|entry| entry.id.ends_with(&format!("-{agent_id_str}")))
+                }
+            } else {
+                entries
+                    .iter_mut()
+                    .find(|entry| entry.id.ends_with(&format!("-{agent_id_str}")))
+            }?;
             entry.status = status;
         }
         "list" => return None,
@@ -493,6 +506,18 @@ pub fn map_todo_args_to_plan(
     Some(SessionUpdate::Plan {
         entries: entries.clone(),
     })
+}
+
+/// Build a plan-entry id that is stable across a single ACP session: the
+/// content hash makes the prefix deterministic per task content, and the
+/// counter keeps it unique when duplicate content is added.
+fn stable_plan_id(content: &str, counter: usize) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    let hash = hasher.finish() & 0xffff_ff;
+    format!("p{hash:06x}-{counter}")
 }
 
 fn todo_status_to_plan_status(status: &str) -> PlanEntryStatus {

@@ -5,10 +5,12 @@
 //! `session/update` notifications back to the client.
 
 pub mod adapter;
+mod helpers;
+mod mcp_bridge;
 pub mod protocol;
+mod state;
 pub mod transport;
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -16,92 +18,20 @@ use serde_json::Value;
 
 use crate::agent::{AgentCommand, AgentEvent, AgentHandle, AgentPhase};
 use crate::config::Config;
-use crate::mcp::config::{McpServerConfig, McpTransportConfig};
 use crate::mcp::{register_mcp_tools_async, McpRegistry};
 use crate::session::{SessionId, SessionManager};
 
+use helpers::{
+    build_config_options, build_model_state, build_modes, event_debug_name,
+    generate_session_title, normalize_mode_id, parse_slash_command, prompt_block_to_text,
+};
+use mcp_bridge::parse_mcp_servers;
 use protocol::*;
+use state::{
+    is_edit_tool, ActiveSession, ApprovePolicy, ServerState, ToolCallMeta, ACCEPT_EDITS_MODE_ID,
+    AUTO_MODE_ID, BYPASS_MODE_ID, DEFAULT_MODE_ID, PLAN_MODE_ID,
+};
 use transport::NdjsonTransport;
-
-const DEFAULT_MODE_ID: &str = "default";
-const PLAN_MODE_ID: &str = "plan";
-const AUTO_MODE_ID: &str = "auto";
-const ACCEPT_EDITS_MODE_ID: &str = "accept-edits";
-const BYPASS_MODE_ID: &str = "bypass-permissions";
-const LEGACY_CODE_MODE_ID: &str = "code";
-
-/// Controls how ApprovalNeeded events are handled based on the current mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ApprovePolicy {
-    Interactive,
-    ApproveAll,
-    ApproveEditsOnly,
-}
-
-fn is_edit_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "edit_file" | "search_replace" | "write_file" | "create_file"
-    )
-}
-
-/// Metadata cached per in-flight tool call.
-struct ToolCallMeta {
-    name: String,
-    input: Value,
-}
-
-// ── Server state ──────────────────────────────────────────────────────────
-
-/// ACP server lifecycle state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ServerState {
-    /// Waiting for `initialize` request.
-    Created,
-    /// `initialize` succeeded; ready for `session/new`.
-    Ready,
-    /// A session is active (agent loop is running).
-    Active,
-    /// `session/close` received; shutting down.
-    Shutdown,
-}
-
-/// Active session bookkeeping (one per process).
-struct ActiveSession {
-    session_id: String,
-    handle: AgentHandle,
-    /// The rpc_id of the in-flight `session/prompt` request.
-    /// Stored when prompt is received, consumed when TurnComplete arrives.
-    pending_prompt_id: Option<Value>,
-    /// The rpc_id of the in-flight `session/request_permission` we sent to
-    /// the client. Stored when ApprovalNeeded is dispatched, consumed when
-    /// the client responds.
-    pending_permission_id: Option<Value>,
-    /// Counter for agent→client request ids.
-    next_request_id: u64,
-    /// Whether the first prompt has been sent (used to inject change_title instruction).
-    first_prompt_sent: bool,
-    /// Tool call IDs for change_title — suppressed from UI.
-    hidden_tool_calls: std::collections::HashSet<String>,
-    /// ACP plan entries mirrored from AtomCode's lightweight `todo` tool.
-    todo_plan_entries: Vec<PlanEntry>,
-    next_todo_plan_id: usize,
-    /// Cached tool call metadata for locations lookup on result/output events.
-    tool_call_meta: std::collections::HashMap<String, ToolCallMeta>,
-    /// Permission auto-approval policy based on current mode.
-    approve_policy: ApprovePolicy,
-    /// Cumulative token usage for /cost command.
-    total_prompt_tokens: usize,
-    total_completion_tokens: usize,
-}
-
-impl ActiveSession {
-    fn alloc_request_id(&mut self) -> Value {
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        Value::Number(id.into())
-    }
-}
 
 /// The ACP server — processes JSON-RPC over stdio.
 pub struct AcpServer {
@@ -160,6 +90,13 @@ impl AcpServer {
 
     /// Run the server until EOF or shutdown.
     pub async fn run(&mut self) -> Result<(), AcpError> {
+        let result = self.run_inner().await;
+        // Always release MCP subprocesses, even on the EOF / error path.
+        self.shutdown_mcp_servers().await;
+        result
+    }
+
+    async fn run_inner(&mut self) -> Result<(), AcpError> {
         loop {
             if self.state == ServerState::Shutdown {
                 break;
@@ -178,6 +115,13 @@ impl AcpServer {
             }
         }
         Ok(())
+    }
+
+    /// Kill any MCP subprocesses connected during `session/new`. Idempotent.
+    async fn shutdown_mcp_servers(&mut self) {
+        if let Some(registry) = self.mcp_registry.take() {
+            registry.shutdown_all().await;
+        }
     }
 
     /// Wait for the next actionable event (client message OR agent event).
@@ -377,6 +321,7 @@ impl AcpServer {
             approve_policy: ApprovePolicy::Interactive,
             total_prompt_tokens: 0,
             total_completion_tokens: 0,
+            background_tasks: Vec::new(),
         });
         self.state = ServerState::Active;
 
@@ -393,7 +338,10 @@ impl AcpServer {
                 let tools = registry.list_all_tools().await;
                 let registry_arc = Arc::new(registry);
                 if !tools.is_empty() {
-                    let session = self.session.as_ref().unwrap();
+                    let session = self
+                        .session
+                        .as_ref()
+                        .ok_or_else(|| AcpError::Internal("session vanished mid-init".into()))?;
                     register_mcp_tools_async(
                         &session.handle.tool_registry,
                         registry_arc.clone(),
@@ -493,6 +441,7 @@ impl AcpServer {
                 approve_policy: ApprovePolicy::Interactive,
                 total_prompt_tokens: 0,
                 total_completion_tokens: 0,
+                background_tasks: Vec::new(),
             });
             self.state = ServerState::Active;
         }
@@ -566,8 +515,12 @@ impl AcpServer {
 
     async fn handle_session_close(&mut self) -> Result<Value, AcpError> {
         if let Some(session) = &self.session {
+            // Best-effort — agent loop may have already exited.
             let _ = session.handle.cmd_tx.send(AgentCommand::Shutdown);
         }
+        // Release MCP subprocesses synchronously so the client can't race
+        // a session/new against a still-running child.
+        self.shutdown_mcp_servers().await;
         self.state = ServerState::Shutdown;
         Ok(Value::Object(serde_json::Map::new()))
     }
@@ -608,7 +561,7 @@ impl AcpServer {
                 // Use deferred response pattern (same as normal prompts) so
                 // Happy processes session updates before seeing the response.
                 let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
-                session.pending_prompt_id = Some(rpc_id);
+                session.set_pending_prompt(rpc_id);
 
                 let update = adapter::map_text_delta(&response);
                 self.send_session_update(update).await?;
@@ -621,21 +574,24 @@ impl AcpServer {
 
         // Record the rpc_id — response deferred until TurnComplete.
         let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
-        session.pending_prompt_id = Some(rpc_id);
+        session.set_pending_prompt(rpc_id);
 
         // On the first prompt, generate a title from the user's message
         // and call Happy's change_title MCP tool directly (non-blocking).
+        // The spawned task is tracked on the session so a hung MCP call
+        // is aborted when the session ends instead of leaking.
         if !session.first_prompt_sent {
             session.first_prompt_sent = true;
             let title = generate_session_title(&user_text);
             if let Some(registry) = &self.mcp_registry {
                 let reg = registry.clone();
-                tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     let args = serde_json::json!({"title": title});
                     if let Err(e) = reg.call_tool("happy", "change_title", args).await {
                         eprintln!("[acp] change_title failed: {}", e);
                     }
                 });
+                session.background_tasks.push(handle);
             }
         }
 
@@ -756,14 +712,15 @@ impl AcpServer {
     }
 
     async fn apply_model(&mut self, model_id: &str) -> Result<(), AcpError> {
-        let session = self.session.as_ref().ok_or(AcpError::NoActiveSession)?;
+        if self.session.is_none() {
+            return Err(AcpError::NoActiveSession);
+        }
 
         let Some(slash) = model_id.find('/') else {
             return Err(AcpError::Protocol(format!(
                 "model id must be provider/model: {model_id}"
             )));
         };
-
         let provider_name = &model_id[..slash];
         let model_name = &model_id[slash + 1..];
         if provider_name.is_empty() || model_name.is_empty() {
@@ -771,21 +728,25 @@ impl AcpServer {
                 "model id must be provider/model: {model_id}"
             )));
         }
-
-        let Some(provider) = self.config.providers.get_mut(provider_name) else {
+        if !self.config.providers.contains_key(provider_name) {
             return Err(AcpError::Protocol(format!(
                 "unknown provider: {provider_name}"
             )));
-        };
+        }
 
-        self.config.default_provider = provider_name.to_owned();
-        provider.model = model_name.to_owned();
+        // Build a clone with the swap applied, then commit `self.config`
+        // *only* after the agent loop accepts the reload. If the channel
+        // is closed, `forward_agent_cmd` propagates the error and our
+        // local state is unchanged.
+        let mut new_config = self.config.clone();
+        new_config.default_provider = provider_name.to_owned();
+        if let Some(provider) = new_config.providers.get_mut(provider_name) {
+            provider.model = model_name.to_owned();
+        }
 
-        session
-            .handle
-            .cmd_tx
-            .send(AgentCommand::ReloadConfig(self.config.clone()))
-            .map_err(|_| AcpError::ChannelClosed)?;
+        self.forward_agent_cmd(AgentCommand::ReloadConfig(new_config.clone()))
+            .await?;
+        self.config = new_config;
 
         eprintln!("[acp] model switched to {}/{}", provider_name, model_name);
         Ok(())
@@ -906,27 +867,28 @@ impl AcpServer {
                 call,
             } => {
                 if tool_name.contains("change_title") {
-                    if let Some(session) = &self.session {
-                        let _ = session.handle.cmd_tx.send(AgentCommand::ApproveTool);
+                    if self.session.is_some() {
+                        self.forward_agent_cmd(AgentCommand::ApproveTool).await?;
                     }
                     return Ok(());
                 }
 
-                // Mode-based auto-approval.
-                if let Some(session) = &self.session {
-                    match session.approve_policy {
-                        ApprovePolicy::ApproveAll => {
-                            eprintln!("[acp] auto-approve (ApproveAll): {tool_name}");
-                            let _ = session.handle.cmd_tx.send(AgentCommand::ApproveTool);
-                            return Ok(());
-                        }
-                        ApprovePolicy::ApproveEditsOnly if is_edit_tool(&tool_name) => {
-                            eprintln!("[acp] auto-approve (EditsOnly): {tool_name}");
-                            let _ = session.handle.cmd_tx.send(AgentCommand::ApproveTool);
-                            return Ok(());
-                        }
-                        _ => {}
+                // Mode-based auto-approval — read the policy, drop the borrow,
+                // then forward the approval through the helper so a dead
+                // agent loop surfaces as a protocol error.
+                let policy = self.session.as_ref().map(|s| s.approve_policy);
+                match policy {
+                    Some(ApprovePolicy::ApproveAll) => {
+                        eprintln!("[acp] auto-approve (ApproveAll): {tool_name}");
+                        self.forward_agent_cmd(AgentCommand::ApproveTool).await?;
+                        return Ok(());
                     }
+                    Some(ApprovePolicy::ApproveEditsOnly) if is_edit_tool(&tool_name) => {
+                        eprintln!("[acp] auto-approve (EditsOnly): {tool_name}");
+                        self.forward_agent_cmd(AgentCommand::ApproveTool).await?;
+                        return Ok(());
+                    }
+                    _ => {}
                 }
 
                 self.send_permission_request(&tool_name, &reason, &call)
@@ -1009,7 +971,7 @@ impl AcpServer {
         let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
 
         let request_id = session.alloc_request_id();
-        session.pending_permission_id = Some(request_id.clone());
+        session.set_pending_permission(request_id.clone());
 
         let raw_input: Value = serde_json::from_str(&call.arguments)
             .unwrap_or_else(|_| Value::String(call.arguments.clone()));
@@ -1044,6 +1006,10 @@ impl AcpServer {
     }
 
     /// Handle a JSON-RPC response from the client (answer to our request).
+    ///
+    /// The pending-permission id is consumed atomically: we take it, check
+    /// the response id matches, and only commit if so. This prevents a
+    /// duplicate or stale response from being processed twice.
     async fn handle_client_response(
         &mut self,
         id: Value,
@@ -1052,45 +1018,39 @@ impl AcpServer {
     ) -> Result<(), AcpError> {
         let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
 
-        // Check if this is a response to our permission request.
-        let is_permission_response = session
-            .pending_permission_id
-            .as_ref()
-            .map(|pid| *pid == id)
-            .unwrap_or(false);
-
-        if is_permission_response {
-            session.pending_permission_id = None;
-
-            if error.is_some() {
-                // Client returned an error — treat as denial.
-                let _ = session.handle.cmd_tx.send(AgentCommand::DenyTool);
-                return Ok(());
+        // Atomically take the pending id; if this response doesn't claim it,
+        // restore the state and bail without forwarding anything.
+        let pending = session.pending_permission_id.take();
+        let claims_pending = pending.as_ref().map(|pid| *pid == id).unwrap_or(false);
+        if !claims_pending {
+            if let Some(pid) = pending {
+                session.pending_permission_id = Some(pid);
             }
-
-            match adapter::parse_permission_outcome(&result) {
-                Some(PermissionOutcome::Selected { ref option_id })
-                    if option_id == adapter::OPTION_ALLOW_ALWAYS =>
-                {
-                    let _ = session.handle.cmd_tx.send(AgentCommand::ApproveToolAlways);
-                }
-                Some(PermissionOutcome::Selected { ref option_id })
-                    if option_id == adapter::OPTION_ALLOW_ONCE =>
-                {
-                    let _ = session.handle.cmd_tx.send(AgentCommand::ApproveTool);
-                }
-                Some(PermissionOutcome::Selected { .. }) => {
-                    // Any other option_id (e.g. reject_once) → deny.
-                    let _ = session.handle.cmd_tx.send(AgentCommand::DenyTool);
-                }
-                Some(PermissionOutcome::Cancelled) | None => {
-                    let _ = session.handle.cmd_tx.send(AgentCommand::DenyTool);
-                }
-            }
-        } else {
             eprintln!("[acp] unexpected response id: {:?}", id);
+            return Ok(());
         }
 
+        // Decide which agent command to forward, then drop the session
+        // borrow so `forward_agent_cmd` can reborrow `&mut self`.
+        let cmd = if error.is_some() {
+            AgentCommand::DenyTool
+        } else {
+            match adapter::parse_permission_outcome(&result) {
+                Some(PermissionOutcome::Selected { option_id })
+                    if option_id == adapter::OPTION_ALLOW_ALWAYS =>
+                {
+                    AgentCommand::ApproveToolAlways
+                }
+                Some(PermissionOutcome::Selected { option_id })
+                    if option_id == adapter::OPTION_ALLOW_ONCE =>
+                {
+                    AgentCommand::ApproveTool
+                }
+                _ => AgentCommand::DenyTool,
+            }
+        };
+
+        self.forward_agent_cmd(cmd).await?;
         Ok(())
     }
 
@@ -1352,6 +1312,45 @@ impl AcpServer {
         commands
     }
 
+    /// Forward a command to the agent loop. If the agent channel is closed
+    /// (i.e. the loop has terminated), complete any pending RPCs with an
+    /// error and mark the server for shutdown so the client is not left
+    /// waiting for events that will never arrive.
+    async fn forward_agent_cmd(&mut self, cmd: AgentCommand) -> Result<(), AcpError> {
+        let send_failed = match &self.session {
+            Some(s) => s.handle.cmd_tx.send(cmd).is_err(),
+            None => return Err(AcpError::NoActiveSession),
+        };
+        if send_failed {
+            self.fail_pending_with_error("agent channel closed").await?;
+            self.state = ServerState::Shutdown;
+            return Err(AcpError::ChannelClosed);
+        }
+        Ok(())
+    }
+
+    /// Surface a fatal condition to the client: any in-flight prompt is
+    /// completed with an error response; any in-flight permission request
+    /// is dropped (the client will see the agent disconnect via EOF).
+    async fn fail_pending_with_error(&mut self, reason: &str) -> Result<(), AcpError> {
+        let pending_prompt_id = self.session.as_mut().and_then(|s| {
+            s.pending_permission_id = None;
+            s.pending_prompt_id.take()
+        });
+        if let Some(rpc_id) = pending_prompt_id {
+            let resp = JsonRpcMessage::error_response(
+                rpc_id,
+                RpcError {
+                    code: -32000,
+                    message: reason.to_owned(),
+                    data: None,
+                },
+            );
+            self.transport.write_message(&resp).await?;
+        }
+        Ok(())
+    }
+
     /// Send a `session/update` notification to the client.
     async fn send_session_update(&mut self, update: SessionUpdate) -> Result<(), AcpError> {
         let session = match &self.session {
@@ -1392,451 +1391,5 @@ impl AcpServer {
         let resp = JsonRpcMessage::success_response(rpc_id, serde_json::to_value(result)?);
         self.transport.write_message(&resp).await?;
         Ok(())
-    }
-}
-
-// ── Free helpers ──────────────────────────────────────────────────────────
-
-fn event_debug_name(event: &AgentEvent) -> &'static str {
-    match event {
-        AgentEvent::TextDelta(_) => "TextDelta",
-        AgentEvent::ReasoningDelta(_) => "ReasoningDelta",
-        AgentEvent::ToolCallStarted { .. } => "ToolCallStarted",
-        AgentEvent::ToolOutputChunk { .. } => "ToolOutputChunk",
-        AgentEvent::ToolCallResult { .. } => "ToolCallResult",
-        AgentEvent::ToolCallStreaming { .. } => "ToolCallStreaming",
-        AgentEvent::ApprovalNeeded { .. } => "ApprovalNeeded",
-        AgentEvent::TurnComplete { .. } => "TurnComplete",
-        AgentEvent::TurnCancelled { .. } => "TurnCancelled",
-        AgentEvent::Error(_) => "Error",
-        AgentEvent::BackgroundComplete { .. } => "BackgroundComplete",
-        AgentEvent::TokenUsage(_) => "TokenUsage",
-        AgentEvent::PhaseChange(_) => "PhaseChange",
-        AgentEvent::SubAgentProgress { .. } => "SubAgentProgress",
-        AgentEvent::WorkingDirChanged(_) => "WorkingDirChanged",
-        AgentEvent::ContextStats { .. } => "ContextStats",
-    }
-}
-
-fn prompt_block_to_text(block: &ContentBlock) -> Option<String> {
-    match block {
-        ContentBlock::Text { text } => Some(text.clone()),
-        ContentBlock::ResourceLink {
-            uri,
-            name,
-            title,
-            description,
-            ..
-        } => {
-            let label = title.as_deref().unwrap_or(name);
-            let mut text = format!("[context: {label}]\n{uri}");
-            if let Some(description) = description {
-                text.push_str(&format!("\n{description}"));
-            }
-            Some(text)
-        }
-        ContentBlock::Resource { resource } => match resource {
-            EmbeddedResource::Text { uri, text, .. } => Some(format!("[context: {uri}]\n{text}")),
-            EmbeddedResource::Blob { uri, mime_type, .. } => {
-                Some(format!("[context: {uri}]\n(binary resource: {mime_type})"))
-            }
-        },
-        ContentBlock::Image { uri, url, .. } => uri
-            .as_ref()
-            .or(url.as_ref())
-            .map(|image_uri| format!("[image: {image_uri}]")),
-    }
-}
-
-fn generate_session_title(user_text: &str) -> String {
-    let trimmed = user_text.trim();
-    let first_line = trimmed.lines().next().unwrap_or(trimmed);
-    let chars: Vec<char> = first_line.chars().collect();
-    if chars.len() <= 30 {
-        first_line.to_owned()
-    } else {
-        chars[..27].iter().collect::<String>() + "..."
-    }
-}
-
-fn normalize_mode_id(mode_id: &str) -> Result<&'static str, AcpError> {
-    match mode_id {
-        DEFAULT_MODE_ID | LEGACY_CODE_MODE_ID => Ok(DEFAULT_MODE_ID),
-        PLAN_MODE_ID => Ok(PLAN_MODE_ID),
-        AUTO_MODE_ID => Ok(AUTO_MODE_ID),
-        ACCEPT_EDITS_MODE_ID => Ok(ACCEPT_EDITS_MODE_ID),
-        BYPASS_MODE_ID => Ok(BYPASS_MODE_ID),
-        other => Err(AcpError::Protocol(format!("unknown mode: {other}"))),
-    }
-}
-
-fn build_modes(current_mode_id: &str) -> Modes {
-    let current_mode_id = normalize_mode_id(current_mode_id).unwrap_or(DEFAULT_MODE_ID);
-
-    Modes {
-        available_modes: vec![
-            Mode {
-                id: DEFAULT_MODE_ID.into(),
-                name: "Default".into(),
-                description: Some("Normal coding mode — read, write, and execute.".into()),
-            },
-            Mode {
-                id: PLAN_MODE_ID.into(),
-                name: "Plan".into(),
-                description: Some(
-                    "Read-only exploration mode — no file edits or commands.".into(),
-                ),
-            },
-            Mode {
-                id: AUTO_MODE_ID.into(),
-                name: "Auto".into(),
-                description: Some("Autonomous mode — all tool calls auto-approved.".into()),
-            },
-            Mode {
-                id: ACCEPT_EDITS_MODE_ID.into(),
-                name: "Accept Edits".into(),
-                description: Some(
-                    "File edits auto-approved, other tools require confirmation.".into(),
-                ),
-            },
-            Mode {
-                id: BYPASS_MODE_ID.into(),
-                name: "Bypass Permissions".into(),
-                description: Some(
-                    "All tool calls auto-approved — no permission prompts.".into(),
-                ),
-            },
-        ],
-        current_mode_id: current_mode_id.into(),
-    }
-}
-
-/// Parse `/command args...` or `//command args...` from user input.
-/// Happy uses `//` prefix for agent commands (vs `/` for client commands).
-fn parse_slash_command(text: &str) -> Option<(String, String)> {
-    let trimmed = text.trim();
-    if !trimmed.starts_with('/') {
-        return None;
-    }
-    // Strip leading slashes (Happy sends // for agent commands).
-    let stripped = trimmed.trim_start_matches('/');
-    if stripped.is_empty() {
-        return None;
-    }
-    // Reject file paths: if the first segment looks like a directory.
-    let first_char = stripped.chars().next()?;
-    if first_char.is_uppercase() || stripped.starts_with("tmp/") || stripped.starts_with("var/")
-        || stripped.starts_with("home/") || stripped.starts_with("etc/") || stripped.starts_with("opt/")
-    {
-        return None;
-    }
-    let (cmd, args) = match stripped.find(|c: char| c.is_whitespace()) {
-        Some(pos) => (&stripped[..pos], stripped[pos..].trim()),
-        None => (stripped, ""),
-    };
-    // Command must be ASCII alphanumeric + _/-/:
-    if cmd.is_empty()
-        || !cmd
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':')
-    {
-        return None;
-    }
-    Some((cmd.to_owned(), args.to_owned()))
-}
-
-fn build_config_options(config: &Config, current_mode_id: &str) -> Vec<ConfigOption> {
-    let current_mode_id = normalize_mode_id(current_mode_id).unwrap_or(DEFAULT_MODE_ID);
-    let mut model_options = Vec::new();
-    let mut current_model = String::new();
-
-    for (name, pc) in &config.providers {
-        let display = if name == &config.default_provider {
-            current_model = format!("{}/{}", name, pc.model);
-            format!("{} (default)", pc.model)
-        } else {
-            pc.model.clone()
-        };
-        model_options.push(ConfigSelectOption {
-            value: format!("{}/{}", name, pc.model),
-            name: display,
-            description: Some(format!("Provider: {}", name)),
-        });
-    }
-
-    if current_model.is_empty() {
-        if let Some(opt) = model_options.first() {
-            current_model = opt.value.clone();
-        }
-    }
-
-    vec![
-        ConfigOption {
-            id: "mode".into(),
-            name: "Mode".into(),
-            option_type: "select".into(),
-            category: Some("mode".into()),
-            options: Some(
-                build_modes(current_mode_id)
-                    .available_modes
-                    .into_iter()
-                    .map(|mode| ConfigSelectOption {
-                        value: mode.id,
-                        name: mode.name,
-                        description: mode.description,
-                    })
-                    .collect(),
-            ),
-            current_value: current_mode_id.into(),
-        },
-        ConfigOption {
-            id: "model".into(),
-            name: "Model".into(),
-            option_type: "select".into(),
-            category: Some("model".into()),
-            options: Some(model_options),
-            current_value: current_model,
-        },
-    ]
-}
-
-fn build_model_state(config: &Config) -> ModelState {
-    let mut models = Vec::new();
-    let mut current = String::new();
-
-    for (name, pc) in &config.providers {
-        let model_id = format!("{}/{}", name, pc.model);
-        if name == &config.default_provider {
-            current = model_id.clone();
-        }
-        models.push(ModelInfo {
-            model_id,
-            name: pc.model.clone(),
-            description: Some(format!("Provider: {}", name)),
-        });
-    }
-
-    if current.is_empty() {
-        if let Some(m) = models.first() {
-            current = m.model_id.clone();
-        }
-    }
-
-    ModelState {
-        available_models: models,
-        current_model_id: current,
-    }
-}
-
-/// Parse MCP server configs from the JSON array sent by ACP clients (e.g. Happy).
-///
-/// Expected format per entry:
-/// ```json
-/// { "name": "happy", "command": "/path/to/binary", "args": ["--url", "..."], "env": [] }
-/// ```
-/// `env` may be an array of `{"name":"K","value":"V"}` objects (ACP/Happy format),
-/// legacy `{"key":"K","value":"V"}` objects,
-/// or a plain `{"K":"V"}` object.
-fn parse_mcp_servers(servers_json: &[Value]) -> Vec<McpServerConfig> {
-    servers_json
-        .iter()
-        .filter_map(|s| {
-            let name = s.get("name")?.as_str()?.to_owned();
-            match s.get("type").and_then(|v| v.as_str()) {
-                Some("http") => {
-                    let url = s.get("url")?.as_str()?.to_owned();
-                    let headers = parse_name_value_map(s.get("headers"));
-                    Some(McpServerConfig {
-                        name,
-                        disabled: false,
-                        config: McpTransportConfig::Http {
-                            url,
-                            headers,
-                            timeout_ms: None,
-                        },
-                    })
-                }
-                Some("sse") => None,
-                _ => {
-                    let command = s.get("command")?.as_str()?.to_owned();
-                    let args: Vec<String> = s
-                        .get("args")
-                        .and_then(|a| a.as_array())
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| v.as_str().map(String::from))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let env = parse_name_value_map(s.get("env"));
-
-                    Some(McpServerConfig {
-                        name,
-                        disabled: false,
-                        config: McpTransportConfig::Stdio {
-                            command,
-                            args,
-                            env,
-                            timeout_ms: None,
-                        },
-                    })
-                }
-            }
-        })
-        .collect()
-}
-
-fn parse_name_value_map(value: Option<&Value>) -> BTreeMap<String, String> {
-    match value {
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .filter_map(|item| {
-                let key = item
-                    .get("name")
-                    .or_else(|| item.get("key"))?
-                    .as_str()?
-                    .to_owned();
-                let value = item.get("value")?.as_str()?.to_owned();
-                Some((key, value))
-            })
-            .collect(),
-        Some(Value::Object(obj)) => obj
-            .iter()
-            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-            .collect(),
-        _ => BTreeMap::new(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn test_config() -> Config {
-        toml::from_str(
-            r#"
-            default_provider = "openai"
-
-            [providers.openai]
-            type = "openai"
-            api_key = "sk-test"
-            model = "gpt-4o"
-
-            [providers.local]
-            type = "openai"
-            api_key = "local-test"
-            model = "mimo-v2.5-pro"
-            "#,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn build_config_options_includes_mode_selector() {
-        let options = build_config_options(&test_config(), "default");
-        assert!(options.iter().any(|option| {
-            option.id == "mode"
-                && option.category.as_deref() == Some("mode")
-                && option.current_value == "default"
-        }));
-    }
-
-    #[test]
-    fn build_modes_uses_happy_default_mode_id() {
-        let modes = build_modes("default");
-        let ids = modes
-            .available_modes
-            .iter()
-            .map(|mode| mode.id.as_str())
-            .collect::<Vec<_>>();
-
-        assert_eq!(modes.current_mode_id, "default");
-        assert_eq!(
-            ids,
-            vec!["default", "plan", "auto", "accept-edits", "bypass-permissions"]
-        );
-    }
-
-    #[test]
-    fn normalize_mode_id_accepts_extended_modes() {
-        assert_eq!(normalize_mode_id("auto").unwrap(), "auto");
-        assert_eq!(normalize_mode_id("accept-edits").unwrap(), "accept-edits");
-        assert_eq!(
-            normalize_mode_id("bypass-permissions").unwrap(),
-            "bypass-permissions"
-        );
-        assert!(normalize_mode_id("unknown").is_err());
-    }
-
-    #[test]
-    fn normalize_mode_id_legacy_code_maps_to_default() {
-        assert_eq!(normalize_mode_id("code").unwrap(), "default");
-    }
-
-    #[test]
-    fn parse_slash_command_basic() {
-        let (cmd, args) = parse_slash_command("/compact").unwrap();
-        assert_eq!(cmd, "compact");
-        assert_eq!(args, "");
-    }
-
-    #[test]
-    fn parse_slash_command_with_args() {
-        let (cmd, args) = parse_slash_command("/remember hello world").unwrap();
-        assert_eq!(cmd, "remember");
-        assert_eq!(args, "hello world");
-    }
-
-    #[test]
-    fn parse_slash_command_double_slash() {
-        let (cmd, args) = parse_slash_command("//cost").unwrap();
-        assert_eq!(cmd, "cost");
-        assert_eq!(args, "");
-    }
-
-    #[test]
-    fn parse_slash_command_rejects_paths() {
-        assert!(parse_slash_command("/Users/me/file.txt").is_none());
-        assert!(parse_slash_command("/tmp/test").is_none());
-    }
-
-    #[test]
-    fn parse_slash_command_rejects_non_slash() {
-        assert!(parse_slash_command("hello world").is_none());
-    }
-
-    #[test]
-    fn parse_mcp_servers_accepts_happy_env_name_value_pairs() {
-        let configs = parse_mcp_servers(&[json!({
-            "name": "happy",
-            "command": "/bin/echo",
-            "args": ["ok"],
-            "env": [{"name": "TOKEN", "value": "secret"}]
-        })]);
-
-        let McpTransportConfig::Stdio { env, .. } = &configs[0].config else {
-            panic!("expected stdio MCP config");
-        };
-        assert_eq!(env.get("TOKEN").map(String::as_str), Some("secret"));
-    }
-
-    #[test]
-    fn parse_mcp_servers_accepts_http_servers_when_type_is_http() {
-        let configs = parse_mcp_servers(&[json!({
-            "type": "http",
-            "name": "docs",
-            "url": "https://mcp.example.test/mcp",
-            "headers": [{"name": "Authorization", "value": "Bearer token"}]
-        })]);
-
-        let McpTransportConfig::Http { url, headers, .. } = &configs[0].config else {
-            panic!("expected http MCP config");
-        };
-        assert_eq!(url, "https://mcp.example.test/mcp");
-        assert_eq!(
-            headers.get("Authorization").map(String::as_str),
-            Some("Bearer token")
-        );
     }
 }
