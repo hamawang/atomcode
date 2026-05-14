@@ -1,3 +1,4 @@
+pub mod acp;
 pub mod agent;
 pub mod atomgit;
 pub mod auth;
