@@ -61,13 +61,87 @@ pub fn map_tool_started(id: &str, name: &str, arguments: &str) -> SessionUpdate 
 
 fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCallContent> {
     let text = match name {
-        "bash" => input.get("command").and_then(|v| v.as_str()).unwrap_or("").to_owned(),
-        "read_file" | "edit_file" | "write_file" | "create_file" => {
-            input.get("file_path").and_then(|v| v.as_str()).unwrap_or("").to_owned()
+        "bash" => {
+            let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            let desc = input.get("description").and_then(|v| v.as_str()).unwrap_or("");
+            let mut s = format!("[bash]\n$ {cmd}");
+            if !desc.is_empty() {
+                s.push_str(&format!("\n\n{desc}"));
+            }
+            s
         }
-        "grep" => input.get("pattern").and_then(|v| v.as_str()).unwrap_or("").to_owned(),
-        "glob" => input.get("pattern").and_then(|v| v.as_str()).unwrap_or("").to_owned(),
-        _ => serde_json::to_string_pretty(input).unwrap_or_default(),
+        "read_file" => {
+            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            let offset = input.get("offset").and_then(|v| v.as_u64());
+            let limit = input.get("limit").and_then(|v| v.as_u64());
+            let mut s = format!("[read_file]\n{path}");
+            if let Some(o) = offset {
+                s.push_str(&format!("\noffset: {o}"));
+            }
+            if let Some(l) = limit {
+                s.push_str(&format!("  limit: {l}"));
+            }
+            s
+        }
+        "edit_file" | "search_replace" => {
+            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            let old = input.get("old_string").and_then(|v| v.as_str()).unwrap_or("");
+            let new = input.get("new_string").and_then(|v| v.as_str()).unwrap_or("");
+            let old_short = truncate_str(old, 200);
+            let new_short = truncate_str(new, 200);
+            format!("[edit_file]\n{path}\n\n--- old ---\n{old_short}\n\n+++ new +++\n{new_short}")
+        }
+        "create_file" | "write_file" => {
+            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            let content = input.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let preview = truncate_str(content, 300);
+            format!("[write_file]\n{path}\n\n{preview}")
+        }
+        "grep" => {
+            let pattern = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let glob = input.get("glob").and_then(|v| v.as_str());
+            let mut s = format!("[grep]\npattern: {pattern}\npath: {path}");
+            if let Some(g) = glob {
+                s.push_str(&format!("\nglob: {g}"));
+            }
+            s
+        }
+        "glob" => {
+            let pattern = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+            let path = input.get("path").and_then(|v| v.as_str());
+            let mut s = format!("[glob]\npattern: {pattern}");
+            if let Some(p) = path {
+                s.push_str(&format!("\npath: {p}"));
+            }
+            s
+        }
+        "list_directory" => {
+            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            format!("[list_directory]\n{path}")
+        }
+        "web_fetch" => {
+            let url = input.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let prompt = input.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+            let mut s = format!("[web_fetch]\n{url}");
+            if !prompt.is_empty() {
+                s.push_str(&format!("\n\nprompt: {prompt}"));
+            }
+            s
+        }
+        "web_search" => {
+            let query = input.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            format!("[web_search]\n{query}")
+        }
+        other if other.starts_with("mcp__") => {
+            let readable = mcp_readable_name(other);
+            let formatted = serde_json::to_string_pretty(input).unwrap_or_default();
+            format!("[{readable}]\n{formatted}")
+        }
+        other => {
+            let formatted = serde_json::to_string_pretty(input).unwrap_or_default();
+            format!("[{other}]\n{formatted}")
+        }
     };
     vec![ToolCallContent::Content {
         content: ContentBlock::Text { text },
