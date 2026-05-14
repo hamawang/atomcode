@@ -87,9 +87,11 @@ fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCallContent> {
             let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
             let old = input.get("old_string").and_then(|v| v.as_str()).unwrap_or("");
             let new = input.get("new_string").and_then(|v| v.as_str()).unwrap_or("");
-            let old_short = truncate_str(old, 200);
-            let new_short = truncate_str(new, 200);
-            format!("[edit_file]\n{path}\n\n--- old ---\n{old_short}\n\n+++ new +++\n{new_short}")
+            return vec![ToolCallContent::Diff {
+                path: path.to_owned(),
+                new_text: new.to_owned(),
+                old_text: Some(old.to_owned()),
+            }];
         }
         "create_file" | "write_file" => {
             let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");

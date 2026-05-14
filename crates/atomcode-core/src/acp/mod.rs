@@ -252,18 +252,31 @@ impl AcpServer {
         self.state = ServerState::Ready;
 
         let result = InitializeResult {
+            protocol_version: 1,
             agent_info: AgentInfo {
                 name: "atomcode".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
+                title: Some("AtomCode".into()),
             },
-            capabilities: AgentCapabilities {
-                prompts: Some(PromptCapabilities { supported: true }),
-                mcp: Some(McpCapabilities { supported: false }),
+            agent_capabilities: AgentCapabilities {
+                load_session: Some(true),
+                prompt_capabilities: Some(PromptCapabilities {
+                    image: Some(false),
+                    audio: Some(false),
+                    embedded_context: Some(false),
+                }),
+                mcp_capabilities: Some(McpCapabilities {
+                    http: Some(true),
+                    sse: Some(false),
+                }),
+                session_capabilities: Some(SessionCapabilitiesCfg {
+                    resume: Some(true),
+                    close: Some(true),
+                    modes: Some(build_modes()),
+                    config_options: None,
+                }),
             },
-            session_capabilities: SessionCapabilitiesCfg {
-                modes: Some(build_modes()),
-                config_options: None,
-            },
+            auth_methods: Some(vec![]),
         };
 
         serde_json::to_value(result).map_err(AcpError::Json)
@@ -328,6 +341,13 @@ impl AcpServer {
             let update = SessionUpdate::AvailableCommandsUpdate { available_commands: commands };
             self.send_session_update(update).await?;
         }
+
+        // Send session_info_update with a default title based on the working directory.
+        let title = self.working_dir.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("AtomCode Session")
+            .to_owned();
+        self.send_session_update(SessionUpdate::SessionInfoUpdate { title: Some(title) }).await?;
 
         let result = NewSessionResult {
             session_id,
@@ -740,9 +760,16 @@ impl AcpServer {
                 self.send_session_update(update).await?;
             }
 
+            AgentEvent::TokenUsage(usage) => {
+                let update = SessionUpdate::UsageUpdate {
+                    input_tokens: Some(usage.prompt_tokens),
+                    output_tokens: Some(usage.completion_tokens),
+                };
+                self.send_session_update(update).await?;
+            }
+
             // Events we intentionally ignore in ACP mode.
             AgentEvent::ToolCallStreaming { .. }
-            | AgentEvent::TokenUsage(_)
             | AgentEvent::PhaseChange(_)
             | AgentEvent::SubAgentProgress { .. }
             | AgentEvent::WorkingDirChanged(_)

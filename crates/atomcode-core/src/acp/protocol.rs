@@ -134,9 +134,11 @@ pub struct InitializeParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeResult {
+    pub protocol_version: u32,
     pub agent_info: AgentInfo,
-    pub capabilities: AgentCapabilities,
-    pub session_capabilities: SessionCapabilitiesCfg,
+    pub agent_capabilities: AgentCapabilities,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_methods: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +146,8 @@ pub struct InitializeResult {
 pub struct AgentInfo {
     pub name: String,
     pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,14 +161,22 @@ pub struct ClientInfo {
 #[serde(rename_all = "camelCase")]
 pub struct AgentCapabilities {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub prompts: Option<PromptCapabilities>,
+    pub load_session: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mcp: Option<McpCapabilities>,
+    pub prompt_capabilities: Option<PromptCapabilities>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_capabilities: Option<McpCapabilities>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_capabilities: Option<SessionCapabilitiesCfg>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCapabilitiesCfg {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub close: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modes: Option<Modes>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -174,13 +186,21 @@ pub struct SessionCapabilitiesCfg {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptCapabilities {
-    pub supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedded_context: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpCapabilities {
-    pub supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sse: Option<bool>,
 }
 
 // ── Session ─────────────────────────────────────────────────────────────────
@@ -370,6 +390,18 @@ pub enum SessionUpdate {
     #[serde(rename_all = "camelCase")]
     AvailableCommandsUpdate {
         available_commands: Vec<AcpCommand>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SessionInfoUpdate {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    UsageUpdate {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        input_tokens: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<usize>,
     },
 }
 
@@ -568,8 +600,8 @@ pub struct SetConfigOptionParams {
 pub fn map_stop_reason(reason: TurnStopReason) -> &'static str {
     match reason {
         TurnStopReason::Natural => "end_turn",
-        TurnStopReason::TurnLimit => "max_turns",
-        TurnStopReason::StepLimit => "step_limit",
+        TurnStopReason::TurnLimit => "max_turn_requests",
+        TurnStopReason::StepLimit => "max_tokens",
         TurnStopReason::Cancelled => "cancelled",
         TurnStopReason::Error => "error",
     }
