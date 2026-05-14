@@ -30,6 +30,11 @@ fn tool_started_maps_to_tool_call() {
     assert_eq!(json["status"], "in_progress");
     // rawInput should be parsed JSON
     assert_eq!(json["rawInput"]["command"], "ls");
+    assert_eq!(json["content"][0]["type"], "content");
+    assert!(json["content"][0]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("$ ls"));
 }
 
 #[test]
@@ -38,6 +43,11 @@ fn tool_started_with_invalid_json_uses_raw_string() {
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "tool_call");
     assert_eq!(json["rawInput"], "not json");
+    assert_eq!(json["content"][0]["type"], "content");
+    assert!(json["content"][0]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("not json"));
 }
 
 #[test]
@@ -45,6 +55,21 @@ fn tool_started_mcp_tool() {
     let update = map_tool_started("call_3", "mcp__server__tool", "{}");
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["kind"], "other");
+}
+
+#[test]
+fn tool_started_edit_includes_diff_content() {
+    let update = map_tool_started(
+        "call_4",
+        "edit_file",
+        r#"{"file_path":"src/lib.rs","old_string":"old","new_string":"new"}"#,
+    );
+    let json = serde_json::to_value(&update).unwrap();
+    assert_eq!(json["kind"], "edit");
+    assert_eq!(json["content"][0]["type"], "diff");
+    assert_eq!(json["content"][0]["path"], "src/lib.rs");
+    assert_eq!(json["content"][0]["oldText"], "old");
+    assert_eq!(json["content"][0]["newText"], "new");
 }
 
 #[test]
@@ -112,7 +137,10 @@ fn infer_tool_kind_fetch_tools() {
 #[test]
 fn infer_tool_kind_mcp_tools() {
     assert_eq!(infer_tool_kind("mcp__server__tool"), ToolKind::Other);
-    assert_eq!(infer_tool_kind("mcp__chrome-devtools__click"), ToolKind::Other);
+    assert_eq!(
+        infer_tool_kind("mcp__chrome-devtools__click"),
+        ToolKind::Other
+    );
 }
 
 #[test]
@@ -178,4 +206,40 @@ fn parse_permission_outcome_none() {
 fn parse_permission_outcome_invalid() {
     let val = serde_json::json!({ "outcome": "garbage" });
     assert_eq!(parse_permission_outcome(&Some(val)), None);
+}
+
+#[test]
+fn todo_add_updates_plan_snapshot() {
+    let mut entries = Vec::new();
+    let mut next_id = 1;
+    let update = map_todo_args_to_plan(
+        r#"{"action":"add","content":"Write compatibility tests"}"#,
+        &mut entries,
+        &mut next_id,
+    )
+    .unwrap();
+    let json = serde_json::to_value(&update).unwrap();
+    assert_eq!(json["sessionUpdate"], "plan");
+    assert_eq!(json["entries"][0]["id"], "1");
+    assert_eq!(json["entries"][0]["content"], "Write compatibility tests");
+    assert_eq!(json["entries"][0]["status"], "pending");
+}
+
+#[test]
+fn todo_update_changes_existing_plan_entry_status() {
+    let mut entries = Vec::new();
+    let mut next_id = 1;
+    map_todo_args_to_plan(
+        r#"{"action":"add","content":"Patch ACP"}"#,
+        &mut entries,
+        &mut next_id,
+    );
+    let update = map_todo_args_to_plan(
+        r#"{"action":"update","id":1,"status":"completed"}"#,
+        &mut entries,
+        &mut next_id,
+    )
+    .unwrap();
+    let json = serde_json::to_value(&update).unwrap();
+    assert_eq!(json["entries"][0]["status"], "completed");
 }

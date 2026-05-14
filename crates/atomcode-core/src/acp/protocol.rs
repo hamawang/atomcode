@@ -174,13 +174,11 @@ pub struct AgentCapabilities {
 #[serde(rename_all = "camelCase")]
 pub struct SessionCapabilitiesCfg {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub resume: Option<bool>,
+    pub fork: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub close: Option<bool>,
+    pub list: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub modes: Option<Modes>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub config_options: Option<Vec<ConfigOption>>,
+    pub resume: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,8 +315,49 @@ pub struct PromptResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
-    Text { text: String },
-    Image { url: String },
+    Text {
+        text: String,
+    },
+    Image {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", rename = "mimeType")]
+        mime_type: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        uri: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    ResourceLink {
+        uri: String,
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", rename = "mimeType")]
+        mime_type: Option<String>,
+    },
+    Resource {
+        resource: EmbeddedResource,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EmbeddedResource {
+    Text {
+        uri: String,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none", rename = "mimeType")]
+        mime_type: Option<String>,
+    },
+    Blob {
+        uri: String,
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
 }
 
 // ── Session updates ─────────────────────────────────────────────────────────
@@ -384,8 +423,7 @@ pub enum SessionUpdate {
     },
     #[serde(rename_all = "camelCase")]
     ConfigOptionUpdate {
-        config_id: String,
-        current_value: String,
+        config_options: Vec<ConfigOption>,
     },
     #[serde(rename_all = "camelCase")]
     AvailableCommandsUpdate {
@@ -408,7 +446,9 @@ pub enum SessionUpdate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToolCallContent {
-    Content { content: ContentBlock },
+    Content {
+        content: ContentBlock,
+    },
     Diff {
         path: String,
         #[serde(rename = "newText")]

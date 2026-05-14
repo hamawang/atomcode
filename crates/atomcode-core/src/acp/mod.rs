@@ -17,11 +17,15 @@ use serde_json::Value;
 use crate::agent::{AgentCommand, AgentEvent, AgentHandle};
 use crate::config::Config;
 use crate::mcp::config::{McpServerConfig, McpTransportConfig};
-use crate::mcp::{McpRegistry, register_mcp_tools_async};
+use crate::mcp::{register_mcp_tools_async, McpRegistry};
 use crate::session::{SessionId, SessionManager};
 
 use protocol::*;
 use transport::NdjsonTransport;
+
+const DEFAULT_MODE_ID: &str = "default";
+const PLAN_MODE_ID: &str = "plan";
+const LEGACY_CODE_MODE_ID: &str = "code";
 
 // ── Server state ──────────────────────────────────────────────────────────
 
@@ -55,6 +59,9 @@ struct ActiveSession {
     first_prompt_sent: bool,
     /// Tool call IDs for change_title — suppressed from UI.
     hidden_tool_calls: std::collections::HashSet<String>,
+    /// ACP plan entries mirrored from AtomCode's lightweight `todo` tool.
+    todo_plan_entries: Vec<PlanEntry>,
+    next_todo_plan_id: usize,
 }
 
 impl ActiveSession {
@@ -74,6 +81,7 @@ pub struct AcpServer {
     working_dir: PathBuf,
     agent_handle: Option<AgentHandle>,
     config: Config,
+    current_mode_id: String,
     /// MCP registry from client-injected servers (e.g. Happy's change_title).
     mcp_registry: Option<Arc<McpRegistry>>,
 }
@@ -112,6 +120,7 @@ impl AcpServer {
             working_dir,
             agent_handle: Some(agent_handle),
             config,
+            current_mode_id: DEFAULT_MODE_ID.to_owned(),
             mcp_registry: None,
         }
     }
@@ -172,10 +181,7 @@ impl AcpServer {
     async fn dispatch_client_message(&mut self, msg: JsonRpcMessage) -> Result<(), AcpError> {
         match msg {
             JsonRpcMessage::Request {
-                id,
-                method,
-                params,
-                ..
+                id, method, params, ..
             } => {
                 let result = match method.as_str() {
                     "initialize" => self.handle_initialize(params).await,
@@ -188,10 +194,7 @@ impl AcpServer {
                     "session/set_mode" => self.handle_set_mode(params).await,
                     "session/set_config_option" => self.handle_set_config_option(params).await,
                     "session/set_model" => self.handle_set_model(params).await,
-                    _ => Err(AcpError::Protocol(format!(
-                        "unknown method: {}",
-                        method
-                    ))),
+                    _ => Err(AcpError::Protocol(format!("unknown method: {}", method))),
                 };
 
                 match result {
@@ -242,10 +245,7 @@ impl AcpServer {
 
     // ── Handler: initialize ──────────────────────────────────────────────
 
-    async fn handle_initialize(
-        &mut self,
-        params: Option<Value>,
-    ) -> Result<Value, AcpError> {
+    async fn handle_initialize(&mut self, params: Option<Value>) -> Result<Value, AcpError> {
         if self.state != ServerState::Created {
             return Err(AcpError::Protocol("already initialized".into()));
         }
@@ -274,17 +274,16 @@ impl AcpServer {
                 prompt_capabilities: Some(PromptCapabilities {
                     image: Some(false),
                     audio: Some(false),
-                    embedded_context: Some(false),
+                    embedded_context: Some(true),
                 }),
                 mcp_capabilities: Some(McpCapabilities {
                     http: Some(true),
                     sse: Some(false),
                 }),
                 session_capabilities: Some(SessionCapabilitiesCfg {
-                    resume: Some(true),
-                    close: Some(true),
-                    modes: Some(build_modes()),
-                    config_options: None,
+                    fork: None,
+                    list: Some(serde_json::json!({})),
+                    resume: Some(serde_json::json!({})),
                 }),
             },
             auth_methods: Some(vec![]),
@@ -295,10 +294,7 @@ impl AcpServer {
 
     // ── Handler: session/new ─────────────────────────────────────────────
 
-    async fn handle_session_new(
-        &mut self,
-        params: Option<Value>,
-    ) -> Result<Value, AcpError> {
+    async fn handle_session_new(&mut self, params: Option<Value>) -> Result<Value, AcpError> {
         if self.state != ServerState::Ready {
             return Err(AcpError::Protocol(
                 "not ready (call initialize first, or session already active)".into(),
@@ -344,6 +340,8 @@ impl AcpServer {
             next_request_id: 1,
             first_prompt_sent: false,
             hidden_tool_calls: std::collections::HashSet::new(),
+            todo_plan_entries: Vec::new(),
+            next_todo_plan_id: 1,
         });
         self.state = ServerState::Active;
 
@@ -378,21 +376,26 @@ impl AcpServer {
         // slash-command autocomplete in the UI.
         let commands = self.build_available_commands();
         if !commands.is_empty() {
-            let update = SessionUpdate::AvailableCommandsUpdate { available_commands: commands };
+            let update = SessionUpdate::AvailableCommandsUpdate {
+                available_commands: commands,
+            };
             self.send_session_update(update).await?;
         }
 
         // Send session_info_update with a default title based on the working directory.
-        let title = self.working_dir.file_name()
+        let title = self
+            .working_dir
+            .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("AtomCode Session")
             .to_owned();
-        self.send_session_update(SessionUpdate::SessionInfoUpdate { title: Some(title) }).await?;
+        self.send_session_update(SessionUpdate::SessionInfoUpdate { title: Some(title) })
+            .await?;
 
         let result = NewSessionResult {
             session_id,
-            modes: Some(build_modes()),
-            config_options: Some(build_config_options(&self.config)),
+            modes: Some(build_modes(&self.current_mode_id)),
+            config_options: Some(build_config_options(&self.config, &self.current_mode_id)),
             models: Some(build_model_state(&self.config)),
         };
         serde_json::to_value(result).map_err(AcpError::Json)
@@ -409,10 +412,7 @@ impl AcpServer {
     // create the session first using the pre-created agent_handle, then
     // inject the historical messages.
 
-    async fn handle_session_load(
-        &mut self,
-        params: Option<Value>,
-    ) -> Result<Value, AcpError> {
+    async fn handle_session_load(&mut self, params: Option<Value>) -> Result<Value, AcpError> {
         let load_params: LoadSessionParams = params
             .map(|p| serde_json::from_value(p))
             .transpose()?
@@ -451,7 +451,9 @@ impl AcpServer {
                 pending_permission_id: None,
                 next_request_id: 1,
                 first_prompt_sent: false,
-            hidden_tool_calls: std::collections::HashSet::new(),
+                hidden_tool_calls: std::collections::HashSet::new(),
+                todo_plan_entries: Vec::new(),
+                next_todo_plan_id: 1,
             });
             self.state = ServerState::Active;
         }
@@ -470,21 +472,22 @@ impl AcpServer {
 
         eprintln!(
             "[acp] session/load: loaded session {} ({} messages)",
-            load_params.session_id,
-            saved.name,
+            load_params.session_id, saved.name,
         );
 
         // Send available commands.
         let commands = self.build_available_commands();
         if !commands.is_empty() {
-            let update = SessionUpdate::AvailableCommandsUpdate { available_commands: commands };
+            let update = SessionUpdate::AvailableCommandsUpdate {
+                available_commands: commands,
+            };
             self.send_session_update(update).await?;
         }
 
         let result = NewSessionResult {
             session_id: load_params.session_id,
-            modes: Some(build_modes()),
-            config_options: Some(build_config_options(&self.config)),
+            modes: Some(build_modes(&self.current_mode_id)),
+            config_options: Some(build_config_options(&self.config, &self.current_mode_id)),
             models: Some(build_model_state(&self.config)),
         };
         serde_json::to_value(result).map_err(AcpError::Json)
@@ -497,26 +500,27 @@ impl AcpServer {
             .session_manager
             .get_or_insert_with(|| SessionManager::new(&self.working_dir));
 
-        let metas = session_mgr.list().map_err(|e| {
-            AcpError::Internal(format!("failed to list sessions: {}", e))
-        })?;
+        let metas = session_mgr
+            .list()
+            .map_err(|e| AcpError::Internal(format!("failed to list sessions: {}", e)))?;
 
-        // Map to a JSON array of session summaries.
+        // Map to ACP SessionInfo objects.
         let sessions: Vec<Value> = metas
             .iter()
             .map(|m| {
                 serde_json::json!({
                     "sessionId": m.id.as_str(),
-                    "name": m.name,
-                    "workingDirectory": m.working_dir.to_string_lossy(),
-                    "createdAt": m.created_at,
-                    "updatedAt": m.updated_at,
-                    "messageCount": m.message_count,
+                    "title": m.name,
+                    "cwd": m.working_dir.to_string_lossy(),
+                    "updatedAt": m.updated_at.to_string(),
                 })
             })
             .collect();
 
-        Ok(Value::Array(sessions))
+        Ok(serde_json::json!({
+            "sessions": sessions,
+            "nextCursor": Value::Null,
+        }))
     }
 
     // ── Handler: session/close ───────────────────────────────────────────
@@ -536,10 +540,7 @@ impl AcpServer {
         rpc_id: Value,
         params: Option<Value>,
     ) -> Result<Value, AcpError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or(AcpError::NoActiveSession)?;
+        let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
 
         let prompt_params: PromptParams = params
             .map(|p| serde_json::from_value(p))
@@ -550,10 +551,7 @@ impl AcpServer {
         let user_text = prompt_params
             .prompt
             .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.as_str()),
-                ContentBlock::Image { .. } => None,
-            })
+            .filter_map(prompt_block_to_text)
             .collect::<Vec<_>>()
             .join("\n");
 
@@ -594,41 +592,29 @@ impl AcpServer {
 
     // ── Handler: session/set_mode ────────────────────────────────────────
 
-    async fn handle_set_mode(
-        &mut self,
-        params: Option<Value>,
-    ) -> Result<Value, AcpError> {
-        let session = self
-            .session
-            .as_ref()
-            .ok_or(AcpError::NoActiveSession)?;
-
+    async fn handle_set_mode(&mut self, params: Option<Value>) -> Result<Value, AcpError> {
         let mode_params: SetModeParams = params
             .map(|p| serde_json::from_value(p))
             .transpose()?
             .ok_or_else(|| AcpError::Protocol("session/set_mode requires params".into()))?;
 
-        let plan_mode = mode_params.mode_id == "plan";
+        let current_mode_id = self.apply_mode(&mode_params.mode_id).await?;
+        self.send_session_update(SessionUpdate::CurrentModeUpdate {
+            current_mode_id: current_mode_id.clone(),
+        })
+        .await?;
+        self.send_session_update(SessionUpdate::ConfigOptionUpdate {
+            config_options: build_config_options(&self.config, &self.current_mode_id),
+        })
+        .await?;
 
-        session
-            .handle
-            .cmd_tx
-            .send(AgentCommand::SetPlanMode(plan_mode))
-            .map_err(|_| AcpError::ChannelClosed)?;
-
-        Ok(serde_json::json!({ "currentModeId": mode_params.mode_id }))
+        Ok(serde_json::json!({ "currentModeId": current_mode_id }))
     }
 
     // ── Handler: session/set_config_option ────────────────────────────────
 
-    async fn handle_set_config_option(
-        &mut self,
-        params: Option<Value>,
-    ) -> Result<Value, AcpError> {
-        let _session = self
-            .session
-            .as_ref()
-            .ok_or(AcpError::NoActiveSession)?;
+    async fn handle_set_config_option(&mut self, params: Option<Value>) -> Result<Value, AcpError> {
+        let _session = self.session.as_ref().ok_or(AcpError::NoActiveSession)?;
 
         let cfg_params: SetConfigOptionParams = params
             .map(|p| serde_json::from_value(p))
@@ -637,51 +623,29 @@ impl AcpServer {
                 AcpError::Protocol("session/set_config_option requires params".into())
             })?;
 
-        let value_str = cfg_params.value.as_str()
+        let value_str = cfg_params
+            .value
+            .as_str()
             .map(|s| s.to_owned())
             .unwrap_or_else(|| cfg_params.value.to_string());
 
-        if cfg_params.config_id == "model" {
-            // value format: "provider_name/model_name"
-            if let Some(slash) = value_str.find('/') {
-                let provider_name = &value_str[..slash];
-                let model_name = &value_str[slash + 1..];
-
-                if self.config.providers.contains_key(provider_name) {
-                    self.config.default_provider = provider_name.to_owned();
-                    if let Some(pc) = self.config.providers.get_mut(provider_name) {
-                        pc.model = model_name.to_owned();
-                    }
-
-                    if let Some(session) = &self.session {
-                        let _ = session.handle.cmd_tx.send(
-                            AgentCommand::ReloadConfig(self.config.clone()),
-                        );
-                    }
-
-                    eprintln!("[acp] model switched to {}/{}", provider_name, model_name);
-
-                    // Push models_update so Happy's model panel refreshes.
-                    let models = build_model_state(&self.config);
-                    if let Some(session) = &self.session {
-                        let sid = session.session_id.clone();
-                        let params = serde_json::json!({
-                            "sessionId": sid,
-                            "update": serde_json::to_value(
-                                SessionUpdate::ConfigOptionUpdate {
-                                    config_id: "model".into(),
-                                    current_value: value_str.clone(),
-                                }
-                            ).unwrap_or_default(),
-                        });
-                        let notif = JsonRpcMessage::notification("session/update", Some(params));
-                        self.transport.write_message(&notif).await?;
-                    }
-                }
+        match cfg_params.config_id.as_str() {
+            "model" => self.apply_model(&value_str).await?,
+            "mode" => {
+                self.apply_mode(&value_str).await?;
+                self.send_session_update(SessionUpdate::CurrentModeUpdate {
+                    current_mode_id: self.current_mode_id.clone(),
+                })
+                .await?;
+            }
+            other => {
+                return Err(AcpError::Protocol(format!(
+                    "unknown config option: {other}"
+                )));
             }
         }
 
-        let options = build_config_options(&self.config);
+        let options = build_config_options(&self.config, &self.current_mode_id);
         Ok(serde_json::json!({ "configOptions": options }))
     }
 
@@ -695,28 +659,68 @@ impl AcpServer {
             .ok_or_else(|| AcpError::Protocol("session/set_model requires modelId".into()))?
             .to_owned();
 
-        // model_id format: "provider_name/model_name"
-        if let Some(slash) = model_id.find('/') {
-            let provider_name = &model_id[..slash];
-            let model_name = &model_id[slash + 1..];
-
-            if self.config.providers.contains_key(provider_name) {
-                self.config.default_provider = provider_name.to_owned();
-                if let Some(pc) = self.config.providers.get_mut(provider_name) {
-                    pc.model = model_name.to_owned();
-                }
-                if let Some(session) = &self.session {
-                    let _ = session.handle.cmd_tx.send(
-                        AgentCommand::ReloadConfig(self.config.clone()),
-                    );
-                }
-                eprintln!("[acp] model switched to {}/{}", provider_name, model_name);
-            }
-        }
+        self.apply_model(&model_id).await?;
+        let options = build_config_options(&self.config, &self.current_mode_id);
+        self.send_session_update(SessionUpdate::ConfigOptionUpdate {
+            config_options: options,
+        })
+        .await?;
 
         Ok(serde_json::json!({
             "models": build_model_state(&self.config),
         }))
+    }
+
+    async fn apply_mode(&mut self, mode_id: &str) -> Result<String, AcpError> {
+        let session = self.session.as_ref().ok_or(AcpError::NoActiveSession)?;
+
+        let normalized_mode_id = normalize_mode_id(mode_id)?;
+
+        session
+            .handle
+            .cmd_tx
+            .send(AgentCommand::SetPlanMode(
+                normalized_mode_id == PLAN_MODE_ID,
+            ))
+            .map_err(|_| AcpError::ChannelClosed)?;
+        self.current_mode_id = normalized_mode_id.to_owned();
+        Ok(self.current_mode_id.clone())
+    }
+
+    async fn apply_model(&mut self, model_id: &str) -> Result<(), AcpError> {
+        let session = self.session.as_ref().ok_or(AcpError::NoActiveSession)?;
+
+        let Some(slash) = model_id.find('/') else {
+            return Err(AcpError::Protocol(format!(
+                "model id must be provider/model: {model_id}"
+            )));
+        };
+
+        let provider_name = &model_id[..slash];
+        let model_name = &model_id[slash + 1..];
+        if provider_name.is_empty() || model_name.is_empty() {
+            return Err(AcpError::Protocol(format!(
+                "model id must be provider/model: {model_id}"
+            )));
+        }
+
+        let Some(provider) = self.config.providers.get_mut(provider_name) else {
+            return Err(AcpError::Protocol(format!(
+                "unknown provider: {provider_name}"
+            )));
+        };
+
+        self.config.default_provider = provider_name.to_owned();
+        provider.model = model_name.to_owned();
+
+        session
+            .handle
+            .cmd_tx
+            .send(AgentCommand::ReloadConfig(self.config.clone()))
+            .map_err(|_| AcpError::ChannelClosed)?;
+
+        eprintln!("[acp] model switched to {}/{}", provider_name, model_name);
+        Ok(())
     }
 
     // ── Handler: session/cancel (notification) ───────────────────────────
@@ -752,13 +756,29 @@ impl AcpServer {
                         session.hidden_tool_calls.insert(id.clone());
                     }
                 } else {
+                    let plan_update = if name == "todo" {
+                        self.session.as_mut().and_then(|session| {
+                            adapter::map_todo_args_to_plan(
+                                &arguments,
+                                &mut session.todo_plan_entries,
+                                &mut session.next_todo_plan_id,
+                            )
+                        })
+                    } else {
+                        None
+                    };
                     let update = adapter::map_tool_started(&id, &name, &arguments);
                     self.send_session_update(update).await?;
+                    if let Some(update) = plan_update {
+                        self.send_session_update(update).await?;
+                    }
                 }
             }
 
             AgentEvent::ToolOutputChunk { call_id, chunk } => {
-                let hidden = self.session.as_ref()
+                let hidden = self
+                    .session
+                    .as_ref()
                     .map(|s| s.hidden_tool_calls.contains(&call_id))
                     .unwrap_or(false);
                 if !hidden {
@@ -773,7 +793,9 @@ impl AcpServer {
                 success,
                 ..
             } => {
-                let hidden = self.session.as_mut()
+                let hidden = self
+                    .session
+                    .as_mut()
                     .map(|s| s.hidden_tool_calls.remove(&call_id))
                     .unwrap_or(false);
                 if !hidden {
@@ -799,10 +821,7 @@ impl AcpServer {
                 }
             }
 
-            AgentEvent::TurnComplete {
-                stop_reason,
-                ..
-            } => {
+            AgentEvent::TurnComplete { stop_reason, .. } => {
                 self.send_prompt_response(stop_reason).await?;
             }
 
@@ -865,10 +884,7 @@ impl AcpServer {
         reason: &str,
         call: &crate::tool::ToolCall,
     ) -> Result<(), AcpError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or(AcpError::NoActiveSession)?;
+        let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
 
         let request_id = session.alloc_request_id();
         session.pending_permission_id = Some(request_id.clone());
@@ -883,7 +899,7 @@ impl AcpServer {
                 title: Some(format!("{}: {}", tool_name, reason)),
                 kind: Some(adapter::infer_tool_kind(tool_name)),
                 status: Some(ToolCallStatus::Pending),
-                content: None,
+                content: Some(adapter::build_tool_input_content(tool_name, &raw_input)),
                 locations: None,
                 raw_input: Some(raw_input),
                 raw_output: None,
@@ -908,10 +924,7 @@ impl AcpServer {
         result: Option<Value>,
         error: Option<RpcError>,
     ) -> Result<(), AcpError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or(AcpError::NoActiveSession)?;
+        let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
 
         // Check if this is a response to our permission request.
         let is_permission_response = session
@@ -1024,10 +1037,7 @@ impl AcpServer {
         &mut self,
         stop_reason: crate::agent::TurnStopReason,
     ) -> Result<(), AcpError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or(AcpError::NoActiveSession)?;
+        let session = self.session.as_mut().ok_or(AcpError::NoActiveSession)?;
 
         let rpc_id = match session.pending_prompt_id.take() {
             Some(id) => id,
@@ -1042,16 +1052,43 @@ impl AcpServer {
             stop_reason: Some(map_stop_reason(stop_reason).to_owned()),
         };
 
-        let resp = JsonRpcMessage::success_response(
-            rpc_id,
-            serde_json::to_value(result)?,
-        );
+        let resp = JsonRpcMessage::success_response(rpc_id, serde_json::to_value(result)?);
         self.transport.write_message(&resp).await?;
         Ok(())
     }
 }
 
 // ── Free helpers ──────────────────────────────────────────────────────────
+
+fn prompt_block_to_text(block: &ContentBlock) -> Option<String> {
+    match block {
+        ContentBlock::Text { text } => Some(text.clone()),
+        ContentBlock::ResourceLink {
+            uri,
+            name,
+            title,
+            description,
+            ..
+        } => {
+            let label = title.as_deref().unwrap_or(name);
+            let mut text = format!("[context: {label}]\n{uri}");
+            if let Some(description) = description {
+                text.push_str(&format!("\n{description}"));
+            }
+            Some(text)
+        }
+        ContentBlock::Resource { resource } => match resource {
+            EmbeddedResource::Text { uri, text, .. } => Some(format!("[context: {uri}]\n{text}")),
+            EmbeddedResource::Blob { uri, mime_type, .. } => {
+                Some(format!("[context: {uri}]\n(binary resource: {mime_type})"))
+            }
+        },
+        ContentBlock::Image { uri, url, .. } => uri
+            .as_ref()
+            .or(url.as_ref())
+            .map(|image_uri| format!("[image: {image_uri}]")),
+    }
+}
 
 fn generate_session_title(user_text: &str) -> String {
     let trimmed = user_text.trim();
@@ -1064,28 +1101,37 @@ fn generate_session_title(user_text: &str) -> String {
     }
 }
 
-/// Build the default mode set (code + plan).
-fn build_modes() -> Modes {
-    Modes {
-        available_modes: vec![
-            Mode {
-                id: "code".into(),
-                name: "Code".into(),
-                description: Some("Normal coding mode — read, write, and execute.".into()),
-            },
-            Mode {
-                id: "plan".into(),
-                name: "Plan".into(),
-                description: Some(
-                    "Read-only exploration mode — no file edits or commands.".into(),
-                ),
-            },
-        ],
-        current_mode_id: "code".into(),
+fn normalize_mode_id(mode_id: &str) -> Result<&'static str, AcpError> {
+    match mode_id {
+        DEFAULT_MODE_ID | LEGACY_CODE_MODE_ID => Ok(DEFAULT_MODE_ID),
+        PLAN_MODE_ID => Ok(PLAN_MODE_ID),
+        other => Err(AcpError::Protocol(format!("unknown mode: {other}"))),
     }
 }
 
-fn build_config_options(config: &Config) -> Vec<ConfigOption> {
+/// Build the default mode set (default + plan).
+fn build_modes(current_mode_id: &str) -> Modes {
+    let current_mode_id = normalize_mode_id(current_mode_id).unwrap_or(DEFAULT_MODE_ID);
+
+    Modes {
+        available_modes: vec![
+            Mode {
+                id: DEFAULT_MODE_ID.into(),
+                name: "Default".into(),
+                description: Some("Normal coding mode — read, write, and execute.".into()),
+            },
+            Mode {
+                id: PLAN_MODE_ID.into(),
+                name: "Plan".into(),
+                description: Some("Read-only exploration mode — no file edits or commands.".into()),
+            },
+        ],
+        current_mode_id: current_mode_id.into(),
+    }
+}
+
+fn build_config_options(config: &Config, current_mode_id: &str) -> Vec<ConfigOption> {
+    let current_mode_id = normalize_mode_id(current_mode_id).unwrap_or(DEFAULT_MODE_ID);
     let mut model_options = Vec::new();
     let mut current_model = String::new();
 
@@ -1109,14 +1155,34 @@ fn build_config_options(config: &Config) -> Vec<ConfigOption> {
         }
     }
 
-    vec![ConfigOption {
-        id: "model".into(),
-        name: "Model".into(),
-        option_type: "select".into(),
-        category: Some("model".into()),
-        options: Some(model_options),
-        current_value: current_model,
-    }]
+    vec![
+        ConfigOption {
+            id: "mode".into(),
+            name: "Mode".into(),
+            option_type: "select".into(),
+            category: Some("mode".into()),
+            options: Some(
+                build_modes(current_mode_id)
+                    .available_modes
+                    .into_iter()
+                    .map(|mode| ConfigSelectOption {
+                        value: mode.id,
+                        name: mode.name,
+                        description: mode.description,
+                    })
+                    .collect(),
+            ),
+            current_value: current_mode_id.into(),
+        },
+        ConfigOption {
+            id: "model".into(),
+            name: "Model".into(),
+            option_type: "select".into(),
+            category: Some("model".into()),
+            options: Some(model_options),
+            current_value: current_model,
+        },
+    ]
 }
 
 fn build_model_state(config: &Config) -> ModelState {
@@ -1153,51 +1219,158 @@ fn build_model_state(config: &Config) -> ModelState {
 /// ```json
 /// { "name": "happy", "command": "/path/to/binary", "args": ["--url", "..."], "env": [] }
 /// ```
-/// `env` may be an array of `{"key":"K","value":"V"}` objects (Happy format)
+/// `env` may be an array of `{"name":"K","value":"V"}` objects (ACP/Happy format),
+/// legacy `{"key":"K","value":"V"}` objects,
 /// or a plain `{"K":"V"}` object.
 fn parse_mcp_servers(servers_json: &[Value]) -> Vec<McpServerConfig> {
     servers_json
         .iter()
         .filter_map(|s| {
             let name = s.get("name")?.as_str()?.to_owned();
-            let command = s.get("command")?.as_str()?.to_owned();
-            let args: Vec<String> = s
-                .get("args")
-                .and_then(|a| a.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            // Accept env as either [{"key":"K","value":"V"}] or {"K":"V"}.
-            let env: BTreeMap<String, String> = match s.get("env") {
-                Some(Value::Array(arr)) => arr
-                    .iter()
-                    .filter_map(|item| {
-                        let key = item.get("key")?.as_str()?.to_owned();
-                        let value = item.get("value")?.as_str()?.to_owned();
-                        Some((key, value))
+            match s.get("type").and_then(|v| v.as_str()) {
+                Some("http") => {
+                    let url = s.get("url")?.as_str()?.to_owned();
+                    let headers = parse_name_value_map(s.get("headers"));
+                    Some(McpServerConfig {
+                        name,
+                        disabled: false,
+                        config: McpTransportConfig::Http {
+                            url,
+                            headers,
+                            timeout_ms: None,
+                        },
                     })
-                    .collect(),
-                Some(Value::Object(obj)) => obj
-                    .iter()
-                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                    .collect(),
-                _ => BTreeMap::new(),
-            };
+                }
+                Some("sse") => None,
+                _ => {
+                    let command = s.get("command")?.as_str()?.to_owned();
+                    let args: Vec<String> = s
+                        .get("args")
+                        .and_then(|a| a.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let env = parse_name_value_map(s.get("env"));
 
-            Some(McpServerConfig {
-                name,
-                disabled: false,
-                config: McpTransportConfig::Stdio {
-                    command,
-                    args,
-                    env,
-                    timeout_ms: None,
-                },
-            })
+                    Some(McpServerConfig {
+                        name,
+                        disabled: false,
+                        config: McpTransportConfig::Stdio {
+                            command,
+                            args,
+                            env,
+                            timeout_ms: None,
+                        },
+                    })
+                }
+            }
         })
         .collect()
+}
+
+fn parse_name_value_map(value: Option<&Value>) -> BTreeMap<String, String> {
+    match value {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|item| {
+                let key = item
+                    .get("name")
+                    .or_else(|| item.get("key"))?
+                    .as_str()?
+                    .to_owned();
+                let value = item.get("value")?.as_str()?.to_owned();
+                Some((key, value))
+            })
+            .collect(),
+        Some(Value::Object(obj)) => obj
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn test_config() -> Config {
+        toml::from_str(
+            r#"
+            default_provider = "openai"
+
+            [providers.openai]
+            type = "openai"
+            api_key = "sk-test"
+            model = "gpt-4o"
+
+            [providers.local]
+            type = "openai"
+            api_key = "local-test"
+            model = "mimo-v2.5-pro"
+            "#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn build_config_options_includes_mode_selector() {
+        let options = build_config_options(&test_config(), "default");
+        assert!(options.iter().any(|option| {
+            option.id == "mode"
+                && option.category.as_deref() == Some("mode")
+                && option.current_value == "default"
+        }));
+    }
+
+    #[test]
+    fn build_modes_uses_happy_default_mode_id() {
+        let modes = build_modes("default");
+        let ids = modes
+            .available_modes
+            .iter()
+            .map(|mode| mode.id.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(modes.current_mode_id, "default");
+        assert_eq!(ids, vec!["default", "plan"]);
+    }
+
+    #[test]
+    fn parse_mcp_servers_accepts_happy_env_name_value_pairs() {
+        let configs = parse_mcp_servers(&[json!({
+            "name": "happy",
+            "command": "/bin/echo",
+            "args": ["ok"],
+            "env": [{"name": "TOKEN", "value": "secret"}]
+        })]);
+
+        let McpTransportConfig::Stdio { env, .. } = &configs[0].config else {
+            panic!("expected stdio MCP config");
+        };
+        assert_eq!(env.get("TOKEN").map(String::as_str), Some("secret"));
+    }
+
+    #[test]
+    fn parse_mcp_servers_accepts_http_servers_when_type_is_http() {
+        let configs = parse_mcp_servers(&[json!({
+            "type": "http",
+            "name": "docs",
+            "url": "https://mcp.example.test/mcp",
+            "headers": [{"name": "Authorization", "value": "Bearer token"}]
+        })]);
+
+        let McpTransportConfig::Http { url, headers, .. } = &configs[0].config else {
+            panic!("expected http MCP config");
+        };
+        assert_eq!(url, "https://mcp.example.test/mcp");
+        assert_eq!(
+            headers.get("Authorization").map(String::as_str),
+            Some("Bearer token")
+        );
+    }
 }

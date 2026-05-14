@@ -7,8 +7,8 @@
 use serde_json::Value;
 
 use super::protocol::{
-    ContentBlock, PermissionOption, PermissionOptionKind, PermissionOutcome, SessionUpdate,
-    ToolCallContent, ToolCallStatus, ToolKind,
+    ContentBlock, PermissionOption, PermissionOptionKind, PermissionOutcome, PlanEntry,
+    PlanEntryPriority, PlanEntryStatus, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
 };
 
 // ── Text / reasoning deltas ────────────────────────────────────────────────
@@ -50,18 +50,29 @@ pub fn map_tool_started(id: &str, name: &str, arguments: &str) -> SessionUpdate 
         title,
         kind: Some(infer_tool_kind(name)),
         status: Some(ToolCallStatus::InProgress),
-        content: None,
+        content: Some(build_tool_input_content(name, &raw_input)),
         locations: None,
         raw_input: Some(raw_input),
         raw_output: None,
     }
 }
 
-fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCallContent> {
+pub(super) fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCallContent> {
+    if !input.is_object() {
+        return vec![ToolCallContent::Content {
+            content: ContentBlock::Text {
+                text: format!("[{name}]\n{}", format_tool_value(input)),
+            },
+        }];
+    }
+
     let text = match name {
         "bash" => {
             let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            let desc = input.get("description").and_then(|v| v.as_str()).unwrap_or("");
+            let desc = input
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let mut s = format!("[bash]\n$ {cmd}");
             if !desc.is_empty() {
                 s.push_str(&format!("\n\n{desc}"));
@@ -69,7 +80,10 @@ fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCallContent> {
             s
         }
         "read_file" => {
-            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            let path = input
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let offset = input.get("offset").and_then(|v| v.as_u64());
             let limit = input.get("limit").and_then(|v| v.as_u64());
             let mut s = format!("[read_file]\n{path}");
@@ -82,9 +96,18 @@ fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCallContent> {
             s
         }
         "edit_file" | "search_replace" => {
-            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
-            let old = input.get("old_string").and_then(|v| v.as_str()).unwrap_or("");
-            let new = input.get("new_string").and_then(|v| v.as_str()).unwrap_or("");
+            let path = input
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let old = input
+                .get("old_string")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let new = input
+                .get("new_string")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             return vec![ToolCallContent::Diff {
                 path: path.to_owned(),
                 new_text: new.to_owned(),
@@ -92,7 +115,10 @@ fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCallContent> {
             }];
         }
         "create_file" | "write_file" => {
-            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            let path = input
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let content = input.get("content").and_then(|v| v.as_str()).unwrap_or("");
             let preview = truncate_str(content, 300);
             format!("[write_file]\n{path}\n\n{preview}")
@@ -139,13 +165,20 @@ fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCallContent> {
             format!("[{readable}]\n{formatted}")
         }
         other => {
-            let formatted = serde_json::to_string_pretty(input).unwrap_or_default();
+            let formatted = format_tool_value(input);
             format!("[{other}]\n{formatted}")
         }
     };
     vec![ToolCallContent::Content {
         content: ContentBlock::Text { text },
     }]
+}
+
+fn format_tool_value(input: &Value) -> String {
+    match input {
+        Value::String(s) => s.clone(),
+        _ => serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()),
+    }
 }
 
 fn build_tool_title(name: &str, input: &Value) -> String {
@@ -177,24 +210,15 @@ fn build_tool_title(name: &str, input: &Value) -> String {
             format!("Write: {path}")
         }
         "glob" => {
-            let pat = input
-                .get("pattern")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let pat = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
             format!("Glob: {pat}")
         }
         "grep" => {
-            let pat = input
-                .get("pattern")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let pat = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
             format!("Grep: {pat}")
         }
         "list_directory" => {
-            let path = input
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or(".");
+            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
             format!("List: {path}")
         }
         "web_fetch" => {
@@ -380,4 +404,57 @@ pub fn parse_permission_outcome(result: &Option<Value>) -> Option<PermissionOutc
     // The result object has an `outcome` field containing the tagged enum.
     let outcome_val = val.get("outcome")?;
     serde_json::from_value::<PermissionOutcome>(outcome_val.clone()).ok()
+}
+
+/// Apply AtomCode's `todo` tool args to an ACP `plan` snapshot.
+pub fn map_todo_args_to_plan(
+    arguments: &str,
+    entries: &mut Vec<PlanEntry>,
+    next_id: &mut usize,
+) -> Option<SessionUpdate> {
+    let input: Value = serde_json::from_str(arguments).ok()?;
+    let action = input.get("action")?.as_str()?;
+
+    match action {
+        "add" => {
+            let content = input
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Untitled task")
+                .to_owned();
+            let id = next_id.to_string();
+            *next_id += 1;
+            entries.push(PlanEntry {
+                id,
+                content,
+                status: PlanEntryStatus::Pending,
+                priority: PlanEntryPriority::Medium,
+                location: None,
+            });
+        }
+        "update" => {
+            let id = input.get("id")?.as_u64()?.to_string();
+            let status = input
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(todo_status_to_plan_status)
+                .unwrap_or(PlanEntryStatus::InProgress);
+            let entry = entries.iter_mut().find(|entry| entry.id == id)?;
+            entry.status = status;
+        }
+        "list" => return None,
+        _ => return None,
+    }
+
+    Some(SessionUpdate::Plan {
+        entries: entries.clone(),
+    })
+}
+
+fn todo_status_to_plan_status(status: &str) -> PlanEntryStatus {
+    match status {
+        "completed" => PlanEntryStatus::Completed,
+        "in_progress" => PlanEntryStatus::InProgress,
+        _ => PlanEntryStatus::Pending,
+    }
 }

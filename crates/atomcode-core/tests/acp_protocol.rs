@@ -13,7 +13,9 @@ fn parse_jsonrpc_request() {
     });
     let msg: JsonRpcMessage = serde_json::from_value(raw).unwrap();
     match msg {
-        JsonRpcMessage::Request { id, method, params, .. } => {
+        JsonRpcMessage::Request {
+            id, method, params, ..
+        } => {
             assert_eq!(id, json!(1));
             assert_eq!(method, "initialize");
             assert!(params.is_some());
@@ -48,7 +50,9 @@ fn parse_jsonrpc_response() {
     });
     let msg: JsonRpcMessage = serde_json::from_value(raw).unwrap();
     match msg {
-        JsonRpcMessage::Response { id, result, error, .. } => {
+        JsonRpcMessage::Response {
+            id, result, error, ..
+        } => {
             assert_eq!(id, json!(42));
             assert!(result.is_some());
             assert!(error.is_none());
@@ -60,7 +64,9 @@ fn parse_jsonrpc_response() {
 #[test]
 fn serialize_session_update_text() {
     let update = SessionUpdate::AgentMessageChunk {
-        content: ContentBlock::Text { text: "hello world".into() },
+        content: ContentBlock::Text {
+            text: "hello world".into(),
+        },
         message_id: None,
     };
     let v = serde_json::to_value(&update).unwrap();
@@ -94,6 +100,31 @@ fn serialize_session_update_tool_call() {
     assert!(v.get("content").is_none());
     assert!(v.get("locations").is_none());
     assert!(v.get("rawOutput").is_none());
+}
+
+#[test]
+fn serialize_config_option_update_sends_full_options_snapshot() {
+    let update = SessionUpdate::ConfigOptionUpdate {
+        config_options: vec![ConfigOption {
+            id: "model".into(),
+            name: "Model".into(),
+            option_type: "select".into(),
+            category: Some("model".into()),
+            options: Some(vec![ConfigSelectOption {
+                value: "openai/gpt-4o".into(),
+                name: "gpt-4o".into(),
+                description: None,
+            }]),
+            current_value: "openai/gpt-4o".into(),
+        }],
+    };
+    let v = serde_json::to_value(&update).unwrap();
+    assert_eq!(v["sessionUpdate"], "config_option_update");
+    assert!(v["configOptions"].is_array());
+    assert_eq!(v["configOptions"][0]["id"], "model");
+    assert_eq!(v["configOptions"][0]["currentValue"], "openai/gpt-4o");
+    assert!(v.get("configId").is_none());
+    assert!(v.get("currentValue").is_none());
 }
 
 #[test]
