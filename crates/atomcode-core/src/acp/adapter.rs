@@ -43,15 +43,60 @@ pub fn map_tool_started(id: &str, name: &str, arguments: &str) -> SessionUpdate 
     let raw_input: Value =
         serde_json::from_str(arguments).unwrap_or_else(|_| Value::String(arguments.to_owned()));
 
+    let title = build_tool_title(name, &raw_input);
+
     SessionUpdate::ToolCall {
         tool_call_id: id.to_owned(),
-        title: name.to_owned(),
+        title,
         kind: Some(infer_tool_kind(name)),
         status: Some(ToolCallStatus::InProgress),
         content: None,
         locations: None,
         raw_input: Some(raw_input),
         raw_output: None,
+    }
+}
+
+fn build_tool_title(name: &str, input: &Value) -> String {
+    match name {
+        "bash" => {
+            let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            let short = if cmd.len() > 80 { &cmd[..80] } else { cmd };
+            format!("Run: {short}")
+        }
+        "read_file" => {
+            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            format!("Read: {path}")
+        }
+        "edit_file" | "search_replace" => {
+            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            format!("Edit: {path}")
+        }
+        "create_file" | "write_file" => {
+            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            format!("Write: {path}")
+        }
+        "glob" => {
+            let pat = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+            format!("Glob: {pat}")
+        }
+        "grep" => {
+            let pat = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+            format!("Grep: {pat}")
+        }
+        "list_directory" => {
+            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            format!("List: {path}")
+        }
+        "web_fetch" => {
+            let url = input.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            format!("Fetch: {url}")
+        }
+        "web_search" => {
+            let q = input.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            format!("Search: {q}")
+        }
+        other => other.to_owned(),
     }
 }
 

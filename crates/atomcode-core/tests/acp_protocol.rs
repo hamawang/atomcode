@@ -223,13 +223,11 @@ fn serialize_tool_call_content_variants() {
 
     // Terminal variant
     let terminal = ToolCallContent::Terminal {
-        command: Some("ls -la".into()),
-        output: Some("file1\nfile2".into()),
+        terminal_id: "term-1".into(),
     };
     let v = serde_json::to_value(&terminal).unwrap();
     assert_eq!(v["type"], "terminal");
-    assert_eq!(v["command"], "ls -la");
-    assert_eq!(v["output"], "file1\nfile2");
+    assert_eq!(v["terminalId"], "term-1");
 }
 
 #[test]

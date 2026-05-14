@@ -25,7 +25,7 @@ fn tool_started_maps_to_tool_call() {
     let json = serde_json::to_value(&update).unwrap();
     assert_eq!(json["sessionUpdate"], "tool_call");
     assert_eq!(json["toolCallId"], "call_1");
-    assert_eq!(json["title"], "bash");
+    assert_eq!(json["title"], "Run: ls");
     assert_eq!(json["kind"], "execute");
     assert_eq!(json["status"], "in_progress");
     // rawInput should be parsed JSON

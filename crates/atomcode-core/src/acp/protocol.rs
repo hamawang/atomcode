@@ -351,16 +351,14 @@ pub enum ToolCallContent {
     Content { content: ContentBlock },
     Diff {
         path: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        before: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        after: Option<String>,
+        #[serde(rename = "newText")]
+        new_text: String,
+        #[serde(rename = "oldText", skip_serializing_if = "Option::is_none")]
+        old_text: Option<String>,
     },
     Terminal {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        command: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        output: Option<String>,
+        #[serde(rename = "terminalId")]
+        terminal_id: String,
     },
 }
 
