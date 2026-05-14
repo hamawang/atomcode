@@ -102,6 +102,9 @@ impl OpenAiProvider {
         {
             return ReasoningPolicy::Include;
         }
+        if m.contains("mimo") || u.contains("mimo") {
+            return ReasoningPolicy::Include;
+        }
         ReasoningPolicy::Exclude
     }
 
