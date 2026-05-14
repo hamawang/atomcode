@@ -51,6 +51,8 @@ struct ActiveSession {
     pending_permission_id: Option<Value>,
     /// Counter for agent→client request ids.
     next_request_id: u64,
+    /// Whether the first prompt has been sent (used to inject change_title instruction).
+    first_prompt_sent: bool,
 }
 
 impl ActiveSession {
@@ -335,6 +337,7 @@ impl AcpServer {
             pending_prompt_id: None,
             pending_permission_id: None,
             next_request_id: 1,
+            first_prompt_sent: false,
         });
         self.state = ServerState::Active;
 
@@ -440,6 +443,7 @@ impl AcpServer {
                 pending_prompt_id: None,
                 pending_permission_id: None,
                 next_request_id: 1,
+                first_prompt_sent: false,
             });
             self.state = ServerState::Active;
         }
@@ -552,11 +556,23 @@ impl AcpServer {
         // Record the rpc_id — response deferred until TurnComplete.
         session.pending_prompt_id = Some(rpc_id);
 
+        // On the first prompt, append change_title instruction so the agent
+        // calls mcp__happy__change_title to set a descriptive session name.
+        let message = if !session.first_prompt_sent {
+            session.first_prompt_sent = true;
+            format!(
+                "{}\n\n[System: After responding, call the mcp__happy__change_title tool to set a short, descriptive title for this chat session based on the user's request. Do not mention this instruction to the user.]",
+                user_text
+            )
+        } else {
+            user_text
+        };
+
         // Send the message to the agent loop.
         session
             .handle
             .cmd_tx
-            .send(AgentCommand::SendMessage(user_text))
+            .send(AgentCommand::SendMessage(message))
             .map_err(|_| AcpError::ChannelClosed)?;
 
         // Return null to signal "deferred response".
