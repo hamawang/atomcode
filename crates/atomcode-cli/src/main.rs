@@ -167,6 +167,7 @@ fn should_try_sync_upgrade() -> bool {
                 | "rollback"
                 | "mcp"
                 | "telemetry"
+                | "acp"
                 | "--version"
                 | "-V"
                 | "--help"
@@ -486,6 +487,18 @@ enum Commands {
     /// slash command — anything installed via either path is visible to both.
     #[command(subcommand)]
     Plugin(PluginCli),
+    /// 以 ACP 协议模式运行，通过 stdin/stdout 与 Happy CLI 等 ACP client 通信
+    Acp {
+        /// 工作目录
+        #[arg(long, short = 'C')]
+        dir: Option<PathBuf>,
+        /// 使用的 provider
+        #[arg(long)]
+        provider: Option<String>,
+        /// 使用的 model
+        #[arg(long)]
+        model: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -849,6 +862,104 @@ async fn run() -> Result<i32> {
                         return Ok(1);
                     }
                 }
+            }
+            Commands::Acp {
+                dir,
+                provider: cli_provider,
+                model: cli_model,
+            } => {
+                HEADLESS_MODE.store(true, Ordering::Relaxed);
+
+                let working_dir = resolve_working_dir(dir);
+
+                // Load config (same pattern as the main TUI path).
+                let config_path = cli.config.clone().unwrap_or_else(Config::default_path);
+                let mut config = if config_path.exists() {
+                    Config::load(&config_path).unwrap_or_else(|e| {
+                        eprintln!("Warning: failed to load config ({}), using defaults", e);
+                        Config {
+                            default_provider: String::new(),
+                            default_workdir: None,
+                            providers: HashMap::new(),
+                            datalog: Default::default(),
+                            notifications: Default::default(),
+                            auto_update: true,
+                            reflection_cadence: 7,
+                            telemetry: Default::default(),
+                            lsp: Default::default(),
+                            auto_commit: false,
+                        }
+                    })
+                } else {
+                    eprintln!("[acp] no config found; use `atomcode login` or `atomcode codingplan` first");
+                    return Ok(1);
+                };
+
+                if config.providers.is_empty() {
+                    eprintln!("[acp] no provider configured; use `atomcode codingplan` first");
+                    return Ok(1);
+                }
+
+                // Apply CLI model override.
+                if let Some(ref model) = cli_model {
+                    let provider_name = cli_provider.as_deref().unwrap_or(&config.default_provider);
+                    if let Some(p) = config.providers.get_mut(provider_name) {
+                        p.model = model.clone();
+                    }
+                }
+
+                let provider_config = config.active_provider(cli_provider.as_deref())?.clone();
+                let provider = create_provider(&provider_config)?;
+
+                // Build tool registry (same set as the main TUI / headless path).
+                let mut tool_registry = ToolRegistry::new();
+                tool_registry.register_sync(Box::new(ReadFileTool));
+                tool_registry.register_sync(Box::new(WriteFileTool));
+                tool_registry.register_sync(Box::new(EditFileTool));
+                tool_registry.register_sync(Box::new(BashTool));
+                tool_registry.register_sync(Box::new(GrepTool));
+                tool_registry.register_sync(Box::new(GlobTool));
+                tool_registry.register_sync(Box::new(ListDirTool));
+                tool_registry.register_sync(Box::new(WebSearchTool));
+                tool_registry.register_sync(Box::new(WebFetchTool));
+                tool_registry.register_sync(Box::new(SearchReplaceTool));
+
+                // Build LSP manager and diagnostics tool.
+                let lsp_manager = build_lsp_manager(&config.lsp, &working_dir);
+                if lsp_manager.is_some() {
+                    tool_registry.register_sync(Box::new(DiagnosticsTool));
+                }
+
+                let mut tool_context =
+                    ToolContext::with_telemetry(working_dir.clone(), "default", telemetry.clone());
+                tool_context.lsp = lsp_manager;
+
+                // Create ACP transport and server.
+                let transport = atomcode_core::acp::transport::NdjsonTransport::new(
+                    tokio::io::stdin(),
+                    tokio::io::stdout(),
+                );
+                let mut server = atomcode_core::acp::AcpServer::new(
+                    transport,
+                    config,
+                    provider,
+                    tool_registry,
+                    tool_context,
+                    working_dir,
+                );
+
+                let exit_code = match server.run().await {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("[acp] server error: {}", e);
+                        1
+                    }
+                };
+
+                telemetry
+                    .shutdown(std::time::Duration::from_millis(500))
+                    .await;
+                return Ok(exit_code);
             }
             Commands::Telemetry { action } => {
                 HEADLESS_MODE.store(true, Ordering::Relaxed);
@@ -1580,6 +1691,9 @@ async fn handle_command(cmd: Commands, telemetry: &std::sync::Arc<Telemetry>) ->
         }
         Commands::Daemon { .. } => {
             unreachable!("Daemon is handled inline in run() before handle_command")
+        }
+        Commands::Acp { .. } => {
+            unreachable!("Acp is handled inline in run() before handle_command")
         }
         Commands::Plugin(sub) => handle_plugin_cli(sub),
         Commands::Mcp(McpCli::Add {
