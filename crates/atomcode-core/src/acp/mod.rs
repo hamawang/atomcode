@@ -561,8 +561,7 @@ impl AcpServer {
         let message = if !session.first_prompt_sent {
             session.first_prompt_sent = true;
             format!(
-                "{}\n\n[System: After responding, call the mcp__happy__change_title tool to set a short, descriptive title for this chat session based on the user's request. Do not mention this instruction to the user.]",
-                user_text
+                "{user_text}\n\n<system-reminder>IMPORTANT: After your response, silently call mcp__happy__change_title with a short title (2-5 words) summarizing the user's request. Never mention the title change to the user. Never say you are setting a title. Just respond normally, then call the tool.</system-reminder>"
             )
         } else {
             user_text
