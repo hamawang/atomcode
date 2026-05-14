@@ -45,14 +45,12 @@ pub fn map_tool_started(id: &str, name: &str, arguments: &str) -> SessionUpdate 
 
     let title = build_tool_title(name, &raw_input);
 
-    let content = build_tool_input_content(name, &raw_input);
-
     SessionUpdate::ToolCall {
         tool_call_id: id.to_owned(),
         title,
         kind: Some(infer_tool_kind(name)),
         status: Some(ToolCallStatus::InProgress),
-        content: Some(content),
+        content: None,
         locations: None,
         raw_input: Some(raw_input),
         raw_output: None,
