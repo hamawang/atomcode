@@ -251,7 +251,7 @@ pub enum ConfigOptionValue {
 #[serde(rename_all = "camelCase")]
 pub struct PromptParams {
     pub session_id: String,
-    pub content: Vec<ContentBlock>,
+    pub prompt: Vec<ContentBlock>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

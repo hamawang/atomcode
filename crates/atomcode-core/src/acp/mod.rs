@@ -396,7 +396,7 @@ impl AcpServer {
 
         // Build user message from content blocks.
         let user_text = prompt_params
-            .content
+            .prompt
             .iter()
             .filter_map(|block| match block {
                 ContentBlock::Text { text } => Some(text.as_str()),
