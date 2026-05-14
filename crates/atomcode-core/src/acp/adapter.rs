@@ -45,12 +45,18 @@ pub fn map_tool_started(id: &str, name: &str, arguments: &str) -> SessionUpdate 
 
     let title = build_tool_title(name, &raw_input);
 
+    // Send content as a plain JSON object (not array) so Happy's
+    // parseArgsFromContent returns it directly instead of wrapping
+    // in {items:[...]}. This bypasses strict ACP schema validation
+    // but Happy still processes the notification (logs a warning).
+    let content = build_tool_args_object(name, &raw_input);
+
     SessionUpdate::ToolCall {
         tool_call_id: id.to_owned(),
         title,
         kind: Some(infer_tool_kind(name)),
         status: Some(ToolCallStatus::InProgress),
-        content: None,
+        content: Some(content),
         locations: None,
         raw_input: Some(raw_input),
         raw_output: None,
@@ -146,6 +152,54 @@ fn build_tool_input_content(name: &str, input: &Value) -> Vec<ToolCallContent> {
     vec![ToolCallContent::Content {
         content: ContentBlock::Text { text },
     }]
+}
+
+fn build_tool_args_object(name: &str, input: &Value) -> Value {
+    match name {
+        "bash" => {
+            let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            let desc = input.get("description").and_then(|v| v.as_str()).unwrap_or("");
+            let mut obj = serde_json::json!({"command": cmd});
+            if !desc.is_empty() {
+                obj["description"] = Value::String(desc.to_owned());
+            }
+            obj
+        }
+        "read_file" => {
+            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            serde_json::json!({"file_path": path})
+        }
+        "edit_file" | "search_replace" => {
+            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            serde_json::json!({"file_path": path})
+        }
+        "create_file" | "write_file" => {
+            let path = input.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            serde_json::json!({"file_path": path})
+        }
+        "grep" => {
+            let pattern = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            serde_json::json!({"pattern": pattern, "path": path})
+        }
+        "glob" => {
+            let pattern = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+            serde_json::json!({"pattern": pattern})
+        }
+        "list_directory" => {
+            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            serde_json::json!({"path": path})
+        }
+        "web_fetch" => {
+            let url = input.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            serde_json::json!({"url": url})
+        }
+        "web_search" => {
+            let q = input.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            serde_json::json!({"query": q})
+        }
+        _ => input.clone(),
+    }
 }
 
 fn build_tool_title(name: &str, input: &Value) -> String {
