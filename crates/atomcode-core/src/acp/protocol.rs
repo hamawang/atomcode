@@ -204,6 +204,24 @@ pub struct NewSessionResult {
     pub modes: Option<Modes>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_options: Option<Vec<ConfigOption>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<ModelState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelState {
+    pub available_models: Vec<ModelInfo>,
+    pub current_model_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelInfo {
+    pub model_id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

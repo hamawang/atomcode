@@ -332,6 +332,7 @@ impl AcpServer {
             session_id,
             modes: Some(build_modes()),
             config_options: Some(build_config_options(&self.config)),
+            models: Some(build_model_state(&self.config)),
         };
         serde_json::to_value(result).map_err(AcpError::Json)
     }
@@ -421,6 +422,7 @@ impl AcpServer {
             session_id: load_params.session_id,
             modes: Some(build_modes()),
             config_options: Some(build_config_options(&self.config)),
+            models: Some(build_model_state(&self.config)),
         };
         serde_json::to_value(result).map_err(AcpError::Json)
     }
@@ -926,4 +928,32 @@ fn build_config_options(config: &Config) -> Vec<ConfigOption> {
         options: Some(model_options),
         current_value: current_model,
     }]
+}
+
+fn build_model_state(config: &Config) -> ModelState {
+    let mut models = Vec::new();
+    let mut current = String::new();
+
+    for (name, pc) in &config.providers {
+        let model_id = format!("{}/{}", name, pc.model);
+        if name == &config.default_provider {
+            current = model_id.clone();
+        }
+        models.push(ModelInfo {
+            model_id,
+            name: pc.model.clone(),
+            description: Some(format!("Provider: {}", name)),
+        });
+    }
+
+    if current.is_empty() {
+        if let Some(m) = models.first() {
+            current = m.model_id.clone();
+        }
+    }
+
+    ModelState {
+        available_models: models,
+        current_model_id: current,
+    }
 }
