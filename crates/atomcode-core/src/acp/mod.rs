@@ -581,6 +581,23 @@ impl AcpServer {
                     }
 
                     eprintln!("[acp] model switched to {}/{}", provider_name, model_name);
+
+                    // Push models_update so Happy's model panel refreshes.
+                    let models = build_model_state(&self.config);
+                    if let Some(session) = &self.session {
+                        let sid = session.session_id.clone();
+                        let params = serde_json::json!({
+                            "sessionId": sid,
+                            "update": serde_json::to_value(
+                                SessionUpdate::ConfigOptionUpdate {
+                                    config_id: "model".into(),
+                                    current_value: value_str.clone(),
+                                }
+                            ).unwrap_or_default(),
+                        });
+                        let notif = JsonRpcMessage::notification("session/update", Some(params));
+                        self.transport.write_message(&notif).await?;
+                    }
                 }
             }
         }
@@ -975,7 +992,7 @@ fn build_config_options(config: &Config) -> Vec<ConfigOption> {
         id: "model".into(),
         name: "Model".into(),
         option_type: "select".into(),
-        category: Some("General".into()),
+        category: Some("model".into()),
         options: Some(model_options),
         current_value: current_model,
     }]
