@@ -1493,7 +1493,7 @@ mod telemetry_tests {
             ephemeral: true,
 
 };
-let test_ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =
+        let test_ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder> =
             std::sync::Arc::new(crate::ctx::DefaultCtx::new(&test_provider_cfg));
 
         let runner = TurnRunner {

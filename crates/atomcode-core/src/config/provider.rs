@@ -89,16 +89,6 @@ pub struct ProviderConfig {
     pub safety_settings: Option<Vec<serde_json::Value>>,
 }
 
-impl ProviderConfig {
-    /// True if this provider's active model can accept image inputs.
-    /// Driven entirely by the model-name heuristic in
-    /// `provider::model_name_suggests_vision` — if a future model isn't
-    /// recognised, extend the heuristic rather than threading a
-    /// per-provider config flag (no user-facing knob to discover).
-    pub fn accepts_images(&self) -> bool {
-        crate::provider::model_name_suggests_vision(&self.model)
-    }
-}
 
 fn default_context_window() -> usize {
     128000
@@ -108,6 +98,19 @@ pub fn default_context_window_for(provider_type: &str) -> usize {
     match provider_type {
         "ollama" => 8000,
         _ => 128000,
+    }
+}
+
+impl ProviderConfig {
+    /// True if this provider's active model can accept image inputs.
+    /// Driven entirely by the model-name heuristic in
+    /// True if this provider's active model can accept image inputs.
+    /// Driven entirely by the model-name heuristic in
+    /// `provider::model_name_suggests_vision` — if a future model isn't
+    /// recognised, extend the heuristic rather than threading a
+    /// per-provider config flag (no user-facing knob to discover).
+    pub fn accepts_images(&self) -> bool {
+        crate::provider::model_name_suggests_vision(&self.model)
     }
 }
 
