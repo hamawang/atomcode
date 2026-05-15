@@ -73,7 +73,8 @@ mod tests {
             safety_settings: None,
             skip_tls_verify: false,
             ephemeral: false,
-        }
+
+}
     }
 
     #[test]

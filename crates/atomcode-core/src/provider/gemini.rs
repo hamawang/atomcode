@@ -138,6 +138,7 @@ impl GeminiProvider {
                     text,
                     tool_calls,
                     reasoning_content,
+                    ..
                 } => {
                     let mut parts = Vec::new();
                     if let Some(rc) = reasoning_content.as_ref().filter(|s| !s.is_empty()) {
@@ -197,6 +198,24 @@ impl GeminiProvider {
                                 "response": response_val
                             }
                         }]
+                    }));
+                }
+                MessageContent::MultiPart { text, images } => {
+                    let mut parts = Vec::new();
+                    if let Some(t) = text.as_ref().filter(|s| !s.is_empty()) {
+                        parts.push(json!({"text": t}));
+                    }
+                    for img in images {
+                        parts.push(json!({
+                            "inlineData": {
+                                "mimeType": img.media_type,
+                                "data": img.data
+                            }
+                        }));
+                    }
+                    contents.push(json!({
+                        "role": "user",
+                        "parts": parts
                     }));
                 }
                 MessageContent::ToolResultRef(r) => {

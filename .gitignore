@@ -76,3 +76,5 @@ docs/superpowers
 # Superpowers plugin state
 .superpowers/
 .plan_docs
+extensions/vscode/resources/bin/
+.kiro

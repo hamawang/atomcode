@@ -157,6 +157,7 @@ pub(crate) async fn create_provider(Json(req): Json<CreateProviderRequest>) -> i
         stop_sequences: req.stop_sequences,
         skip_tls_verify: req.skip_tls_verify,
         ephemeral: false,
+        safety_settings: None,
     };
 
     config.providers.insert(name.clone(), provider);

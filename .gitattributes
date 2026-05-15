@@ -1,0 +1,2 @@
+'extensions/vscode/resources/bin/*/atomcode-daemon' filter=lfs diff=lfs merge=lfs -text
+'extensions/vscode/resources/bin/darwin-arm64/atomcode-daemon' filter=lfs diff=lfs merge=lfs -text
