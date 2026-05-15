@@ -48,7 +48,6 @@ atomcode-telemetry = { path = "../atomcode-telemetry" }
 # Non-blocking poll on stdin in the OAuth callback path so the stdin
 # reader thread can exit cleanly when the HTTP listener wins — otherwise
 # it stays blocked in read_line() and steals the user's first keystroke
-# after login returns.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

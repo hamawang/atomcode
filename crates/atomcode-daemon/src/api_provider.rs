@@ -162,13 +162,7 @@ pub(crate) async fn create_provider(Json(req): Json<CreateProviderRequest>) -> i
 
     config.providers.insert(name.clone(), provider);
 
-    // Handle default provider
-    if req.set_default {
-        config.default_provider = name.clone();
-    } else if config.default_provider.is_empty()
-        || !config.providers.contains_key(&config.default_provider)
-    {
-        // No valid default exists, set new provider as default
+    if is_new || config.default_provider.is_empty() {
         config.default_provider = name.clone();
     }
 

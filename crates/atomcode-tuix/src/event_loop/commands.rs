@@ -36,7 +36,7 @@ fn build_oauth_provider() -> ProviderConfig {
         base_url: Some("https://api-ai.gitcode.com/v1".to_string()),
         system_prompt: None,
         user_agent: None,
-        context_window: 64_000,
+        context_window: 128000,
         max_tokens: None,
         thinking_type: None,
         thinking_keep: None,
@@ -52,7 +52,6 @@ fn build_oauth_provider() -> ProviderConfig {
         safety_settings: None,
     }
 }
-
 // Historical note: there was a `const OAUTH_PROVIDER_NAME = "AtomGit"`
 // and a `build_oauth_provider` helper here. Both are owned by
 // `coding_plan::setup` now — `/login` is identity-only, provider
