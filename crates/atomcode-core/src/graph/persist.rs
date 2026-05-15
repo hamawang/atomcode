@@ -4,6 +4,11 @@ use anyhow::Result;
 
 use super::CodeGraph;
 
+/// The gitignore content written into every `.atomcode/` directory so that
+/// the entire auto-generated cache folder is ignored by Git without needing
+/// an external `.gitignore` rule.
+const ATOMCODE_GITIGNORE: &[u8] = b"*\n!.gitignore\n";
+
 /// Serialize a CodeGraph to bytes using bincode.
 pub fn serialize(graph: &CodeGraph) -> Result<Vec<u8>> {
     let bytes = bincode::serialize(graph)?;
@@ -25,10 +30,22 @@ pub fn load(path: &Path) -> CodeGraph {
     }
 }
 
+/// Ensure a `.gitignore` exists under `dir` so that the auto-generated
+/// `.atomcode/` cache folder is automatically excluded from Git tracking.
+fn ensure_gitignore(dir: &Path) {
+    let gitignore = dir.join(".gitignore");
+    if !gitignore.exists() {
+        let _ = std::fs::write(&gitignore, ATOMCODE_GITIGNORE);
+    }
+}
+
 /// Save a CodeGraph to a file, creating parent directories if needed.
+/// Also writes `.atomcode/.gitignore` on first creation so the cache
+/// directory is transparently ignored by Git.
 pub fn save(graph: &CodeGraph, path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
+        ensure_gitignore(parent);
     }
     let bytes = serialize(graph)?;
     std::fs::write(path, bytes)?;
