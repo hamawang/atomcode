@@ -32,11 +32,14 @@ pub fn load(path: &Path) -> CodeGraph {
 
 /// Ensure a `.gitignore` exists under `dir` so that the auto-generated
 /// `.atomcode/` cache folder is automatically excluded from Git tracking.
-fn ensure_gitignore(dir: &Path) {
+/// Returns an error if the write fails (e.g., permission denied, disk full,
+/// or read-only filesystem).
+fn ensure_gitignore(dir: &Path) -> Result<()> {
     let gitignore = dir.join(".gitignore");
     if !gitignore.exists() {
-        let _ = std::fs::write(&gitignore, ATOMCODE_GITIGNORE);
+        std::fs::write(&gitignore, ATOMCODE_GITIGNORE)?;
     }
+    Ok(())
 }
 
 /// Save a CodeGraph to a file, creating parent directories if needed.
@@ -45,7 +48,7 @@ fn ensure_gitignore(dir: &Path) {
 pub fn save(graph: &CodeGraph, path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
-        ensure_gitignore(parent);
+        ensure_gitignore(parent)?;
     }
     let bytes = serialize(graph)?;
     std::fs::write(path, bytes)?;
