@@ -10,14 +10,12 @@ use serde_json::Value;
 
 use crate::mcp::config::{McpServerConfig, McpTransportConfig};
 
-/// Parse MCP server configs from the JSON array sent by ACP clients (e.g. Happy).
+/// Parse MCP server configs from the JSON array sent by ACP clients.
 ///
-/// Expected format per entry:
-/// ```json
-/// { "name": "happy", "command": "/path/to/binary", "args": ["--url", "..."], "env": [] }
-/// ```
-/// `env` may be an array of `{"name":"K","value":"V"}` objects (ACP/Happy format),
-/// legacy `{"key":"K","value":"V"}` objects, or a plain `{"K":"V"}` object.
+/// Per ACP spec (SDK v0.14, `McpServer.env: Array<EnvVariable>` where
+/// `EnvVariable = { name, value }`), `env` is an array of `{"name":"K","value":"V"}`.
+/// A legacy `{"key":"K","value":"V"}` entry shape and a plain `{"K":"V"}` map are
+/// also accepted as defensive parsing.
 ///
 /// `timeout_ms` (when present) is forwarded for both stdio and http transports
 /// so that a hung server cannot block the event loop indefinitely.
@@ -101,7 +99,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn parse_mcp_servers_accepts_happy_env_name_value_pairs() {
+    fn parse_mcp_servers_accepts_spec_env_array() {
         let configs = parse_mcp_servers(&[json!({
             "name": "happy",
             "command": "/bin/echo",

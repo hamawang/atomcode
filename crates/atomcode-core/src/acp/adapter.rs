@@ -420,20 +420,17 @@ pub fn build_permission_options() -> Vec<PermissionOption> {
 
 /// Parse the client's permission response into a [`PermissionOutcome`].
 ///
-/// Supports both SDK shapes seen in the wild:
-///   - wrapped: `{"outcome": {"outcome": "selected", "optionId": "..."}}`
-///   - flat:    `{"outcome": "selected", "optionId": "..."}`
-///
-/// Returns `None` if the input is `None` or matches neither shape.
+/// Spec shape (ACP v1, SDK v0.14): `RequestPermissionResponse { outcome: RequestPermissionOutcome }`,
+/// serialized as `{"outcome": {"outcome": "selected", "optionId": "..."}}`. The flat shape
+/// `{"outcome": "selected", "optionId": "..."}` is accepted as defensive parsing only — no
+/// known ACP client emits it.
 pub fn parse_permission_outcome(result: &Option<Value>) -> Option<PermissionOutcome> {
     let val = result.as_ref()?;
-    // Try the wrapped shape first — older SDKs (incl. current Happy) double-wrap.
     if let Some(inner) = val.get("outcome") {
         if let Ok(outcome) = serde_json::from_value::<PermissionOutcome>(inner.clone()) {
             return Some(outcome);
         }
     }
-    // Fall back to the flat shape — the schema-correct form per the ACP spec.
     serde_json::from_value::<PermissionOutcome>(val.clone()).ok()
 }
 

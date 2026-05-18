@@ -126,8 +126,8 @@ pub(super) fn build_modes(current_mode_id: &str) -> Modes {
     }
 }
 
-/// Parse `/command args...` or `//command args...` from user input.
-/// Happy uses `//` prefix for agent commands (vs `/` for client commands).
+/// Parse `/command args...` from user input.
+/// Extra leading slashes (e.g. `//cmd`) are tolerated as defensive parsing.
 pub(super) fn parse_slash_command(text: &str) -> Option<(String, String)> {
     let trimmed = text.trim();
     if !trimmed.starts_with('/') {
@@ -279,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn build_modes_uses_happy_default_mode_id() {
+    fn build_modes_uses_default_mode_id() {
         let modes = build_modes("default");
         let ids = modes
             .available_modes
@@ -325,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_slash_command_double_slash() {
+    fn parse_slash_command_tolerates_extra_slashes() {
         let (cmd, args) = parse_slash_command("//cost").unwrap();
         assert_eq!(cmd, "cost");
         assert_eq!(args, "");
