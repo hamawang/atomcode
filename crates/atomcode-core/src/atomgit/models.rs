@@ -117,6 +117,18 @@ pub struct CreatedIssue {
     pub html_url: Option<String>,
 }
 
+/// Deserialize the `label` field from a nested `{ "label": "..." }` object.
+/// AtomGit's PR API returns base/head as nested objects (mirroring GitHub's
+/// shape), but we only need the label string. This helper reaches into the
+/// object and extracts `label`, defaulting to `None` if the field is absent.
+pub(crate) fn deserialize_pr_label<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    struct PrBranch {
+        label: Option<String>,
+    }
+    Ok(PrBranch::deserialize(d).ok().and_then(|b| b.label))
+}
+
 /// Shape returned by `GET /repos/{owner}/{repo}/pulls/{number}`.
 #[derive(Debug, Deserialize)]
 pub struct PullRequest {
@@ -130,11 +142,14 @@ pub struct PullRequest {
     pub html_url: Option<String>,
     #[serde(default)]
     pub user: Option<User>,
-    /// Base branch label (e.g. "main").
-    #[serde(default)]
+    /// Base branch label (e.g. "main"). Deserialized from the nested
+    /// `base.label` object that AtomGit (following GitHub's API shape)
+    /// returns.
+    #[serde(default, deserialize_with = "deserialize_pr_label", rename = "base")]
     pub base_label: Option<String>,
-    /// Head branch label (e.g. "feature-branch").
-    #[serde(default)]
+    /// Head branch label (e.g. "feature-branch"). Deserialized from the
+    /// nested `head.label` object.
+    #[serde(default, deserialize_with = "deserialize_pr_label", rename = "head")]
     pub head_label: Option<String>,
 }
 
@@ -184,5 +199,45 @@ mod tests {
         assert!(issue.is_assigned_to("alice"));
         assert!(issue.is_assigned_to("bob"));
         assert!(!issue.is_assigned_to("carol"));
+    }
+
+    #[test]
+    fn deserializes_pr_labels_from_nested_base_head() {
+        let raw = r#"{
+            "number": 42,
+            "title": "Fix bug",
+            "state": "open",
+            "base": { "label": "main", "ref": "main", "sha": "abc" },
+            "head": { "label": "feature-x", "ref": "feature-x", "sha": "def" }
+        }"#;
+        let pr: PullRequest = serde_json::from_str(raw).unwrap();
+        assert_eq!(pr.base_label.as_deref(), Some("main"));
+        assert_eq!(pr.head_label.as_deref(), Some("feature-x"));
+    }
+
+    #[test]
+    fn deserializes_pr_labels_defaults_to_none_when_missing() {
+        let raw = r#"{
+            "number": 42,
+            "title": "Fix bug",
+            "state": "open"
+        }"#;
+        let pr: PullRequest = serde_json::from_str(raw).unwrap();
+        assert!(pr.base_label.is_none());
+        assert!(pr.head_label.is_none());
+    }
+
+    #[test]
+    fn deserializes_pr_labels_when_base_has_no_label() {
+        let raw = r#"{
+            "number": 42,
+            "title": "Fix bug",
+            "state": "open",
+            "base": { "ref": "main" },
+            "head": { "label": "feature-x" }
+        }"#;
+        let pr: PullRequest = serde_json::from_str(raw).unwrap();
+        assert!(pr.base_label.is_none());
+        assert_eq!(pr.head_label.as_deref(), Some("feature-x"));
     }
 }
