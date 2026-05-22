@@ -404,7 +404,8 @@ mod tests {
 
     #[test]
     fn test_will_auto_approve_interactive_same_tool_auto() {
-        // After user presses [A], subsequent calls to the same tool auto-approve
+        // The key scenario from the bug: user presses [A] for an MCP tool,
+        // subsequent calls to the same tool should auto-approve. 
         let (req_tx, _req_rx) = mpsc::unbounded_channel();
         let (_resp_tx, resp_rx) = mpsc::unbounded_channel();
         let store =
@@ -416,4 +417,3 @@ mod tests {
         assert!(d.will_auto_approve(&call, &ApprovalRequirement::RequireApproval("mcp tool".into())));
     }
 }
-
