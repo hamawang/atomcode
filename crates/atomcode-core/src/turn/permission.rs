@@ -129,6 +129,11 @@ impl PermissionDecider for InteractivePermissionDecider {
         };
 
         // Not in store — send interactive approval request
+        let reason = match approval {
+            ApprovalRequirement::AutoApprove => String::new(),
+            ApprovalRequirement::RequireApproval(r)
+            | ApprovalRequirement::RequireApprovalAlways(r) => r.clone(),
+        };
         let request = ApprovalRequest {
             call: call.clone(),
             reason,
@@ -145,9 +150,6 @@ impl PermissionDecider for InteractivePermissionDecider {
         // before falling through to the interactive channel. The full
         // variant is forwarded so `RequireApprovalAlways` continues to
         // prompt even when a session grant exists for the tool.
-        if matches!(approval, ApprovalRequirement::AutoApprove) {
-            return true;
-        }
         if let Ok(store) = self.permission_store.read() {
             matches!(store.check(&call.name, approval), PermissionDecision::Allow)
         } else {
@@ -402,8 +404,7 @@ mod tests {
 
     #[test]
     fn test_will_auto_approve_interactive_same_tool_auto() {
-        // The key scenario from the bug: user presses [A] for an MCP tool,
-        // subsequent calls to the same tool should auto-approve.
+        // After user presses [A], subsequent calls to the same tool auto-approve
         let (req_tx, _req_rx) = mpsc::unbounded_channel();
         let (_resp_tx, resp_rx) = mpsc::unbounded_channel();
         let store =
@@ -415,3 +416,4 @@ mod tests {
         assert!(d.will_auto_approve(&call, &ApprovalRequirement::RequireApproval("mcp tool".into())));
     }
 }
+
