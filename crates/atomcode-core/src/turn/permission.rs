@@ -121,7 +121,8 @@ impl PermissionDecider for InteractivePermissionDecider {
                 PermissionDecision::Ask(_) => {} // fall through to interactive
             }
         }
-
+        
+        // Not in store — send interactive approval request
         let reason = match approval {
             ApprovalRequirement::RequireApproval(r)
             | ApprovalRequirement::RequireApprovalAlways(r) => r.clone(),
