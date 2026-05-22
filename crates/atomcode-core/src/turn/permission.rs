@@ -110,7 +110,10 @@ impl InteractivePermissionDecider {
 impl PermissionDecider for InteractivePermissionDecider {
     async fn decide(&self, call: &ToolCall, approval: &ApprovalRequirement) -> PermissionDecision {
         // Check PermissionStore first — session grants and overrides
-        // take effect without prompting the user again.
+        // take effect without prompting the user again. The full
+        // `ApprovalRequirement` (including `RequireApprovalAlways`) is
+        // passed through so the store can honor variants that must
+        // always prompt regardless of prior session grants.
         if let Ok(store) = self.permission_store.read() {
             match store.check(&call.name, approval) {
                 PermissionDecision::Allow => return PermissionDecision::Allow,
@@ -118,6 +121,12 @@ impl PermissionDecider for InteractivePermissionDecider {
                 PermissionDecision::Ask(_) => {} // fall through to interactive
             }
         }
+
+        let reason = match approval {
+            ApprovalRequirement::RequireApproval(r)
+            | ApprovalRequirement::RequireApprovalAlways(r) => r.clone(),
+            ApprovalRequirement::AutoApprove => return PermissionDecision::Allow,
+        };
 
         // Not in store — send interactive approval request
         let reason = match approval {
@@ -278,6 +287,30 @@ mod tests {
         assert!(matches!(decision, PermissionDecision::Allow));
     }
 
+    #[tokio::test]
+    async fn test_interactive_require_approval_always_with_grant_still_prompts() {
+        // RequireApprovalAlways must always prompt the user — even if [A] was
+        // pressed earlier for this tool. The session grant must NOT bypass it.
+        let (req_tx, mut req_rx) = mpsc::unbounded_channel();
+        let (resp_tx, resp_rx) = mpsc::unbounded_channel();
+        let store =
+            std::sync::Arc::new(std::sync::RwLock::new(crate::tool::PermissionStore::new()));
+        store.write().unwrap().grant_session("bash");
+        let d = InteractivePermissionDecider::new(req_tx, resp_rx, store);
+        let call = make_call("bash");
+        let approval = ApprovalRequirement::RequireApprovalAlways("sensitive".into());
+        let fut = d.decide(&call, &approval);
+
+        // Expect a request on the channel (NOT auto-approved by the store).
+        // Deny it and confirm decide() returns Deny.
+        tokio::spawn(async move {
+            let _req = req_rx.recv().await.expect("channel must receive request");
+            resp_tx.send(PermissionDecision::Deny).unwrap();
+        });
+
+        assert!(matches!(fut.await, PermissionDecision::Deny));
+    }
+
     // ── will_auto_approve tests ──
 
     #[test]
@@ -330,7 +363,8 @@ mod tests {
 
     #[test]
     fn test_will_auto_approve_interactive_require_approval_always_with_grant() {
-        // RequireApprovalAlways overrides session grants, always requires user confirmation
+        // RequireApprovalAlways means "always prompt, even if [A] was pressed
+        // earlier for this tool". A session grant must NOT bypass it.
         let (req_tx, _req_rx) = mpsc::unbounded_channel();
         let (_resp_tx, resp_rx) = mpsc::unbounded_channel();
         let store =
