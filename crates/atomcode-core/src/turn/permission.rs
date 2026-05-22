@@ -128,12 +128,6 @@ impl PermissionDecider for InteractivePermissionDecider {
             ApprovalRequirement::AutoApprove => return PermissionDecision::Allow,
         };
 
-        // Not in store — send interactive approval request
-        let reason = match approval {
-            ApprovalRequirement::AutoApprove => String::new(),
-            ApprovalRequirement::RequireApproval(r)
-            | ApprovalRequirement::RequireApprovalAlways(r) => r.clone(),
-        };
         let request = ApprovalRequest {
             call: call.clone(),
             reason,
