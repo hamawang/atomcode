@@ -1,0 +1,21 @@
+{
+  "hooks": {
+    "pre_tool_use": [
+      {
+        "glob": "Cargo.lock",
+        "block": true,
+        "message": "Cargo.lock 由 cargo 自动管理，请勿手动编辑。使用 `cargo update` 更新依赖。"
+      }
+    ],
+    "post_tool_use": [
+      {
+        "glob": "**/*.rs",
+        "command": "cargo check --workspace 2>&1 | tail -30"
+      },
+      {
+        "glob": "site/**/*.html",
+        "command": "echo '提示：site HTML 已修改 — 如需重建 CSS，请运行 `npm run build:css`'"
+      }
+    ]
+  }
+}

@@ -56,7 +56,7 @@ backend.log
 .venv-swebench/
 
 # AtomCode local data (graph cache, etc.)
-.atomcode/
+.atomcode/graph.bin
 
 # Claude Code's project instructions — kept locally for the IDE/agent that
 # maintains atomcode source, but NOT pushed (it's personal guidance, may
@@ -71,7 +71,6 @@ backend.log
 scripts/eval/
 dist/
 docs/superpowers
-.mcp.json
 
 # Superpowers plugin state
 .superpowers/
