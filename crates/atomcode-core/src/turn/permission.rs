@@ -142,7 +142,9 @@ impl PermissionDecider for InteractivePermissionDecider {
 
     fn will_auto_approve(&self, call: &ToolCall, approval: &ApprovalRequirement) -> bool {
         // Mirror the PermissionStore check that `decide()` performs
-        // before falling through to the interactive channel.
+        // before falling through to the interactive channel. The full
+        // variant is forwarded so `RequireApprovalAlways` continues to
+        // prompt even when a session grant exists for the tool. 
         if let Ok(store) = self.permission_store.read() {
             matches!(store.check(&call.name, approval), PermissionDecision::Allow)
         } else {
