@@ -29,6 +29,42 @@ use atomcode_core::session::{Session, SessionId, SessionManager};
 /// Maximum recent project dirs we keep in memory + persist to disk.
 const MAX_RECENT_DIRS: usize = 5;
 
+/// Apply a single-field patch to a provider entry by going through
+/// disk: load → mutate → save → reload-in-memory. Used by `/think
+/// on|off|budget` so a hand-edited `context_window` / `max_tokens` on
+/// disk that the in-memory snapshot never picked up survives the
+/// write (#384). The naïve "mutate in-memory + save full Config" path
+/// would re-serialize the whole snapshot and clobber the disk-only
+/// fields.
+fn save_provider_thinking_patch(
+    ctx: &mut LoopCtx,
+    renderer: &mut dyn Renderer,
+    provider_name: &str,
+    mutator: impl FnOnce(&mut ProviderConfig),
+) {
+    let path = Config::default_path();
+    let fallback = ctx.config.clone();
+    match Config::patch_provider_on_disk(&path, provider_name, &fallback, mutator) {
+        Ok(reloaded) => {
+            ctx.config = reloaded;
+            ctx.runtime_factory.set_config(ctx.config.clone());
+            let _ = ctx
+                .agent
+                .cmd_tx
+                .send(AgentCommand::ReloadConfig(ctx.config.clone()));
+        }
+        Err(e) => {
+            renderer.render(UiLine::Error(
+                crate::i18n::t(crate::i18n::Msg::ConfigSaveFailed {
+                    error: &format!("{}", e),
+                })
+                .into_owned(),
+            ));
+            renderer.flush();
+        }
+    }
+}
+
 fn build_oauth_provider() -> ProviderConfig {
     // Post-P3 cutover: default OAuth fallback now points at the new
     // signed gateway (`llm-api.atomgit.com`). The legacy
@@ -1361,71 +1397,80 @@ pub(super) fn execute_slash_command(
         "think" => {
             let sub = arg.trim().to_ascii_lowercase();
             let provider_name = ctx.config.default_provider.clone();
-            let provider = ctx.config.providers.get_mut(&provider_name);
-            match provider {
-                None => {
-                    renderer.render(UiLine::Error(
-                        t(Msg::CmdNoActiveProvider).into_owned(),
-                    ));
-                    renderer.flush();
-                }
-                Some(p) => {
-                    if sub.is_empty() {
-                        // Show current status
-                        let enabled = p.thinking_enabled.unwrap_or(false);
-                        let budget = p.thinking_budget.unwrap_or(10_000);
-                        let status = if enabled { "enabled" } else { "disabled" };
+            if !ctx.config.providers.contains_key(&provider_name) {
+                renderer.render(UiLine::Error(
+                    t(Msg::CmdNoActiveProvider).into_owned(),
+                ));
+                renderer.flush();
+            } else if sub.is_empty() {
+                // Status view: no disk write, read from in-memory.
+                let p = ctx
+                    .config
+                    .providers
+                    .get(&provider_name)
+                    .expect("provider checked above");
+                let enabled = p.thinking_enabled.unwrap_or(false);
+                let budget = p.thinking_budget.unwrap_or(10_000);
+                let status = if enabled { "enabled" } else { "disabled" };
+                renderer.render(UiLine::CommandOutput(
+                    t(Msg::ThinkStatus { status, budget, provider: &provider_name }).into_owned(),
+                ));
+                renderer.flush();
+            } else if sub == "on" {
+                // Disk-patch so a hand-edited context_window / max_tokens
+                // that the in-memory snapshot never saw doesn't get
+                // clobbered by the surrounding `Config::save` (#384).
+                let budget = ctx
+                    .config
+                    .providers
+                    .get(&provider_name)
+                    .and_then(|p| p.thinking_budget)
+                    .unwrap_or(10_000);
+                save_provider_thinking_patch(ctx, renderer, &provider_name, |p| {
+                    p.thinking_enabled = Some(true);
+                });
+                renderer.render(UiLine::CommandOutput(
+                    t(Msg::ThinkEnabled { budget }).into_owned(),
+                ));
+                renderer.flush();
+            } else if sub == "off" {
+                save_provider_thinking_patch(ctx, renderer, &provider_name, |p| {
+                    p.thinking_enabled = Some(false);
+                });
+                renderer.render(UiLine::CommandOutput(
+                    t(Msg::ThinkDisabled).into_owned(),
+                ));
+                renderer.flush();
+            } else if let Some(rest) = sub.strip_prefix("budget") {
+                let num_str = rest.trim();
+                match num_str.parse::<u32>() {
+                    Ok(n) if n >= 1024 => {
+                        save_provider_thinking_patch(ctx, renderer, &provider_name, |p| {
+                            p.thinking_budget = Some(n);
+                        });
                         renderer.render(UiLine::CommandOutput(
-                            t(Msg::ThinkStatus { status, budget, provider: &provider_name }).into_owned(),
+                            t(Msg::ThinkBudgetSet { n }).into_owned(),
                         ));
                         renderer.flush();
-                    } else if sub == "on" {
-                        p.thinking_enabled = Some(true);
-                        let budget = p.thinking_budget.unwrap_or(10_000);
-                        save_and_reload(ctx, renderer);
-                        renderer.render(UiLine::CommandOutput(
-                            t(Msg::ThinkEnabled { budget }).into_owned(),
+                    }
+                    Ok(n) => {
+                        renderer.render(UiLine::Error(
+                            t(Msg::ThinkBudgetTooSmall { n }).into_owned(),
                         ));
                         renderer.flush();
-                    } else if sub == "off" {
-                        p.thinking_enabled = Some(false);
-                        save_and_reload(ctx, renderer);
-                        renderer.render(UiLine::CommandOutput(
-                            t(Msg::ThinkDisabled).into_owned(),
-                        ));
-                        renderer.flush();
-                    } else if let Some(rest) = sub.strip_prefix("budget") {
-                        let num_str = rest.trim();
-                        match num_str.parse::<u32>() {
-                            Ok(n) if n >= 1024 => {
-                                p.thinking_budget = Some(n);
-                                save_and_reload(ctx, renderer);
-                                renderer.render(UiLine::CommandOutput(
-                                    t(Msg::ThinkBudgetSet { n }).into_owned(),
-                                ));
-                                renderer.flush();
-                            }
-                            Ok(n) => {
-                                renderer.render(UiLine::Error(
-                                    t(Msg::ThinkBudgetTooSmall { n }).into_owned(),
-                                ));
-                                renderer.flush();
-                            }
-                            Err(_) => {
-                                renderer.render(UiLine::Error(
-                                    t(Msg::ThinkBudgetUsage).into_owned(),
-                                ));
-
-                                renderer.flush();
-                            }
-                        }
-                    } else {
-                        renderer.render(UiLine::CommandOutput(
-                            t(Msg::ThinkUsage).into_owned(),
+                    }
+                    Err(_) => {
+                        renderer.render(UiLine::Error(
+                            t(Msg::ThinkBudgetUsage).into_owned(),
                         ));
                         renderer.flush();
                     }
                 }
+            } else {
+                renderer.render(UiLine::CommandOutput(
+                    t(Msg::ThinkUsage).into_owned(),
+                ));
+                renderer.flush();
             }
         }
         "plugin" => {

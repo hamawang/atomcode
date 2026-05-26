@@ -555,6 +555,45 @@ impl Config {
         Ok(config)
     }
 
+    /// Disk-first patch helper: load the config from disk, mutate just
+    /// one provider entry, and save back. Returns the freshly-loaded
+    /// config so the caller can mirror the new state into its
+    /// in-memory `Config` and notify the agent runtime.
+    ///
+    /// This is the right shape for "single-field" `/think`-style
+    /// commands (#384). A naïve `ctx.config.X = Y; ctx.config.save()`
+    /// re-serializes the whole in-memory `Config`, which can clobber
+    /// disk-only fields the user hand-edited between startup and now
+    /// — `context_window`, `max_tokens`, OAuth-time-only state, etc.
+    /// Routing through `Config::load` here guarantees the diff sent
+    /// to disk is exactly the one field we touch.
+    ///
+    /// If disk read fails (config missing / corrupt), falls back to
+    /// the supplied in-memory `fallback`. If the provider is missing
+    /// on disk but present in `fallback` (e.g. an ephemeral entry the
+    /// user just promoted), seeds it from there before applying the
+    /// mutator.
+    pub fn patch_provider_on_disk(
+        path: &Path,
+        provider_name: &str,
+        fallback: &Config,
+        mutator: impl FnOnce(&mut crate::config::provider::ProviderConfig),
+    ) -> Result<Config> {
+        let mut disk_cfg = Config::load(path).unwrap_or_else(|_| fallback.clone());
+        if !disk_cfg.providers.contains_key(provider_name) {
+            if let Some(existing) = fallback.providers.get(provider_name) {
+                disk_cfg
+                    .providers
+                    .insert(provider_name.to_string(), existing.clone());
+            }
+        }
+        if let Some(p) = disk_cfg.providers.get_mut(provider_name) {
+            mutator(p);
+        }
+        disk_cfg.save(path)?;
+        Config::load(path)
+    }
+
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -1386,6 +1425,106 @@ endpoint = "https://test.example/v1"
             reloaded.telemetry.endpoint.as_deref(),
             Some("https://telemetry.example/v1")
         );
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod patch_provider_on_disk_tests {
+    use super::*;
+    use crate::config::provider::ProviderConfig;
+    use std::collections::HashMap;
+
+    fn provider_with_context_window(cw: usize) -> ProviderConfig {
+        ProviderConfig {
+            provider_type: "openai".into(),
+            api_key: Some("sk-test".into()),
+            model: "gpt-4o".into(),
+            base_url: Some("https://example.test/v1".into()),
+            system_prompt: None,
+            user_agent: None,
+            context_window: cw,
+            max_tokens: Some(4096),
+            thinking_type: None,
+            thinking_keep: None,
+            reasoning_history: None,
+            thinking_enabled: Some(false),
+            thinking_budget: None,
+            skip_tls_verify: false,
+            ephemeral: false,
+        }
+    }
+
+    fn config_with_provider(name: &str, p: ProviderConfig) -> Config {
+        let mut providers = HashMap::new();
+        providers.insert(name.to_string(), p);
+        Config {
+            default_provider: name.to_string(),
+            providers,
+            ..Config::default()
+        }
+    }
+
+    /// Regression for atomgit issue #384: flipping a single provider
+    /// field (e.g. `/think on`) must not silently rewrite the user's
+    /// `context_window` / `max_tokens` when the disk version diverges
+    /// from the in-memory snapshot. `Config::save(&self)` re-serializes
+    /// the whole config, so a stale in-memory value would clobber the
+    /// disk-only value. `patch_provider_on_disk` does a disk-load →
+    /// mutate-one-field → save, so the diff written out is exactly
+    /// the targeted field.
+    #[test]
+    fn patch_only_touches_targeted_field_when_disk_diverges() {
+        let tmp = std::env::temp_dir().join(format!(
+            "atomcode_cfg_patch_thinking_{}.toml",
+            std::process::id()
+        ));
+        // Disk-side: user has lovingly tuned context_window=80000 +
+        // max_tokens=8192.
+        let mut disk_cfg = config_with_provider("openai", provider_with_context_window(80_000));
+        disk_cfg.providers.get_mut("openai").unwrap().max_tokens = Some(8192);
+        disk_cfg.save(&tmp).unwrap();
+
+        // In-memory: stale fallback with the default context_window
+        // (128000) + smaller max_tokens (4096).
+        let mut in_mem = config_with_provider("openai", provider_with_context_window(128_000));
+        in_mem.providers.get_mut("openai").unwrap().max_tokens = Some(4096);
+
+        // Apply a /think-on style patch using the in-memory snapshot
+        // as the fallback. The user-tuned context_window / max_tokens
+        // on disk MUST survive.
+        let reloaded = Config::patch_provider_on_disk(&tmp, "openai", &in_mem, |p| {
+            p.thinking_enabled = Some(true);
+            p.thinking_budget = Some(20_000);
+        })
+        .expect("patch_provider_on_disk succeeds");
+
+        let p = reloaded.providers.get("openai").unwrap();
+        assert_eq!(p.thinking_enabled, Some(true));
+        assert_eq!(p.thinking_budget, Some(20_000));
+        assert_eq!(p.context_window, 80_000, "must preserve disk context_window");
+        assert_eq!(p.max_tokens, Some(8192), "must preserve disk max_tokens");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// First-run / cold-start path: the file doesn't exist yet. Fall
+    /// back to the in-memory snapshot, mutate it, and write it out.
+    #[test]
+    fn patch_falls_back_to_in_memory_when_disk_missing() {
+        let tmp = std::env::temp_dir().join(format!(
+            "atomcode_cfg_patch_thinking_missing_{}.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp); // ensure missing
+        let in_mem = config_with_provider("openai", provider_with_context_window(96_000));
+
+        let reloaded = Config::patch_provider_on_disk(&tmp, "openai", &in_mem, |p| {
+            p.thinking_enabled = Some(true);
+        })
+        .expect("patch from fallback succeeds");
+        let p = reloaded.providers.get("openai").unwrap();
+        assert_eq!(p.thinking_enabled, Some(true));
+        assert_eq!(p.context_window, 96_000);
         let _ = std::fs::remove_file(&tmp);
     }
 }
