@@ -88,19 +88,24 @@ pub trait LlmProvider: Send + Sync {
 /// `skip_tls_verify` disables TLS certificate verification when true.
 pub(super) fn build_http_client(ua_override: Option<&str>, skip_tls_verify: bool) -> reqwest::Client {
     let ua = ua_override.unwrap_or(crate::ATOMCODE_USER_AGENT);
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(30))
-        // Total request timeout. Long edit_file / write_file generations
-        // on self-hosted GLM/Qwen NPU clusters can stream for 5-15 min on
-        // 100+ line file rewrites (decode 24-30 tok/s × 5K-10K tokens).
-        // The previous 300 s ceiling killed Turn 6 of the 5/12 atomgr
-        // session mid-flight ("Endpoint terminated the response stream").
-        // 1800 s (30 min) is wide enough for any plausible single
-        // generation while still bounding truly-stuck connections;
-        // SSE-level idle timeout (openai.rs, 120 s) catches dead streams
-        // before the request-level timeout.
-        .timeout(std::time::Duration::from_secs(1800))
-        .user_agent(ua);
+    let net = crate::config::network::current();
+    let mut builder = reqwest::Client::builder().user_agent(ua);
+    if let Some(connect_to) = net.connect_timeout() {
+        builder = builder.connect_timeout(connect_to);
+    }
+    // Total request timeout. Long edit_file / write_file generations
+    // on self-hosted GLM/Qwen NPU clusters can stream for 5-15 min on
+    // 100+ line file rewrites (decode 24-30 tok/s × 5K-10K tokens).
+    // The previous 300 s ceiling killed Turn 6 of the 5/12 atomgr
+    // session mid-flight ("Endpoint terminated the response stream").
+    // 1800 s (30 min) is the default; users with even longer
+    // generations can lift it via `[network] request_timeout_secs`,
+    // or set it to 0 to disable entirely. SSE-level idle timeout
+    // (openai.rs, 120 s) still catches dead streams before the
+    // request-level timeout.
+    if let Some(req_to) = net.request_timeout() {
+        builder = builder.timeout(req_to);
+    }
 
     if skip_tls_verify {
         builder = builder.danger_accept_invalid_certs(true);

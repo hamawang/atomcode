@@ -442,6 +442,7 @@ mod validate_args_tests {
             lsp: Default::default(),
             auto_commit: false,
             subagent: Default::default(),
+            network: Default::default(),
             vision_preprocessor_provider: None,
             language: None,
             ui: Default::default(),

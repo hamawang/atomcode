@@ -38,3 +38,20 @@ terminal = true
 system = true
 bell = true
 background_only = true
+
+# HTTP client behaviour for provider API calls. Tune when the upstream
+# gateway is slow / flaky, or when generations legitimately stream for
+# longer than the default 30-minute request timeout. Omit the section
+# entirely to keep the historical defaults.
+# - connect_timeout_secs: TCP connect timeout (0 = disable). Default 30.
+# - request_timeout_secs: total request timeout incl. streaming body
+#                         (0 = disable). Default 1800 (30 min).
+# - retry_max_attempts:   total tries (1 = retry off). Default 3.
+# - retry_base_delay_ms:  exponential backoff base. Default 500.
+# - retry_max_delay_secs: cap on backoff. Default 8.
+# [network]
+# connect_timeout_secs = 30
+# request_timeout_secs = 1800
+# retry_max_attempts = 3
+# retry_base_delay_ms = 500
+# retry_max_delay_secs = 8

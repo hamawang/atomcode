@@ -16,12 +16,22 @@ pub struct RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// Default policy: 3 attempts, 500ms base, 8s max.
+    /// Policy snapped from the active `[network]` config (or the
+    /// historical defaults of 3 attempts / 500ms base / 8s max when
+    /// the user hasn't touched it). `Config::load` installs the
+    /// snapshot via `network::set_current`; provider call sites read
+    /// it through this constructor so a user can tune retry behavior
+    /// without restarting (#391).
     pub fn default_policy() -> Self {
+        let net = crate::config::network::current();
+        // `max_attempts == 0` would mean "loop body never runs" in
+        // `send_with_retry` — bump it to 1 so the request fires
+        // exactly once, matching the natural "retry off" intent.
+        let attempts = net.retry_max_attempts.max(1);
         Self {
-            max_attempts: 3,
-            base_delay: Duration::from_millis(500),
-            max_delay: Duration::from_secs(8),
+            max_attempts: attempts,
+            base_delay: net.retry_base_delay(),
+            max_delay: net.retry_max_delay(),
         }
     }
 

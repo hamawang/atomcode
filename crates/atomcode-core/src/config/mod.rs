@@ -1,7 +1,10 @@
 pub mod instructions;
 pub mod memory;
+pub mod network;
 pub mod prompt_sections;
 pub mod provider;
+
+pub use network::NetworkConfig;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -122,6 +125,14 @@ pub struct Config {
     /// enabled=true, initial_turns=4, max_turns=12, max_concurrent=3, timeout_secs=300.
     #[serde(default)]
     pub subagent: SubAgentConfig,
+    /// HTTP client behavior for provider calls (timeouts and retry budget).
+    /// Tunable via `[network]` in `~/.atomcode/config.toml`. Drives
+    /// `provider::build_http_client` and `RetryPolicy::default_policy`
+    /// — see `config::network` for individual fields. The defaults match
+    /// the previously-hard-coded values, so an existing config without
+    /// a `[network]` section behaves identically (#391).
+    #[serde(default)]
+    pub network: NetworkConfig,
     /// Provider key (matches a key in `Config.providers`) of a vision-language
     /// model used to preprocess images before forwarding to a non-vision main
     /// provider. When `None` or empty, image preprocessing is disabled — pasted
@@ -252,6 +263,7 @@ impl Default for Config {
             lsp: Default::default(),
             auto_commit: false,
             subagent: Default::default(),
+            network: Default::default(),
             vision_preprocessor_provider: None,
             language: None,
             ui: UiConfig::default(),
@@ -552,6 +564,12 @@ impl Config {
         let mut config: Config = toml::from_str(&content)
             .with_context(|| format!("Failed to parse config: {}", path.display()))?;
         migrate_legacy_lsp_default(&mut config);
+        // Publish the active network knobs so `provider::build_http_client`
+        // and `RetryPolicy::default_policy` pick them up. Provider
+        // construction sites only have access to a single `ProviderConfig`
+        // — the global handle keeps `create_provider` a 1-arg function
+        // while still letting users tune retry/timeout (#391).
+        network::set_current(config.network.clone());
         Ok(config)
     }
 
@@ -581,6 +599,10 @@ impl Config {
         content.push_str(&render_instructions_section());
         content.push_str(&render_hooks_json_section());
         std::fs::write(path, content)?;
+        // Keep the in-process retry/timeout handle aligned with what
+        // we just saved (e.g. a runtime `/network` toggle that drives
+        // a `save_and_reload`).
+        network::set_current(self.network.clone());
         Ok(())
     }
 
@@ -750,6 +772,7 @@ mod tests {
             lsp,
             auto_commit: false,
             subagent: Default::default(),
+            network: Default::default(),
             vision_preprocessor_provider: None,
             language: None,
             ui: Default::default(),
@@ -914,6 +937,7 @@ mod tests {
             lsp: Default::default(),
             auto_commit: false,
             subagent: Default::default(),
+            network: Default::default(),
             vision_preprocessor_provider: None,
             language: None,
             ui: Default::default(),
@@ -1127,6 +1151,7 @@ mod tests {
             lsp: Default::default(),
             auto_commit: false,
             subagent: Default::default(),
+            network: Default::default(),
             vision_preprocessor_provider: None,
             language: Some(crate::locale::Locale::ZhCn),
             ui: Default::default(),
@@ -1228,6 +1253,7 @@ mod tests {
             lsp: Default::default(),
             auto_commit: false,
             subagent: Default::default(),
+            network: Default::default(),
             vision_preprocessor_provider: preprocessor_key.map(|s| s.to_string()),
             language: None,
             ui: Default::default(),
@@ -1387,5 +1413,121 @@ endpoint = "https://test.example/v1"
             Some("https://telemetry.example/v1")
         );
         let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// Regression tests for the user-facing `[network]` section that drives
+/// `provider::build_http_client` and `RetryPolicy::default_policy`
+/// (atomgit issue #391). Each test snapshots and restores the
+/// process-global `NetworkConfig` so test ordering doesn't matter.
+#[cfg(test)]
+mod network_section_tests {
+    use super::*;
+
+    /// A config with no `[network]` section must round-trip with
+    /// every field at its historical default. This is the silent
+    /// regression we'd hit if a future contributor adds a field
+    /// without a matching `default = ...` / `skip_serializing_if`
+    /// pair.
+    #[test]
+    fn missing_network_section_uses_defaults() {
+        let s = r#"
+default_provider = "claude"
+[providers]
+"#;
+        let c: Config = toml::from_str(s).unwrap();
+        assert_eq!(c.network, NetworkConfig::default());
+    }
+
+    #[test]
+    fn network_section_roundtrip_explicit_overrides() {
+        let s = r#"
+default_provider = "claude"
+[providers]
+[network]
+connect_timeout_secs = 10
+request_timeout_secs = 600
+retry_max_attempts = 5
+retry_base_delay_ms = 250
+retry_max_delay_secs = 4
+"#;
+        let c: Config = toml::from_str(s).unwrap();
+        assert_eq!(c.network.connect_timeout_secs, 10);
+        assert_eq!(c.network.request_timeout_secs, 600);
+        assert_eq!(c.network.retry_max_attempts, 5);
+        assert_eq!(c.network.retry_base_delay_ms, 250);
+        assert_eq!(c.network.retry_max_delay_secs, 4);
+    }
+
+    /// Saved file must keep an explicitly-set `[network]` section
+    /// intact across save → load. Mirrors the telemetry roundtrip
+    /// test so a refactor that drops the section silently is caught
+    /// by `cargo test` instead of by a user noticing their custom
+    /// `retry_max_attempts` reverted.
+    #[test]
+    fn saved_config_preserves_explicit_network_section() {
+        // Snapshot global to restore at end.
+        let saved_global = crate::config::network::current();
+
+        let tmp = std::env::temp_dir().join(format!(
+            "atomcode_cfg_network_rt_{}.toml",
+            std::process::id()
+        ));
+        let cfg = Config {
+            default_provider: "p".to_string(),
+            network: NetworkConfig {
+                connect_timeout_secs: 7,
+                request_timeout_secs: 120,
+                retry_max_attempts: 9,
+                retry_base_delay_ms: 333,
+                retry_max_delay_secs: 11,
+            },
+            ..Config::default()
+        };
+
+        cfg.save(&tmp).unwrap();
+        let text = std::fs::read_to_string(&tmp).unwrap();
+        assert!(text.contains("[network]"));
+        assert!(text.contains("retry_max_attempts = 9"));
+        assert!(text.contains("request_timeout_secs = 120"));
+
+        let reloaded = Config::load(&tmp).unwrap();
+        assert_eq!(reloaded.network.connect_timeout_secs, 7);
+        assert_eq!(reloaded.network.request_timeout_secs, 120);
+        assert_eq!(reloaded.network.retry_max_attempts, 9);
+        assert_eq!(reloaded.network.retry_base_delay_ms, 333);
+        assert_eq!(reloaded.network.retry_max_delay_secs, 11);
+
+        let _ = std::fs::remove_file(&tmp);
+        // Restore so we don't bleed state into other tests.
+        crate::config::network::set_current(saved_global);
+    }
+
+    /// `Config::load` must publish the parsed network knobs to the
+    /// process-global accessor so `RetryPolicy::default_policy` and
+    /// `build_http_client` actually pick them up. If this regresses,
+    /// users see "I edited config.toml but the timeout didn't
+    /// change" — the silent-no-op #391 was originally about.
+    #[test]
+    fn load_publishes_network_config_to_global_accessor() {
+        let saved_global = crate::config::network::current();
+        let tmp = std::env::temp_dir().join(format!(
+            "atomcode_cfg_network_publish_{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &tmp,
+            r#"
+default_provider = "claude"
+[providers]
+[network]
+retry_max_attempts = 7
+"#,
+        )
+        .unwrap();
+        let _ = Config::load(&tmp).unwrap();
+        assert_eq!(crate::config::network::current().retry_max_attempts, 7);
+        let _ = std::fs::remove_file(&tmp);
+        crate::config::network::set_current(saved_global);
     }
 }
