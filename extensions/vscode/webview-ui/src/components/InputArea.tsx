@@ -64,6 +64,23 @@ export function InputArea() {
     };
   }, []);
 
+  // Intercept Ctrl/Cmd+A in capture phase to work around VS Code
+  // intercepting this shortcut at the container level before it reaches
+  // the textarea's native select-all behavior.
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
+        const el = document.activeElement;
+        if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) {
+          e.stopPropagation();
+          (el as HTMLInputElement | HTMLTextAreaElement).select();
+        }
+      }
+    };
+    window.addEventListener('keydown', handler, { capture: true });
+    return () => window.removeEventListener('keydown', handler, { capture: true });
+  }, []);
+
   // Close pickers when clicking outside their relevant areas
   // Capture phase so no child handler can stop this from firing
   useEffect(() => {
