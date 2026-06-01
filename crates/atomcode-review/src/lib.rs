@@ -336,21 +336,17 @@ pub async fn run_review(
     // workspace-sandboxed mode. read_file / grep / glob / list_directory
     // refuse paths that resolve outside `working_dir`, so a malicious
     // skill template can't get the model to surface /etc/passwd or
-    // ~/.aws/credentials no matter what it says.
-    //
-    // Skill bundles sit outside the workspace by design (caller hands
-    // us a base-branch snapshot extracted to a temp dir). We whitelist
-    // the supplied `skill_search_dirs` so the model can still follow
-    // internal references (e.g. AscendC's `references/01_*.md`) via
-    // read_file. The whitelist is *only* skill dirs — not arbitrary
-    // paths the request could name — so it doesn't reopen the
-    // arbitrary-host-path attack surface S1 closed.
+    // ~/.aws/credentials no matter what it says. Skill internal
+    // references are handled by inlining the file contents into the
+    // skill template (see `skill_loader::inline_skill_bundle`), so the
+    // model never needs read_file on a skill dir and the sandbox can
+    // stay strict — any request-supplied path widening would have
+    // reopened the attack surface S1 closed.
     let tool_ctx = ToolContext::with_session(
         PathBuf::from(&req.working_dir),
         session_id_str,
     )
-    .with_workspace_sandbox(true)
-    .with_extra_allowed_dirs(skill_dirs.clone());
+    .with_workspace_sandbox(true);
 
     let mut main_output = String::new();
     if want_main {

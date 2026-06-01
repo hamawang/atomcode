@@ -144,16 +144,32 @@ pub fn load_review_skills(
 
         let template = s.expand_safe("", session_id);
 
-        // S2 size guard: large skills threaten both token budget and
-        // prompt-injection surface. Drop the skill (rather than truncate)
-        // so an oversize skill can't silently degrade — operators see
-        // the warning and either trim or split the skill.
+        // G4 + security: inline every internal file in the skill dir
+        // (e.g. AscendC's `references/01_*.md`) directly into the
+        // template. Without this, a community skill's prose like
+        // "see references/foo.md for details" would force the model
+        // to call read_file across the workspace boundary — which
+        // the S1 sandbox correctly blocks for security. Inlining
+        // delivers the same content with zero sandbox erosion.
+        let template = match inline_skill_bundle(&s.skill_dir, &s.name, template) {
+            Ok(t) => t,
+            Err(w) => {
+                warnings.push(w);
+                continue;
+            }
+        };
+
+        // S2 size guard: large skills (even after inlining) threaten
+        // both token budget and prompt-injection surface. Drop the
+        // skill (rather than truncate) so an oversize skill can't
+        // silently degrade — operators see the warning and either
+        // trim or split the skill.
         if template.len() > MAX_SKILL_BODY_BYTES {
             warnings.push(SkillWarning {
                 code: "skill_body_too_large".into(),
                 source: s.name.clone(),
                 message: format!(
-                    "skill {} body is {} bytes, exceeds {} limit — skipping",
+                    "skill {} bundle is {} bytes, exceeds {} limit — skipping",
                     s.name,
                     template.len(),
                     MAX_SKILL_BODY_BYTES
@@ -161,16 +177,6 @@ pub fn load_review_skills(
             });
             continue;
         }
-
-        // G4: prefix the actual skill_dir absolute path + a file
-        // manifest so the model knows where references/templates live.
-        // Community skills like AscendC routinely write relative-path
-        // references in SKILL.md (`see references/01_overflow.md`); the
-        // model has no way to materialise those into a tool call without
-        // knowing the base directory. List up to 64 files; deeper trees
-        // are walked but stop emitting after the cap so the manifest
-        // doesn't itself blow up the context.
-        let template = prepend_skill_dir_hint(&s.skill_dir, &s.name, template);
 
         skills.push(LoadedSkill {
             name: s.name.clone(),
@@ -182,38 +188,110 @@ pub fn load_review_skills(
     LoadOutcome { skills, warnings }
 }
 
-/// Build a small preamble that names the skill_dir absolute path and
-/// lists the files inside it (top of `template`). Lets community skills
-/// that write `see references/foo.md` in prose succeed without each
-/// author having to learn our `${CLAUDE_SKILL_DIR}` convention.
-fn prepend_skill_dir_hint(skill_dir: &std::path::Path, skill_name: &str, body: String) -> String {
-    let mut files: Vec<String> = Vec::new();
-    let _ = collect_files_recursive(skill_dir, skill_dir, &mut files, 64);
+/// Walk every file under `skill_dir` (except `SKILL.md`, which is
+/// already in `body`, and dotfiles like `.DS_Store`), then concatenate
+/// their contents into the skill body with labelled section headers.
+/// Output looks like:
+///
+/// ```text
+/// <body of SKILL.md>
+///
+/// === references/01_numeric_operations.md ===
+/// <contents>
+///
+/// === references/02_overflow_patterns.md ===
+/// <contents>
+/// ```
+///
+/// The model then has everything in the system prompt and never needs
+/// to call read_file across the workspace boundary — which is the
+/// secure shape that lets the sandbox stay strict (see
+/// `lib::run_review` doc on the ToolContext construction).
+///
+/// Failure modes:
+/// - A file failed to read (permissions, non-UTF-8, etc.): emit
+///   warning, skip that file, keep loading.
+/// - Cumulative bundle exceeds `MAX_SKILL_BODY_BYTES`: emit warning
+///   and reject the whole skill (returned as `Err`). Truncating
+///   half-way would leave the model with partial references and a
+///   reviewing posture that thinks it saw the full spec.
+fn inline_skill_bundle(
+    skill_dir: &std::path::Path,
+    skill_name: &str,
+    body: String,
+) -> Result<String, SkillWarning> {
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let _ = collect_files_recursive(skill_dir, skill_dir, &mut files, 256);
     files.sort();
 
-    let mut out = String::with_capacity(body.len() + 512 + files.iter().map(String::len).sum::<usize>());
-    out.push_str(&format!(
-        "[Skill `{}` directory: {}]\n",
-        skill_name,
-        skill_dir.display()
-    ));
-    if !files.is_empty() {
-        out.push_str("[Files in this skill — when the body says e.g. \"see references/foo.md\", call read_file with the absolute path from this list]\n");
-        for f in &files {
-            out.push_str("- ");
-            out.push_str(&skill_dir.join(f).to_string_lossy());
-            out.push('\n');
-        }
-        out.push('\n');
-    }
+    let mut out = String::with_capacity(body.len() + 4 * 1024);
     out.push_str(&body);
-    out
+
+    let skill_md_name: &std::ffi::OsStr = std::ffi::OsStr::new("SKILL.md");
+    for path in &files {
+        if path.file_name() == Some(skill_md_name) {
+            continue; // already in body
+        }
+        // Skip hidden files / metadata noise (.DS_Store, .git, etc.).
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('.'))
+        {
+            continue;
+        }
+        let content = match std::fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(e) => {
+                // Per requirement §4.5: a missing / unreadable internal
+                // file does NOT invalidate the whole skill. We log and
+                // keep going so the bulk of the skill still applies.
+                tracing::warn!(
+                    "skill {} reference {} unreadable: {}",
+                    skill_name,
+                    path.display(),
+                    e
+                );
+                continue;
+            }
+        };
+
+        let rel_display = path
+            .strip_prefix(skill_dir)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+
+        // Pre-budget check: if appending this file would push the
+        // bundle past the cap, surface a structured failure rather
+        // than silently truncating. The skill author gets a clean
+        // signal that the bundle is too big.
+        let added_len = rel_display.len() + content.len() + 16;
+        if out.len() + added_len > MAX_SKILL_BODY_BYTES {
+            return Err(SkillWarning {
+                code: "skill_body_too_large".into(),
+                source: skill_name.to_string(),
+                message: format!(
+                    "skill {} bundle would exceed {} bytes after including {} — skipping the whole skill",
+                    skill_name,
+                    MAX_SKILL_BODY_BYTES,
+                    rel_display
+                ),
+            });
+        }
+
+        out.push_str("\n\n=== ");
+        out.push_str(&rel_display);
+        out.push_str(" ===\n");
+        out.push_str(&content);
+    }
+    Ok(out)
 }
 
 fn collect_files_recursive(
     base: &std::path::Path,
     dir: &std::path::Path,
-    out: &mut Vec<String>,
+    out: &mut Vec<std::path::PathBuf>,
     cap: usize,
 ) -> std::io::Result<()> {
     if out.len() >= cap {
@@ -224,9 +302,9 @@ fn collect_files_recursive(
         let path = entry.path();
         if path.is_dir() {
             collect_files_recursive(base, &path, out, cap)?;
-        } else if let Ok(rel) = path.strip_prefix(base) {
+        } else if path.strip_prefix(base).is_ok() {
             if out.len() < cap {
-                out.push(rel.to_string_lossy().to_string());
+                out.push(path);
             }
         }
         if out.len() >= cap {
@@ -450,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn skill_dir_hint_lists_neighbouring_files() {
+    fn skill_bundle_inlines_internal_references() {
         let tmp = tempdir();
         // Directory-style skill: tmp/<skill-name>/SKILL.md + extras.
         let skill_dir = tmp.join("ascendc");
@@ -460,17 +538,53 @@ mod tests {
             "---\nname: ascendc\ndescription: AscendC rules\ncategory: review\n---\nMain body — see references/foo.md\n",
         )
         .unwrap();
-        std::fs::write(skill_dir.join("references/foo.md"), "ref body").unwrap();
+        std::fs::write(skill_dir.join("references/foo.md"), "FOO REF BODY HERE").unwrap();
+        std::fs::write(skill_dir.join("references/bar.md"), "BAR REF BODY HERE").unwrap();
+        // Hidden file should be skipped — macOS adds .DS_Store everywhere.
+        std::fs::write(skill_dir.join(".DS_Store"), "binary junk").unwrap();
 
         let outcome = load_review_skills(&vec![tmp.clone()], &[], &[], "");
-        assert_eq!(outcome.skills.len(), 1, "got: {:?}", outcome.warnings);
+        assert_eq!(outcome.skills.len(), 1, "got warnings: {:?}", outcome.warnings);
         let tpl = &outcome.skills[0].template;
 
-        assert!(tpl.contains("[Skill `ascendc` directory:"), "missing skill_dir hint: {}", tpl);
+        // The Main body content + every reference file body must be
+        // present in the inlined template so the LLM never needs to
+        // call read_file.
+        assert!(tpl.contains("Main body — see references/foo.md"), "main body must survive: {}", tpl);
+        assert!(tpl.contains("FOO REF BODY HERE"), "foo.md must be inlined: {}", tpl);
+        assert!(tpl.contains("BAR REF BODY HERE"), "bar.md must be inlined: {}", tpl);
         assert!(
-            tpl.contains("references/foo.md") || tpl.contains("references\\foo.md"),
-            "manifest must list references/foo.md, got:\n{}",
+            tpl.contains("references/foo.md ===") || tpl.contains("references\\foo.md ==="),
+            "expected labelled section header for foo.md: {}",
             tpl
+        );
+        assert!(!tpl.contains("binary junk"), "hidden file .DS_Store must be skipped: {}", tpl);
+    }
+
+    #[test]
+    fn skill_bundle_rejects_when_total_exceeds_cap() {
+        let tmp = tempdir();
+        let skill_dir = tmp.join("bloated");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: bloated\ndescription: x\ncategory: review\n---\nsmall body\n",
+        )
+        .unwrap();
+        // Single oversize reference pushes the bundle past the cap.
+        std::fs::write(
+            skill_dir.join("huge.md"),
+            "x".repeat(MAX_SKILL_BODY_BYTES + 1),
+        )
+        .unwrap();
+
+        let outcome = load_review_skills(&vec![tmp.clone()], &[], &[], "");
+        assert!(outcome.skills.is_empty(), "oversize bundle must skip skill");
+        let codes: Vec<&str> = outcome.warnings.iter().map(|w| w.code.as_str()).collect();
+        assert!(
+            codes.contains(&"skill_body_too_large"),
+            "expected skill_body_too_large warning, got: {:?}",
+            codes
         );
     }
 
