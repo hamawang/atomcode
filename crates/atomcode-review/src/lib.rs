@@ -13,17 +13,20 @@
 
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use atomcode_core::config::Config;
-use atomcode_core::conversation::message::{Message, Role};
+use atomcode_core::conversation::message::{Message, MessageContent, Role};
 use atomcode_core::provider::{self, LlmProvider};
 use atomcode_core::stream::StreamEvent;
+use atomcode_core::tool::{ToolCall, ToolContext, ToolRegistry, ToolResult};
 use futures::Stream;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 pub mod skill_loader;
+pub mod tools;
 
 /// Request schema for `POST /review`. Mirrors the contract documented in
 /// `plan.md` §3. Fields with `serde(default)` are optional from the caller's
@@ -214,10 +217,30 @@ pub async fn run_review(
         }
     }
 
+    // Build the Main-phase tool registry from request + skill whitelists.
+    // Empty intersection means "no tools" — run_main_phase falls back to
+    // the single-shot path and behaves identically to the pre-tool-loop
+    // version. The working_dir from the request anchors every tool's
+    // filesystem access; tools cannot escape it.
+    let merged_allowed = tools::merge_allowed_tools(&req.allowed_tools, &loaded_skills);
+    let tool_registry = Arc::new(tools::build_review_registry(&merged_allowed));
+    let tool_ctx = ToolContext::with_session(
+        PathBuf::from(&req.working_dir),
+        session_id_str,
+    );
+
     let mut main_output = String::new();
     if want_main {
-        main_output =
-            run_main_phase(&req, &*llm, &loaded_skills, &plan_output, &event_tx).await?;
+        main_output = run_main_phase(
+            &req,
+            &*llm,
+            &loaded_skills,
+            &plan_output,
+            tool_registry.clone(),
+            tool_ctx.clone(),
+            &event_tx,
+        )
+        .await?;
         // run_main_phase returns Ok("") when the receiver was dropped or a
         // fatal Error event was already sent; we stop here in either case
         // so we don't try to relocate against an empty string.
@@ -271,6 +294,13 @@ async fn run_plan_phase(
     Ok(output)
 }
 
+/// Maximum number of LLM turns inside a single Main phase. Each turn
+/// is one round-trip to the provider; the cap stops a model that keeps
+/// calling tools without ever producing the final review. Picked
+/// generously — most reviews finish in 1-3 turns; 6 leaves headroom
+/// for deep exploration on large PRs without making cost runaway.
+const MAIN_MAX_TOOL_TURNS: usize = 6;
+
 /// Run the Main phase against the resolved provider. Returns the accumulated
 /// review text; an empty return signals the pipeline should stop without
 /// emitting further phases (client disconnect or provider error already
@@ -279,11 +309,20 @@ async fn run_plan_phase(
 /// When `plan_output` is non-empty it is injected ahead of the diff as a
 /// triage hint so the model spends its budget on the flagged files. Empty
 /// `plan_output` keeps the prompt identical to the pre-Plan behaviour.
+///
+/// When the supplied `tool_registry` has at least one tool registered, the
+/// phase runs as a multi-turn tool loop: tool definitions are sent to the
+/// LLM, ToolCallDone events trigger local execution via `tool_ctx`, and
+/// the assistant + tool-result messages are appended to the conversation
+/// before the next round. Otherwise the phase is a single-shot stream
+/// identical to the pre-L2 behaviour.
 async fn run_main_phase(
     req: &ReviewRequest,
     llm: &dyn LlmProvider,
     skills: &[skill_loader::LoadedSkill],
     plan_output: &str,
+    tool_registry: Arc<ToolRegistry>,
+    tool_ctx: ToolContext,
     event_tx: &mpsc::UnboundedSender<ReviewEvent>,
 ) -> anyhow::Result<String> {
     let system_prompt = build_system_prompt(skills);
@@ -300,19 +339,91 @@ async fn run_main_phase(
             req.diff
         )
     };
-    let messages = vec![
-        Message::new(Role::System, system_prompt),
-        Message::new(Role::User, user_prompt),
-    ];
 
     let _ = event_tx.send(ReviewEvent::PhaseStart {
         phase: "main".into(),
     });
 
-    let stream = llm.chat_stream(&messages, None)?;
-    let output = match drain_text_stream(stream, event_tx, /*emit_tokens=*/ true).await {
-        DrainResult::Text(s) => s,
-        DrainResult::Aborted => return Ok(String::new()),
+    let tool_defs = tool_registry.get_definitions().await;
+
+    let output = if tool_defs.is_empty() {
+        // Single-shot path: no tools registered → behave exactly like the
+        // pre-L2 version. Identical byte-for-byte prompt and stream loop
+        // so existing callers see no regression.
+        let messages = vec![
+            Message::new(Role::System, system_prompt),
+            Message::new(Role::User, user_prompt),
+        ];
+        let stream = llm.chat_stream(&messages, None)?;
+        match drain_text_stream(stream, event_tx, /*emit_tokens=*/ true).await {
+            DrainResult::Text(s) => s,
+            DrainResult::Aborted => return Ok(String::new()),
+        }
+    } else {
+        // Tool loop path. Each iteration calls chat_stream with the same
+        // tool_defs; we collect any tool calls the model emitted, execute
+        // them locally, append assistant + tool-result messages, and loop
+        // until either no more tool calls fire or we hit the turn cap.
+        let mut messages = vec![
+            Message::new(Role::System, system_prompt),
+            Message::new(Role::User, user_prompt),
+        ];
+        let mut turns_used = 0usize;
+
+        loop {
+            turns_used += 1;
+            let stream = llm.chat_stream(&messages, Some(&tool_defs))?;
+            let drained = drain_tool_stream(stream, event_tx).await;
+
+            let turn = match drained {
+                ToolDrainResult::Aborted => return Ok(String::new()),
+                ToolDrainResult::Turn(t) => t,
+            };
+
+            if turn.calls.is_empty() {
+                // Model produced its final answer (no tool calls this turn).
+                break turn.text;
+            }
+
+            // Append the assistant turn that produced the tool calls.
+            // `text` may be empty when the model went straight to tool use;
+            // we keep it Optional per MessageContent shape. Reasoning /
+            // thinking blocks are echoed back here because Kimi / MiniMax
+            // 400 the next request when reasoning_content is dropped (see
+            // drain_tool_stream doc).
+            messages.push(Message {
+                role: Role::Assistant,
+                content: MessageContent::AssistantWithToolCalls {
+                    text: if turn.text.is_empty() {
+                        None
+                    } else {
+                        Some(turn.text.clone())
+                    },
+                    tool_calls: turn.calls.clone(),
+                    reasoning_content: if turn.reasoning.is_empty() {
+                        None
+                    } else {
+                        Some(turn.reasoning)
+                    },
+                    thinking_blocks: turn.thinking_blocks,
+                },
+                synthetic: false,
+            });
+            for call in turn.calls {
+                let tr = execute_tool_call(&tool_registry, &tool_ctx, &call).await;
+                messages.push(Message {
+                    role: Role::Tool,
+                    content: MessageContent::ToolResult(tr),
+                    synthetic: false,
+                });
+            }
+
+            if turns_used >= MAIN_MAX_TOOL_TURNS {
+                // Cap hit. Bubble whatever text we have so PhaseDone isn't
+                // lost; a partial review is better than dropping it.
+                break turn.text;
+            }
+        }
     };
 
     let _ = event_tx.send(ReviewEvent::PhaseDone {
@@ -320,6 +431,157 @@ async fn run_main_phase(
         output: output.clone(),
     });
     Ok(output)
+}
+
+/// Outcome of one Main-loop iteration when tools are enabled. Either the
+/// receiver dropped / the provider surfaced an Error event (in which case
+/// the caller stops the pipeline), or the stream completed and we hand
+/// back the accumulated text plus any tool calls the model emitted on
+/// that turn and any reasoning the model produced (some providers, e.g.
+/// Moonshot Kimi K2-thinking and MiniMax-M2 with split reasoning, 400
+/// the *next* request unless the previous `reasoning_content` is echoed
+/// back on the assistant tool_call message — see provider/mod.rs notes
+/// and message.rs `AssistantWithToolCalls::reasoning_content` doc).
+struct TurnDrain {
+    text: String,
+    calls: Vec<ToolCall>,
+    reasoning: String,
+    thinking_blocks: Vec<atomcode_core::conversation::message::ThinkingBlock>,
+}
+
+enum ToolDrainResult {
+    Turn(TurnDrain),
+    Aborted,
+}
+
+/// Drain one tool-aware turn. Delta events are forwarded to the SSE
+/// consumer so the UI still streams. ToolCallStart / ToolCallDelta /
+/// ToolCallDone are accumulated into a Vec<ToolCall> and returned with
+/// the text. Reasoning (free-form reasoning_content) and ThinkingBlock
+/// (Anthropic-style signed blocks) are captured separately so the
+/// caller can echo them back on the assistant message — required by
+/// thinking-mode providers that 400 otherwise. Usage / Warning are
+/// ignored.
+async fn drain_tool_stream(
+    mut stream: Pin<Box<dyn Stream<Item = anyhow::Result<StreamEvent>> + Send>>,
+    event_tx: &mpsc::UnboundedSender<ReviewEvent>,
+) -> ToolDrainResult {
+    let mut text = String::new();
+    let mut calls: Vec<ToolCall> = Vec::new();
+    let mut reasoning = String::new();
+    let mut thinking_blocks: Vec<atomcode_core::conversation::message::ThinkingBlock> = Vec::new();
+    // Provider streams ToolCallStart, then 0..N ToolCallDelta lines that
+    // append to the active call's arguments, then ToolCallDone with the
+    // final ToolCall. We track the active call by id so multiple parallel
+    // calls in one turn don't clobber each other.
+    let mut active: Option<ToolCall> = None;
+    while let Some(event) = stream.next().await {
+        match event {
+            Ok(StreamEvent::Delta(s)) => {
+                text.push_str(&s);
+                if event_tx
+                    .send(ReviewEvent::PhaseToken { delta: s })
+                    .is_err()
+                {
+                    return ToolDrainResult::Aborted;
+                }
+            }
+            Ok(StreamEvent::Reasoning(s)) => {
+                // Thinking-mode `reasoning_content`. Some providers require
+                // us to echo this back on the next request or they 400.
+                reasoning.push_str(&s);
+            }
+            Ok(StreamEvent::ThinkingBlock { text: t, signature }) => {
+                thinking_blocks.push(
+                    atomcode_core::conversation::message::ThinkingBlock {
+                        text: t,
+                        signature,
+                    },
+                );
+            }
+            Ok(StreamEvent::ToolCallStart { id, name }) => {
+                if let Some(prev) = active.take() {
+                    calls.push(prev);
+                }
+                active = Some(ToolCall {
+                    id,
+                    name,
+                    arguments: String::new(),
+                });
+            }
+            Ok(StreamEvent::ToolCallDelta(s)) => {
+                if let Some(call) = active.as_mut() {
+                    call.arguments.push_str(&s);
+                }
+            }
+            Ok(StreamEvent::ToolCallDone(call)) => {
+                // ToolCallDone carries the fully-formed call; some providers
+                // never emit Delta and only fire Done. Trust this verbatim.
+                active = None;
+                calls.push(call);
+            }
+            Ok(StreamEvent::Done { .. }) => break,
+            Ok(StreamEvent::Error(msg)) => {
+                let _ = event_tx.send(ReviewEvent::Error {
+                    code: "provider".into(),
+                    message: msg,
+                });
+                return ToolDrainResult::Aborted;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let _ = event_tx.send(ReviewEvent::Error {
+                    code: "stream".into(),
+                    message: e.to_string(),
+                });
+                return ToolDrainResult::Aborted;
+            }
+        }
+    }
+    if let Some(call) = active.take() {
+        calls.push(call);
+    }
+    ToolDrainResult::Turn(TurnDrain {
+        text,
+        calls,
+        reasoning,
+        thinking_blocks,
+    })
+}
+
+/// Execute one tool call against the supplied registry. A missing tool
+/// (model invented a name not in our whitelist) and an executor error
+/// both turn into a `ToolResult` with success=false; the failure travels
+/// back to the model as the tool result so it can adapt instead of the
+/// whole pipeline aborting on a bad name.
+async fn execute_tool_call(
+    registry: &ToolRegistry,
+    ctx: &ToolContext,
+    call: &ToolCall,
+) -> ToolResult {
+    match registry.get(&call.name).await {
+        Some(tool) => match tool.execute(&call.arguments, ctx).await {
+            Ok(mut r) => {
+                if r.call_id.is_empty() {
+                    r.call_id = call.id.clone();
+                }
+                r
+            }
+            Err(e) => ToolResult {
+                call_id: call.id.clone(),
+                output: format!("tool '{}' failed: {}", call.name, e),
+                success: false,
+            },
+        },
+        None => ToolResult {
+            call_id: call.id.clone(),
+            output: format!(
+                "tool '{}' is not available — review mode only exposes a read-only subset",
+                call.name
+            ),
+            success: false,
+        },
+    }
 }
 
 /// Run the Relocate phase: take the Main phase's text and the original diff,
