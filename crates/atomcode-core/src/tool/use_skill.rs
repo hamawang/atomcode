@@ -139,6 +139,8 @@ mod tests {
             user_invocable: true,
             argument_hint: None,
             allowed_tools: vec![],
+            category: None,
+            applies_to: vec![],
             skill_dir: PathBuf::new(),
             source_path: PathBuf::new(),
         }

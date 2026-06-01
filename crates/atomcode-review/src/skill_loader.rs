@@ -1,0 +1,245 @@
+//! Load review skills from caller-trusted directories and filter them by
+//! category + applies_to. Designed for `/review` only — generic chat keeps
+//! using `SkillRegistry::reload`. See plan.md §4 for the trust model.
+
+use std::path::PathBuf;
+
+use atomcode_core::skill::{Skill, SkillRegistry};
+use glob::Pattern;
+
+/// A review skill ready to be injected into the Main-phase system prompt.
+/// The `template` is already expanded via [`Skill::expand_safe`] (no shell
+/// preprocessing). `allowed_tools` is whatever the skill declared — the
+/// caller is responsible for merging these into the per-request tool
+/// whitelist.
+#[derive(Debug, Clone)]
+pub struct LoadedSkill {
+    pub name: String,
+    pub template: String,
+    pub allowed_tools: Vec<String>,
+}
+
+/// Load the review skills that should participate in this review.
+///
+/// Three-layer filter, applied in order:
+/// 1. **Source** — only skills found under one of `skill_search_dirs`.
+///    Home / workspace / plugin paths are deliberately ignored.
+/// 2. **Selection** — if `selected_names` is non-empty, only skills whose
+///    bare name (no namespace) is in the list survive. Empty means
+///    "load all review skills found".
+/// 3. **Category & applies_to** — `category == "review"` is required;
+///    `applies_to` globs (if any) must match at least one of `changed_files`.
+///    A skill with no `applies_to` is treated as "applies to every diff".
+///
+/// `session_id` is passed through to `expand_safe` so skill templates can
+/// substitute `${CLAUDE_SESSION_ID}` if they want.
+pub fn load_review_skills(
+    skill_search_dirs: &[PathBuf],
+    selected_names: &[String],
+    changed_files: &[String],
+    session_id: &str,
+) -> Vec<LoadedSkill> {
+    if skill_search_dirs.is_empty() {
+        return Vec::new();
+    }
+
+    let mut registry = SkillRegistry::new();
+    let _warnings = registry.reload_from_dirs_only(skill_search_dirs);
+    // Warnings from reload (malformed frontmatter etc.) are dropped here;
+    // surfacing them to the caller is a future enhancement.
+
+    let name_filter: Option<std::collections::HashSet<&str>> = if selected_names.is_empty() {
+        None
+    } else {
+        Some(selected_names.iter().map(|s| s.as_str()).collect())
+    };
+
+    registry
+        .all()
+        .filter(|s| s.category.as_deref() == Some("review"))
+        .filter(|s| match &name_filter {
+            None => true,
+            Some(set) => set.contains(bare_name(&s.name)),
+        })
+        .filter(|s| applies_to_matches(s, changed_files))
+        .map(|s| LoadedSkill {
+            name: s.name.clone(),
+            template: s.expand_safe("", session_id),
+            allowed_tools: s.allowed_tools.clone(),
+        })
+        .collect()
+}
+
+/// Skill names are loaded with no namespace (we pass `None` to
+/// `load_skills_dir`), so `bare_name` is currently a no-op. Kept as a
+/// seam in case a future caller starts namespacing review skills.
+fn bare_name(full: &str) -> &str {
+    match full.rsplit_once(':') {
+        Some((_, bare)) => bare,
+        None => full,
+    }
+}
+
+fn applies_to_matches(skill: &Skill, changed_files: &[String]) -> bool {
+    if skill.applies_to.is_empty() {
+        return true;
+    }
+    let patterns: Vec<Pattern> = skill
+        .applies_to
+        .iter()
+        .filter_map(|p| Pattern::new(p).ok())
+        .collect();
+    if patterns.is_empty() {
+        // All patterns failed to compile — fail-closed so a typo doesn't
+        // silently turn the skill into "always applies".
+        return false;
+    }
+    changed_files
+        .iter()
+        .any(|f| patterns.iter().any(|p| p.matches(f)))
+}
+
+/// Extract the new-side file paths from a unified diff (the `+++ b/<path>`
+/// lines). Returns paths in original order with no deduplication beyond
+/// what the diff itself provides. `--- a/<path>` (delete side) is ignored
+/// because review rules generally target post-change content.
+pub fn extract_changed_files(diff: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("+++ b/") {
+            // Some diff producers add a tab + timestamp after the path;
+            // cut at the first whitespace.
+            let path = rest.split_whitespace().next().unwrap_or(rest);
+            if !path.is_empty() && path != "/dev/null" {
+                out.push(path.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            // Fallback for diffs without the b/ prefix (e.g. `diff -u`).
+            let path = rest.split_whitespace().next().unwrap_or(rest);
+            if !path.is_empty() && path != "/dev/null" {
+                out.push(path.to_string());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_changed_files_handles_b_prefix() {
+        let diff = "--- a/foo.go\n+++ b/foo.go\n@@ -1 +1 @@\n-a\n+b\n";
+        assert_eq!(extract_changed_files(diff), vec!["foo.go"]);
+    }
+
+    #[test]
+    fn extract_changed_files_skips_dev_null() {
+        let diff = "--- a/foo.go\n+++ /dev/null\n";
+        assert!(extract_changed_files(diff).is_empty());
+    }
+
+    #[test]
+    fn extract_changed_files_multi() {
+        let diff = "+++ b/a.go\n@@\n+++ b/dir/b.rs\n@@\n";
+        assert_eq!(extract_changed_files(diff), vec!["a.go", "dir/b.rs"]);
+    }
+
+    fn write_skill(dir: &std::path::Path, name: &str, body: &str) {
+        std::fs::write(dir.join(name), body).unwrap();
+    }
+
+    #[test]
+    fn load_filters_category_and_applies_to() {
+        let tmp = tempdir();
+
+        // Should load: category=review, applies_to matches .go file.
+        write_skill(
+            &tmp,
+            "go-strict.md",
+            "---\nname: go-strict\ndescription: x\ncategory: review\napplies_to: [\"**/*.go\"]\n---\nGO RULES\n",
+        );
+        // Should skip: no category.
+        write_skill(
+            &tmp,
+            "general-tip.md",
+            "---\nname: general-tip\ndescription: x\n---\nTIP\n",
+        );
+        // Should skip: applies_to doesn't match.
+        write_skill(
+            &tmp,
+            "ts-rules.md",
+            "---\nname: ts-rules\ndescription: x\ncategory: review\napplies_to: [\"**/*.ts\"]\n---\nTS\n",
+        );
+        // Should load: category=review, applies_to omitted (= always applies).
+        write_skill(
+            &tmp,
+            "always.md",
+            "---\nname: always\ndescription: x\ncategory: review\n---\nALWAYS\n",
+        );
+
+        let dirs = vec![tmp.clone()];
+        let changed = vec!["src/svc.go".to_string()];
+        let loaded = load_review_skills(&dirs, &[], &changed, "sess-1");
+
+        let names: Vec<&str> = loaded.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"go-strict"), "go-strict must load: {:?}", names);
+        assert!(names.contains(&"always"), "always must load: {:?}", names);
+        assert!(!names.contains(&"general-tip"), "general-tip must be skipped (no category)");
+        assert!(!names.contains(&"ts-rules"), "ts-rules must be skipped (applies_to miss)");
+    }
+
+    #[test]
+    fn explicit_name_filter_overrides() {
+        let tmp = tempdir();
+        write_skill(
+            &tmp,
+            "a.md",
+            "---\nname: a\ndescription: x\ncategory: review\n---\nA\n",
+        );
+        write_skill(
+            &tmp,
+            "b.md",
+            "---\nname: b\ndescription: x\ncategory: review\n---\nB\n",
+        );
+
+        let dirs = vec![tmp.clone()];
+        let loaded = load_review_skills(&dirs, &["a".into()], &[], "");
+        let names: Vec<&str> = loaded.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["a"], "explicit name list must exclude others");
+    }
+
+    #[test]
+    fn allowed_tools_propagate() {
+        let tmp = tempdir();
+        write_skill(
+            &tmp,
+            "tooled.md",
+            "---\nname: tooled\ndescription: x\ncategory: review\nallowed-tools: read_file grep\n---\n",
+        );
+
+        let dirs = vec![tmp.clone()];
+        let loaded = load_review_skills(&dirs, &[], &[], "");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].allowed_tools, vec!["read_file", "grep"]);
+    }
+
+    /// Create a unique temp dir under TMPDIR; tests don't bother cleaning up
+    /// because Cargo wipes target/ across test sessions anyway and the dirs
+    /// are small.
+    fn tempdir() -> PathBuf {
+        let base = std::env::temp_dir();
+        let unique = format!(
+            "atomcode-review-skill-loader-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let p = base.join(unique);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+}

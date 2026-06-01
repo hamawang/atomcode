@@ -19,6 +19,15 @@ pub struct Skill {
     pub argument_hint: Option<String>,
     /// Tools auto-approved when this skill is active.
     pub allowed_tools: Vec<String>,
+    /// Optional category tag from frontmatter (e.g. `review`). Filters
+    /// which skills participate in a given pipeline — atomcode-review
+    /// only loads skills with `category: review`. Generic chat ignores it.
+    pub category: Option<String>,
+    /// Optional glob patterns from frontmatter (e.g. `["**/*.go"]`).
+    /// atomcode-review skips skills whose patterns don't match any file
+    /// changed in the PR; empty means "always applies". Generic chat
+    /// ignores it.
+    pub applies_to: Vec<String>,
     /// Directory containing the skill file (used for `${CLAUDE_SKILL_DIR}` substitution).
     pub skill_dir: PathBuf,
     /// Source file path, for diagnostics.
@@ -67,6 +76,34 @@ impl Skill {
 
         // 6. !`command` → shell pre-injection
         result = expand_shell_injections(&result);
+
+        result
+    }
+
+    /// Like `expand`, but **skips step 6** (`` !`command` `` shell pre-injection).
+    /// Used by atomcode-review where the daemon runs on shared infrastructure
+    /// and skill content can come from user-controlled repos: executing
+    /// arbitrary shell from a skill template would be a trivial RCE path.
+    /// Steps 1-5 (positional / `$ARGUMENTS` / `${CLAUDE_SESSION_ID}` /
+    /// `${CLAUDE_SKILL_DIR}`) all stay enabled — they operate on
+    /// caller-trusted data, not template content.
+    pub fn expand_safe(&self, arguments: &str, session_id: &str) -> String {
+        let positional: Vec<&str> = arguments.split_whitespace().collect();
+        let mut result = self.template.clone();
+
+        for (i, arg) in positional.iter().enumerate() {
+            result = result.replace(&format!("$ARGUMENTS[{}]", i), arg);
+        }
+        for (i, arg) in positional.iter().enumerate() {
+            result = replace_positional_short(&result, i, arg);
+        }
+        if self.template.contains("$ARGUMENTS") {
+            result = result.replace("$ARGUMENTS", arguments);
+        } else if !arguments.trim().is_empty() {
+            result = format!("{}\n\nARGUMENTS: {}", result.trim_end(), arguments);
+        }
+        result = result.replace("${CLAUDE_SESSION_ID}", session_id);
+        result = result.replace("${CLAUDE_SKILL_DIR}", &self.skill_dir.to_string_lossy());
 
         result
     }
@@ -152,6 +189,8 @@ struct Frontmatter {
     user_invocable: bool,
     argument_hint: Option<String>,
     allowed_tools: Vec<String>,
+    category: Option<String>,
+    applies_to: Vec<String>,
 }
 
 impl Frontmatter {
@@ -163,6 +202,8 @@ impl Frontmatter {
             user_invocable: true,
             argument_hint: None,
             allowed_tools: Vec::new(),
+            category: None,
+            applies_to: Vec::new(),
         }
     }
 }
@@ -212,6 +253,20 @@ fn parse_frontmatter(content: &str) -> (Frontmatter, String) {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
+        } else if let Some(val) = line.strip_prefix("category:") {
+            let v = val.trim().trim_matches('"').trim_matches('\'');
+            if !v.is_empty() {
+                fm.category = Some(v.to_string());
+            }
+        } else if let Some(val) = line.strip_prefix("applies_to:") {
+            // Two shapes accepted, picked to match what users naturally
+            // write in YAML frontmatter. No full YAML parser pulled in
+            // for a two-shape case.
+            //   applies_to: ["**/*.go", "go.mod"]
+            //   applies_to: **/*.go
+            // Block-list form (newline-`- item`) is not supported yet;
+            // request it when someone actually needs it.
+            fm.applies_to = parse_inline_string_list(val.trim());
         }
     }
 
@@ -242,6 +297,24 @@ fn find_frontmatter_close(after_open: &str) -> Option<(usize, usize)> {
                 .strip_suffix("\n---\r")
                 .map(|_| (after_open.len() - 5, 5))
         })
+}
+
+/// Parse the value side of `applies_to:`. Accepts an inline JSON-ish array
+/// `["a", "b"]` or a single bare value. Quotes (single or double) and
+/// surrounding whitespace are stripped. Empty result means "no glob given"
+/// — callers treat that as "applies to everything", not "applies to nothing".
+fn parse_inline_string_list(val: &str) -> Vec<String> {
+    let v = val.trim();
+    let inner = if v.starts_with('[') && v.ends_with(']') {
+        &v[1..v.len() - 1]
+    } else {
+        v
+    };
+    inner
+        .split(',')
+        .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// Extract a description from the first non-empty paragraph of the template,
@@ -288,6 +361,8 @@ fn parse_skill_file(path: &Path, namespace: Option<&str>) -> anyhow::Result<Skil
         user_invocable: fm.user_invocable,
         argument_hint: fm.argument_hint,
         allowed_tools: fm.allowed_tools,
+        category: fm.category,
+        applies_to: fm.applies_to,
         skill_dir: path.parent().unwrap_or(Path::new(".")).to_path_buf(),
         source_path: path.to_path_buf(),
     })
@@ -326,6 +401,8 @@ fn parse_skill_dir(
         user_invocable: fm.user_invocable,
         argument_hint: fm.argument_hint,
         allowed_tools: fm.allowed_tools,
+        category: fm.category,
+        applies_to: fm.applies_to,
         skill_dir: skill_dir.to_path_buf(),
         source_path: skill_md.to_path_buf(),
     })
@@ -444,6 +521,30 @@ impl SkillRegistry {
             for skills_dir in assets.skills_dirs() {
                 self.load_skills_dir(&skills_dir, Some(&assets.plugin), &mut warnings);
             }
+        }
+        warnings
+    }
+
+    /// Load skills exclusively from the given directories — no home,
+    /// no project workspace, no plugins. Designed for atomcode-review where
+    /// the daemon must not trust skills sitting in the PR head's working
+    /// directory: gitcode-assist-service extracts the base-branch
+    /// `.atomcode/skills/` contents into a temp dir and passes that path
+    /// here, so the loaded skills come from a vetted source instead of
+    /// PR-controlled state. See plan.md §4 (信任与安全模型).
+    ///
+    /// Behaves like `reload`: clears the registry first, returns "skipped"
+    /// diagnostics for invalid skill files. Both flat `.md` and directory
+    /// `SKILL.md` layouts are supported.
+    pub fn reload_from_dirs_only(&mut self, dirs: &[PathBuf]) -> Vec<String> {
+        self.skills.clear();
+        let mut warnings: Vec<String> = Vec::new();
+        for dir in dirs {
+            // Flat .md skills (legacy format) — atomcode-review may want
+            // these too; cost is one extra stat per pass and there's no
+            // downside if the dir doesn't have any.
+            self.load_flat_commands(dir, None, &mut warnings);
+            self.load_skills_dir(dir, None, &mut warnings);
         }
         warnings
     }
@@ -603,6 +704,8 @@ mod tests {
             user_invocable: true,
             argument_hint: None,
             allowed_tools: vec![],
+            category: None,
+            applies_to: vec![],
             skill_dir: PathBuf::new(),
             source_path: PathBuf::new(),
         }
@@ -802,6 +905,8 @@ mod tests {
                     user_invocable: true,
                     argument_hint: None,
                     allowed_tools: vec![],
+                    category: None,
+                    applies_to: vec![],
                     skill_dir: PathBuf::new(),
                     source_path: PathBuf::new(),
                 },
@@ -830,6 +935,8 @@ mod tests {
                 user_invocable: true,
                 argument_hint: None,
                 allowed_tools: vec![],
+                category: None,
+                applies_to: vec![],
                 skill_dir: PathBuf::new(),
                 source_path: PathBuf::new(),
             },

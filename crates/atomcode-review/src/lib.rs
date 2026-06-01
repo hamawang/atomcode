@@ -9,6 +9,8 @@
 //! provider with a minimal review prompt. Plan / Relocate / skill / tool
 //! integration land in later steps (S2, S3, S4).
 
+use std::path::PathBuf;
+
 use atomcode_core::config::Config;
 use atomcode_core::conversation::message::{Message, Role};
 use atomcode_core::provider::{self};
@@ -16,6 +18,8 @@ use atomcode_core::stream::StreamEvent;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+
+pub mod skill_loader;
 
 /// Request schema for `POST /review`. Mirrors the contract documented in
 /// `plan.md` §3. Fields with `serde(default)` are optional from the caller's
@@ -80,11 +84,32 @@ pub enum ReviewEvent {
     },
 }
 
-/// Minimal Main-phase system prompt. Intentionally short and language-agnostic.
-/// Per-language and per-rule customisation arrives via skills in S2, not by
-/// growing this string. Tweaks here should remain neutral defaults that work
-/// without any caller-provided context.
+/// Minimal Main-phase baseline system prompt. Intentionally short and
+/// language-agnostic. Per-language and per-rule customisation arrives via
+/// review skills (S2) and is appended below this baseline by
+/// [`build_system_prompt`]; tweaks here should remain neutral defaults
+/// that work without any caller-provided context.
 const MAIN_SYSTEM_PROMPT: &str = "You are an experienced code reviewer. Review the following unified diff and call out issues: bugs, security risks, performance problems, maintainability concerns. Be concise and concrete. Cite file:line where applicable. Skip cosmetic nits.";
+
+/// Compose the Main-phase system prompt by appending any project-supplied
+/// review-skill templates after the baseline. Skills are joined with a
+/// labelled separator so the model can tell where the project rules begin
+/// and which skill produced which block; when no skills apply the prompt
+/// is byte-identical to [`MAIN_SYSTEM_PROMPT`].
+fn build_system_prompt(skills: &[skill_loader::LoadedSkill]) -> String {
+    if skills.is_empty() {
+        return MAIN_SYSTEM_PROMPT.to_string();
+    }
+    let mut out = String::with_capacity(MAIN_SYSTEM_PROMPT.len() + 256);
+    out.push_str(MAIN_SYSTEM_PROMPT);
+    out.push_str("\n\n== Project review rules ==\n");
+    for sk in skills {
+        out.push_str(&format!("\n--- skill: {} ---\n", sk.name));
+        out.push_str(sk.template.trim_end());
+        out.push('\n');
+    }
+    out
+}
 
 /// Run the review pipeline and emit events on `event_tx`. Returns when the
 /// pipeline finishes (success or fatal error already reported via `Error`
@@ -112,12 +137,30 @@ pub async fn run_review(
         .ok_or_else(|| anyhow::anyhow!("Provider '{}' not found", provider_name))?;
     let llm = provider::create_provider(provider_config)?;
 
+    // Resolve project-supplied review skills (S2). `skill_search_dirs` is
+    // empty when the caller opts out; in that case `load_review_skills`
+    // returns an empty vec and the system prompt is the bare baseline.
+    let skill_dirs: Vec<PathBuf> = req
+        .skill_search_dirs
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    let changed_files = skill_loader::extract_changed_files(&req.diff);
+    let session_id_str = req.session_id.as_deref().unwrap_or("");
+    let loaded_skills = skill_loader::load_review_skills(
+        &skill_dirs,
+        &req.skills,
+        &changed_files,
+        session_id_str,
+    );
+
+    let system_prompt = build_system_prompt(&loaded_skills);
     let user_prompt = format!(
         "Review this unified diff for run {}:\n\n```diff\n{}\n```",
         req.run_id, req.diff
     );
     let messages = vec![
-        Message::new(Role::System, MAIN_SYSTEM_PROMPT),
+        Message::new(Role::System, system_prompt),
         Message::new(Role::User, user_prompt),
     ];
 
