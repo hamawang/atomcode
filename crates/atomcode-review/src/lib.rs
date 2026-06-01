@@ -5,8 +5,11 @@
 //! generic agent loop and CLI/TUI paths are not affected by review-specific
 //! changes. See `plan.md` in `gitcode-assist-service` for the design rationale.
 //!
-//! Current scope: Main (free-form review) and Relocate (extract findings as
-//! line-verified JSON) are implemented. Plan lands in S4.
+//! Current scope: Plan (JSON triage hint), Main (free-form review with
+//! optional skill+plan injection), Relocate (extract findings as
+//! line-verified JSON). Caller chooses any subset via `phases`; phase
+//! order is fixed (Plan → Main → Relocate). Unknown phase names are
+//! silently ignored.
 
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -92,6 +95,28 @@ pub enum ReviewEvent {
 /// that work without any caller-provided context.
 const MAIN_SYSTEM_PROMPT: &str = "You are an experienced code reviewer. Review the following unified diff and call out issues: bugs, security risks, performance problems, maintainability concerns. Be concise and concrete. Cite file:line where applicable. Skip cosmetic nits.";
 
+/// Plan-phase system prompt. Asks the model to scan the diff and emit a
+/// compact JSON list of files with risk levels and focus points — the
+/// downstream Main phase then receives this as a hint so it concentrates
+/// its budget on the high-risk areas instead of treating every file
+/// equally. The prompt is deliberately short (≤ 60 lines of output) so
+/// the Plan call stays cheap. See plan.md §3.1 for the rationale and the
+/// open-code-review PLAN_TASK precedent.
+const PLAN_SYSTEM_PROMPT: &str = r#"You triage a unified diff for code review.
+
+Read the diff and output a JSON object with this shape:
+{
+  "files": [
+    {"path": "<path>", "risk_level": "low|medium|high", "focus_points": ["<short hint>", ...]}
+  ]
+}
+
+Rules:
+- Include every distinct file in the diff.
+- focus_points lists 1-3 short topics for that file (security, nil checks, leaks, perf, etc). Empty array is OK for low-risk renames/formatting-only changes.
+- risk_level reflects review priority, not severity ceiling.
+- Output JSON ONLY — no fences, no prose, no commentary. The single object must be parseable as JSON."#;
+
 /// Relocate-phase system prompt. The model receives the diff plus the Main
 /// phase's free-form output and emits one JSON object per line (JSONL). It
 /// must verify each line citation against the diff and drop findings it
@@ -174,12 +199,25 @@ pub async fn run_review(
         session_id_str,
     );
 
+    let want_plan = req.phases.iter().any(|p| p == "plan");
     let want_main = req.phases.iter().any(|p| p == "main");
     let want_relocate = req.phases.iter().any(|p| p == "relocate");
 
+    let mut plan_output = String::new();
+    if want_plan {
+        plan_output = run_plan_phase(&req, &*llm, &event_tx).await?;
+        // Empty plan output means the receiver dropped or the provider
+        // surfaced an Error event. Either way we stop; Main without a
+        // working channel can't progress.
+        if plan_output.is_empty() {
+            return Ok(());
+        }
+    }
+
     let mut main_output = String::new();
     if want_main {
-        main_output = run_main_phase(&req, &*llm, &loaded_skills, &event_tx).await?;
+        main_output =
+            run_main_phase(&req, &*llm, &loaded_skills, &plan_output, &event_tx).await?;
         // run_main_phase returns Ok("") when the receiver was dropped or a
         // fatal Error event was already sent; we stop here in either case
         // so we don't try to relocate against an empty string.
@@ -198,21 +236,70 @@ pub async fn run_review(
     Ok(())
 }
 
+/// Run the Plan phase: emit a compact JSON triage of the diff. Tokens are
+/// not forwarded to the SSE consumer (the Plan output is not user-facing
+/// text); the structured JSON is delivered once on `phase_done` so the
+/// Main phase and any caller-side telemetry can consume it together.
+async fn run_plan_phase(
+    req: &ReviewRequest,
+    llm: &dyn LlmProvider,
+    event_tx: &mpsc::UnboundedSender<ReviewEvent>,
+) -> anyhow::Result<String> {
+    let user_prompt = format!(
+        "Triage this unified diff for run {}:\n\n```diff\n{}\n```\n\nOutput the JSON object now.",
+        req.run_id, req.diff
+    );
+    let messages = vec![
+        Message::new(Role::System, PLAN_SYSTEM_PROMPT),
+        Message::new(Role::User, user_prompt),
+    ];
+
+    let _ = event_tx.send(ReviewEvent::PhaseStart {
+        phase: "plan".into(),
+    });
+
+    let stream = llm.chat_stream(&messages, None)?;
+    let output = match drain_text_stream(stream, event_tx, /*emit_tokens=*/ false).await {
+        DrainResult::Text(s) => s,
+        DrainResult::Aborted => return Ok(String::new()),
+    };
+
+    let _ = event_tx.send(ReviewEvent::PhaseDone {
+        phase: "plan".into(),
+        output: output.clone(),
+    });
+    Ok(output)
+}
+
 /// Run the Main phase against the resolved provider. Returns the accumulated
 /// review text; an empty return signals the pipeline should stop without
 /// emitting further phases (client disconnect or provider error already
 /// surfaced via the event channel).
+///
+/// When `plan_output` is non-empty it is injected ahead of the diff as a
+/// triage hint so the model spends its budget on the flagged files. Empty
+/// `plan_output` keeps the prompt identical to the pre-Plan behaviour.
 async fn run_main_phase(
     req: &ReviewRequest,
     llm: &dyn LlmProvider,
     skills: &[skill_loader::LoadedSkill],
+    plan_output: &str,
     event_tx: &mpsc::UnboundedSender<ReviewEvent>,
 ) -> anyhow::Result<String> {
     let system_prompt = build_system_prompt(skills);
-    let user_prompt = format!(
-        "Review this unified diff for run {}:\n\n```diff\n{}\n```",
-        req.run_id, req.diff
-    );
+    let user_prompt = if plan_output.trim().is_empty() {
+        format!(
+            "Review this unified diff for run {}:\n\n```diff\n{}\n```",
+            req.run_id, req.diff
+        )
+    } else {
+        format!(
+            "Review this unified diff for run {}. A triage pass produced this risk hint — use it to focus your attention, but don't be limited by it:\n\nTRIAGE:\n```json\n{}\n```\n\nDIFF:\n```diff\n{}\n```",
+            req.run_id,
+            plan_output.trim(),
+            req.diff
+        )
+    };
     let messages = vec![
         Message::new(Role::System, system_prompt),
         Message::new(Role::User, user_prompt),
