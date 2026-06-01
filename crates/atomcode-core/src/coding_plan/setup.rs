@@ -1159,6 +1159,7 @@ mod tests {
             language: None,
             ui: Default::default(),
             plugin: Default::default(),
+            daemon: Default::default(),
         }
     }
 

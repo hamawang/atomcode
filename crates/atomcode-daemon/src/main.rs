@@ -2715,7 +2715,7 @@ fn spawn_idle_timeout_task(
     });
 }
 
-fn parse_daemon_args() -> (String, u16, CliOverride, u64, SessionMode) {
+fn parse_daemon_args(cfg_daemon: &atomcode_core::config::DaemonConfig) -> (String, u16, CliOverride, u64, SessionMode) {
     const DEFAULT_HOST: &str = "127.0.0.1";
     const DEFAULT_PORT: u16 = 13456;
 
@@ -2787,13 +2787,20 @@ fn parse_daemon_args() -> (String, u16, CliOverride, u64, SessionMode) {
         CliOverride::default()
     };
 
-    // Allow env var override: ATOMCODE_DAEMON_IDLE_TIMEOUT=<seconds>
-    // 0 = disabled; non-zero values are clamped to a minimum of 60s to prevent
-    // accidental rapid cycling from misconfigured environments.
+    // 优先级：CLI 参数 > 环境变量 > config.toml [daemon] > 内置默认。
+    // 容器场景下后两层就够用，不需要每次启动都拼 --host/--idle-timeout。
+    //
+    // ATOMCODE_DAEMON_IDLE_TIMEOUT=<seconds>：0 = 禁用；非 0 值会被下方
+    // clamp 到 ≥ 60s，防止误配置导致快速循环重启。
     let raw_timeout = idle_timeout
         .or_else(|| std::env::var("ATOMCODE_DAEMON_IDLE_TIMEOUT").ok()?.parse().ok())
+        .or(cfg_daemon.idle_timeout)
         .unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS);
     let timeout = if raw_timeout == 0 { 0 } else { raw_timeout.max(60) };
+
+    let resolved_host = host
+        .or_else(|| cfg_daemon.host.clone())
+        .unwrap_or_else(|| DEFAULT_HOST.to_string());
 
     let mode = match client_mode.as_deref() {
         Some("vscode") => SessionMode::Vscode,
@@ -2801,7 +2808,7 @@ fn parse_daemon_args() -> (String, u16, CliOverride, u64, SessionMode) {
         _ => SessionMode::Ide,
     };
 
-    (host.unwrap_or_else(|| DEFAULT_HOST.to_string()), port.unwrap_or(DEFAULT_PORT), cli_override, timeout, mode)
+    (resolved_host, port.unwrap_or(DEFAULT_PORT), cli_override, timeout, mode)
 }
 
 #[tokio::main]
@@ -2822,16 +2829,20 @@ async fn main() {
     SessionManager::migrate_from_legacy();
 
     // Step 1: Load config (R1.1, R1.5) — tolerate errors, fallback to default
-    let cfg_telemetry = match Config::load(&Config::default_path()) {
-        Ok(c) => c.telemetry,
+    // 同时把 [daemon] 段（host / idle_timeout）一起读出来，供 parse_daemon_args 兜底。
+    let (cfg_telemetry, cfg_daemon) = match Config::load(&Config::default_path()) {
+        Ok(c) => (c.telemetry, c.daemon),
         Err(e) => {
             tracing::warn!(?e, "Failed to load config, using defaults");
-            atomcode_telemetry::TelemetryConfig::default()
+            (
+                atomcode_telemetry::TelemetryConfig::default(),
+                atomcode_core::config::DaemonConfig::default(),
+            )
         }
     };
 
     // Step 2: Resolve telemetry state (R1.2, R2.1-R2.3, R2.5)
-    let (host, port, cli_override, idle_timeout_secs, startup_mode) = parse_daemon_args();
+    let (host, port, cli_override, idle_timeout_secs, startup_mode) = parse_daemon_args(&cfg_daemon);
     let resolved = resolve(&cfg_telemetry, &cli_override, Config::config_dir(), &ProcessEnv);
 
     // Step 3: Print telemetry status line (R2.6)

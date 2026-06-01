@@ -150,6 +150,31 @@ pub struct Config {
     /// skills track the binary.
     #[serde(default)]
     pub plugin: PluginConfig,
+    /// Daemon bind / lifetime overrides for non-interactive deployments
+    /// (containers, systemd). All fields are `Option` so missing config
+    /// falls back to CLI args → env vars → built-in defaults. See
+    /// `parse_daemon_args` in `atomcode-daemon` for the precedence rules.
+    #[serde(default)]
+    pub daemon: DaemonConfig,
+}
+
+/// Daemon-only knobs persisted under `[daemon]`. Everything is `Option`
+/// so the precedence stays: CLI flag > env var > config file > built-in
+/// default. Container deployments can set both via toml without
+/// touching the launch command.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DaemonConfig {
+    /// Bind address. `None` (or section missing) → CLI / env / 127.0.0.1.
+    /// Set to `"0.0.0.0"` to listen on all interfaces (containers).
+    /// A security warning is still printed in this case — see
+    /// `main.rs` non-loopback check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Idle shutdown in seconds. `0` = disabled (run forever).
+    /// Non-zero values are still clamped to a minimum of 60s in
+    /// `parse_daemon_args` to prevent rapid cycling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout: Option<u64>,
 }
 
 /// Plugin / marketplace bootstrap configuration. Persisted as the
@@ -256,6 +281,7 @@ impl Default for Config {
             language: None,
             ui: UiConfig::default(),
             plugin: PluginConfig::default(),
+            daemon: DaemonConfig::default(),
         }
     }
 }
@@ -754,6 +780,7 @@ mod tests {
             language: None,
             ui: Default::default(),
             plugin: Default::default(),
+            daemon: Default::default(),
         }
     }
 
@@ -918,6 +945,7 @@ mod tests {
             language: None,
             ui: Default::default(),
             plugin: Default::default(),
+            daemon: Default::default(),
         };
         cfg.providers.insert(
             "p".to_string(),
@@ -1131,6 +1159,7 @@ mod tests {
             language: Some(crate::locale::Locale::ZhCn),
             ui: Default::default(),
             plugin: Default::default(),
+            daemon: Default::default(),
         };
         cfg.providers.insert(
             "p".to_string(),
@@ -1232,6 +1261,7 @@ mod tests {
             language: None,
             ui: Default::default(),
             plugin: Default::default(),
+            daemon: Default::default(),
         }
     }
 

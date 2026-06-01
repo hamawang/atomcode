@@ -514,6 +514,7 @@ mod validate_args_tests {
             language: None,
             ui: Default::default(),
             plugin: Default::default(),
+            daemon: Default::default(),
         }
     }
 
