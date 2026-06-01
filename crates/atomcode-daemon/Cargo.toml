@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 atomcode-core = { path = "../atomcode-core" }
+atomcode-review = { path = "../atomcode-review" }
 atomcode-telemetry = { path = "../atomcode-telemetry" }
 
 # HTTP

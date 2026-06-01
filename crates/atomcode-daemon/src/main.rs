@@ -12,6 +12,7 @@ mod api_auth;
 mod api_codingplan;
 mod api_config;
 mod api_provider;
+mod api_review;
 mod telemetry_scope;
 
 pub(crate) use telemetry_scope::daemon_scope;
@@ -2903,6 +2904,9 @@ async fn main() {
         .route("/chat", post(chat_stream))
         .route("/chat/stop", post(stop_chat))
         .route("/chat/active", get(active_chat_sessions))
+        // Review API (S1 skeleton — pipeline lands in later steps)
+        .route("/review", post(api_review::review_stream))
+        .route("/review/stop", post(api_review::stop))
         // MCP API
         .route("/mcp/status", get(mcp_status))
         .route("/mcp/reload", post(mcp_reload))

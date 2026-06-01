@@ -258,6 +258,7 @@ version = "4.23.3"
 dependencies = [
  "anyhow",
  "atomcode-core",
+ "atomcode-review",
  "atomcode-telemetry",
  "axum",
  "dirs 5.0.1",
@@ -272,6 +273,20 @@ dependencies = [
  "tracing",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "atomcode-review"
+version = "4.23.3"
+dependencies = [
+ "anyhow",
+ "atomcode-core",
+ "futures",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tracing",
 ]
 
 [[package]]
