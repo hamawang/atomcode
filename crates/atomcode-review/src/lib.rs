@@ -51,6 +51,16 @@ pub struct ReviewRequest {
     #[serde(default)]
     pub provider: Option<String>,
     pub run_id: String,
+    /// Free-form project style guide content (typically the contents
+    /// of `.gitcode/ai-review/style_guide.md`). Appended verbatim to
+    /// the Main-phase system prompt with a labelled section header so
+    /// the model treats it as authoritative project-level guidance,
+    /// not a finding hint. Empty / absent leaves the prompt unchanged.
+    /// Skill-format wrapping is intentionally NOT required because the
+    /// style guide is free-form prose authored for humans, not a
+    /// structured rule file.
+    #[serde(default)]
+    pub style_guide: String,
 }
 
 fn default_phases() -> Vec<String> {
@@ -183,15 +193,28 @@ const MAIN_TOOL_GUIDANCE: &str = "When the diff references a symbol not defined 
 fn build_system_prompt(
     skills: &[skill_loader::LoadedSkill],
     with_tool_guidance: bool,
+    style_guide: &str,
 ) -> String {
-    if skills.is_empty() && !with_tool_guidance {
+    let style_guide_trimmed = style_guide.trim();
+    let has_style_guide = !style_guide_trimmed.is_empty();
+    if skills.is_empty() && !with_tool_guidance && !has_style_guide {
         return MAIN_SYSTEM_PROMPT.to_string();
     }
-    let mut out = String::with_capacity(MAIN_SYSTEM_PROMPT.len() + 1024);
+    let mut out =
+        String::with_capacity(MAIN_SYSTEM_PROMPT.len() + 1024 + style_guide_trimmed.len());
     out.push_str(MAIN_SYSTEM_PROMPT);
     if with_tool_guidance {
         out.push_str("\n\n");
         out.push_str(MAIN_TOOL_GUIDANCE);
+    }
+    if has_style_guide {
+        // Project style guide is authoritative — appears AFTER tool
+        // guidance (so recency-bias favours project rules over our
+        // generic nudge) and BEFORE skill blocks (so per-file-type
+        // skills can override or specialise the global guide).
+        out.push_str("\n\n== Project style guide ==\n");
+        out.push_str(style_guide_trimmed);
+        out.push('\n');
     }
     if !skills.is_empty() {
         out.push_str("\n\n== Project review rules ==\n");
@@ -278,6 +301,7 @@ pub async fn run_review(
             &*llm,
             &loaded_skills,
             &plan_output,
+            req.style_guide.as_str(),
             tool_registry.clone(),
             tool_ctx.clone(),
             &event_tx,
@@ -363,6 +387,7 @@ async fn run_main_phase(
     llm: &dyn LlmProvider,
     skills: &[skill_loader::LoadedSkill],
     plan_output: &str,
+    style_guide: &str,
     tool_registry: Arc<ToolRegistry>,
     tool_ctx: ToolContext,
     event_tx: &mpsc::UnboundedSender<ReviewEvent>,
@@ -372,7 +397,7 @@ async fn run_main_phase(
     // actually armed. With no tools registered the prompt is
     // byte-identical to the pre-tool-guidance version.
     let tool_defs = tool_registry.get_definitions().await;
-    let system_prompt = build_system_prompt(skills, !tool_defs.is_empty());
+    let system_prompt = build_system_prompt(skills, !tool_defs.is_empty(), style_guide);
     let user_prompt = if plan_output.trim().is_empty() {
         format!(
             "Review this unified diff for run {}:\n\n```diff\n{}\n```",
