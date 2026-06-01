@@ -142,22 +142,42 @@ Rules:
 - Severity guidance: `error` for crashes / data loss / security; `warning` for likely bugs or perf issues; `info` for style / minor.
 - Keep findings deduplicated. If the review mentions the same issue twice, emit one finding."#;
 
-/// Compose the Main-phase system prompt by appending any project-supplied
-/// review-skill templates after the baseline. Skills are joined with a
-/// labelled separator so the model can tell where the project rules begin
-/// and which skill produced which block; when no skills apply the prompt
-/// is byte-identical to [`MAIN_SYSTEM_PROMPT`].
-fn build_system_prompt(skills: &[skill_loader::LoadedSkill]) -> String {
-    if skills.is_empty() {
+/// Tool-use guidance appended to the Main system prompt when the tool
+/// registry has at least one tool registered. Kept short on purpose:
+/// the LLM gateway in front of some providers misclassifies long
+/// tool-mentioning system prompts as thinking-mode requests and rejects
+/// the next call with a `reasoning_content must be passed back` 400.
+/// This terse form preserves the behavioural nudge (verify, don't
+/// guess) without crossing whatever heuristic trips that filter.
+const MAIN_TOOL_GUIDANCE: &str = "When the diff references a symbol not defined in the diff itself, prefer verifying its definition via the available tools over guessing. Skip tools when the diff is fully self-contained.";
+
+/// Compose the Main-phase system prompt by appending tool-use guidance
+/// (when tools are armed) and project-supplied review-skill templates
+/// after the baseline. Order is intentional: tool guidance comes before
+/// skills so a skill rule can override / restrict the generic guidance
+/// without it being clipped by the model's recency bias. When no tools
+/// AND no skills apply, the prompt is byte-identical to
+/// [`MAIN_SYSTEM_PROMPT`].
+fn build_system_prompt(
+    skills: &[skill_loader::LoadedSkill],
+    with_tool_guidance: bool,
+) -> String {
+    if skills.is_empty() && !with_tool_guidance {
         return MAIN_SYSTEM_PROMPT.to_string();
     }
-    let mut out = String::with_capacity(MAIN_SYSTEM_PROMPT.len() + 256);
+    let mut out = String::with_capacity(MAIN_SYSTEM_PROMPT.len() + 1024);
     out.push_str(MAIN_SYSTEM_PROMPT);
-    out.push_str("\n\n== Project review rules ==\n");
-    for sk in skills {
-        out.push_str(&format!("\n--- skill: {} ---\n", sk.name));
-        out.push_str(sk.template.trim_end());
-        out.push('\n');
+    if with_tool_guidance {
+        out.push_str("\n\n");
+        out.push_str(MAIN_TOOL_GUIDANCE);
+    }
+    if !skills.is_empty() {
+        out.push_str("\n\n== Project review rules ==\n");
+        for sk in skills {
+            out.push_str(&format!("\n--- skill: {} ---\n", sk.name));
+            out.push_str(sk.template.trim_end());
+            out.push('\n');
+        }
     }
     out
 }
@@ -325,7 +345,12 @@ async fn run_main_phase(
     tool_ctx: ToolContext,
     event_tx: &mpsc::UnboundedSender<ReviewEvent>,
 ) -> anyhow::Result<String> {
-    let system_prompt = build_system_prompt(skills);
+    // Resolve tool defs BEFORE composing the system prompt so the
+    // tool-use guidance section is only included when tools are
+    // actually armed. With no tools registered the prompt is
+    // byte-identical to the pre-tool-guidance version.
+    let tool_defs = tool_registry.get_definitions().await;
+    let system_prompt = build_system_prompt(skills, !tool_defs.is_empty());
     let user_prompt = if plan_output.trim().is_empty() {
         format!(
             "Review this unified diff for run {}:\n\n```diff\n{}\n```",
@@ -343,8 +368,6 @@ async fn run_main_phase(
     let _ = event_tx.send(ReviewEvent::PhaseStart {
         phase: "main".into(),
     });
-
-    let tool_defs = tool_registry.get_definitions().await;
 
     let output = if tool_defs.is_empty() {
         // Single-shot path: no tools registered → behave exactly like the
