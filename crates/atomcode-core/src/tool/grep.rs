@@ -96,7 +96,19 @@ impl Tool for GrepTool {
         let max = parsed.max_results;
         let context_lines = parsed.context.min(10);
         let resolved = match super::inspect_path_access(path, &wd) {
-            Ok(access) => access.path,
+            Ok(access) => {
+                if ctx.workspace_sandbox && !access.within_workspace {
+                    return Ok(ToolResult {
+                        call_id: String::new(),
+                        output: format!(
+                            "Access denied: {} resolves outside the workspace (sandboxed review mode)",
+                            path
+                        ),
+                        success: false,
+                    });
+                }
+                access.path
+            }
             Err(err) => {
                 return Ok(ToolResult {
                     call_id: String::new(),

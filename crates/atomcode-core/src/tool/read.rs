@@ -209,7 +209,23 @@ impl Tool for ReadFileTool {
         let parsed: ReadFileArgs = serde_json::from_str(args)?;
         let working_dir = ctx.working_dir.read().await.clone();
         let path0 = match super::inspect_path_access(&parsed.file_path, &working_dir) {
-            Ok(access) => access.path,
+            Ok(access) => {
+                // S1: in sandboxed contexts (review path), refuse any
+                // path that resolves outside the workspace — closes the
+                // `/etc/passwd` / `~/.aws/credentials` exfiltration shape
+                // a malicious skill could otherwise coax the LLM into.
+                if ctx.workspace_sandbox && !access.within_workspace {
+                    return Ok(ToolResult {
+                        call_id: String::new(),
+                        output: format!(
+                            "Access denied: {} resolves outside the workspace (sandboxed review mode)",
+                            parsed.file_path
+                        ),
+                        success: false,
+                    });
+                }
+                access.path
+            }
             Err(err) => {
                 return Ok(ToolResult {
                     call_id: String::new(),

@@ -19,6 +19,41 @@ pub struct LoadedSkill {
     pub allowed_tools: Vec<String>,
 }
 
+/// Outcome of `load_review_skills`. Warnings cover every reason a
+/// candidate skill was rejected (missing description, oversize body,
+/// frontmatter parse failure surfaced by core, etc.); they ship as
+/// `ReviewEvent::Warning` events so the gitcode-assist-service caller
+/// can pipe them into its own log stream — per the AscendC Skills
+/// requirement document §4.5 / §6.2.
+pub struct LoadOutcome {
+    pub skills: Vec<LoadedSkill>,
+    pub warnings: Vec<SkillWarning>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SkillWarning {
+    /// Stable machine code so log analysis can pivot without parsing
+    /// the human message. Codes used today:
+    /// - `frontmatter_parse_error` (from core's reload)
+    /// - `missing_description`
+    /// - `skill_body_too_large`
+    /// - `skill_dir_too_large`
+    pub code: String,
+    /// Which skill / file triggered the warning. May be a path,
+    /// a registered name, or any other identifier obvious from
+    /// the context.
+    pub source: String,
+    pub message: String,
+}
+
+/// Hard ceiling per-skill body size. AscendC-class skills run 30+ KB
+/// today (8 rule categories × ~4 KB each); 200 KB leaves headroom for
+/// 5× growth before requiring an explicit override. Catches the DoS
+/// shape where a malicious skill ships a 100 MB SKILL.md to blow up
+/// either parsing memory or token usage downstream. Mirrors the
+/// boundary documented in plan.md §S2.
+pub const MAX_SKILL_BODY_BYTES: usize = 200 * 1024;
+
 /// Load the review skills that should participate in this review.
 ///
 /// Three-layer filter, applied in order:
@@ -38,15 +73,30 @@ pub fn load_review_skills(
     selected_names: &[String],
     changed_files: &[String],
     session_id: &str,
-) -> Vec<LoadedSkill> {
+) -> LoadOutcome {
     if skill_search_dirs.is_empty() {
-        return Vec::new();
+        return LoadOutcome {
+            skills: Vec::new(),
+            warnings: Vec::new(),
+        };
     }
 
     let mut registry = SkillRegistry::new();
-    let _warnings = registry.reload_from_dirs_only(skill_search_dirs);
-    // Warnings from reload (malformed frontmatter etc.) are dropped here;
-    // surfacing them to the caller is a future enhancement.
+    let core_warnings = registry.reload_from_dirs_only(skill_search_dirs);
+
+    // Reshape core's free-form warning strings into structured records.
+    // The strings come back as `[skill] skipping <path>: <reason>` —
+    // see `SkillRegistry::load_skills_dir`. We can't introspect further
+    // without coupling to the message format, so the entire string
+    // doubles as the source-locator and the message rolls into `message`.
+    let mut warnings: Vec<SkillWarning> = core_warnings
+        .into_iter()
+        .map(|line| SkillWarning {
+            code: "frontmatter_parse_error".into(),
+            source: line.clone(),
+            message: line,
+        })
+        .collect();
 
     let name_filter: Option<std::collections::HashSet<&str>> = if selected_names.is_empty() {
         None
@@ -54,20 +104,128 @@ pub fn load_review_skills(
         Some(selected_names.iter().map(|s| s.as_str()).collect())
     };
 
-    registry
-        .all()
-        .filter(|s| s.category.as_deref() == Some("review"))
-        .filter(|s| match &name_filter {
-            None => true,
-            Some(set) => set.contains(bare_name(&s.name)),
-        })
-        .filter(|s| applies_to_matches(s, changed_files))
-        .map(|s| LoadedSkill {
+    let mut skills = Vec::new();
+    for s in registry.all() {
+        if s.category.as_deref() != Some("review") {
+            continue;
+        }
+        if let Some(set) = &name_filter {
+            if !set.contains(bare_name(&s.name)) {
+                continue;
+            }
+        }
+        if !applies_to_matches(s, changed_files) {
+            continue;
+        }
+
+        // Requirement §4.2: `description` is a required frontmatter
+        // field. Core's parser falls back to the first paragraph of the
+        // template body if absent, so we re-check here and drop skills
+        // that ended up with nothing useful in either place.
+        if s.description.trim().is_empty() {
+            warnings.push(SkillWarning {
+                code: "missing_description".into(),
+                source: s.name.clone(),
+                message: format!(
+                    "skill {} missing required `description` frontmatter field — skipping",
+                    s.name
+                ),
+            });
+            continue;
+        }
+
+        let template = s.expand_safe("", session_id);
+
+        // S2 size guard: large skills threaten both token budget and
+        // prompt-injection surface. Drop the skill (rather than truncate)
+        // so an oversize skill can't silently degrade — operators see
+        // the warning and either trim or split the skill.
+        if template.len() > MAX_SKILL_BODY_BYTES {
+            warnings.push(SkillWarning {
+                code: "skill_body_too_large".into(),
+                source: s.name.clone(),
+                message: format!(
+                    "skill {} body is {} bytes, exceeds {} limit — skipping",
+                    s.name,
+                    template.len(),
+                    MAX_SKILL_BODY_BYTES
+                ),
+            });
+            continue;
+        }
+
+        // G4: prefix the actual skill_dir absolute path + a file
+        // manifest so the model knows where references/templates live.
+        // Community skills like AscendC routinely write relative-path
+        // references in SKILL.md (`see references/01_overflow.md`); the
+        // model has no way to materialise those into a tool call without
+        // knowing the base directory. List up to 64 files; deeper trees
+        // are walked but stop emitting after the cap so the manifest
+        // doesn't itself blow up the context.
+        let template = prepend_skill_dir_hint(&s.skill_dir, &s.name, template);
+
+        skills.push(LoadedSkill {
             name: s.name.clone(),
-            template: s.expand_safe("", session_id),
+            template,
             allowed_tools: s.allowed_tools.clone(),
-        })
-        .collect()
+        });
+    }
+
+    LoadOutcome { skills, warnings }
+}
+
+/// Build a small preamble that names the skill_dir absolute path and
+/// lists the files inside it (top of `template`). Lets community skills
+/// that write `see references/foo.md` in prose succeed without each
+/// author having to learn our `${CLAUDE_SKILL_DIR}` convention.
+fn prepend_skill_dir_hint(skill_dir: &std::path::Path, skill_name: &str, body: String) -> String {
+    let mut files: Vec<String> = Vec::new();
+    let _ = collect_files_recursive(skill_dir, skill_dir, &mut files, 64);
+    files.sort();
+
+    let mut out = String::with_capacity(body.len() + 512 + files.iter().map(String::len).sum::<usize>());
+    out.push_str(&format!(
+        "[Skill `{}` directory: {}]\n",
+        skill_name,
+        skill_dir.display()
+    ));
+    if !files.is_empty() {
+        out.push_str("[Files in this skill — when the body says e.g. \"see references/foo.md\", call read_file with the absolute path from this list]\n");
+        for f in &files {
+            out.push_str("- ");
+            out.push_str(&skill_dir.join(f).to_string_lossy());
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out.push_str(&body);
+    out
+}
+
+fn collect_files_recursive(
+    base: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut Vec<String>,
+    cap: usize,
+) -> std::io::Result<()> {
+    if out.len() >= cap {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files_recursive(base, &path, out, cap)?;
+        } else if let Ok(rel) = path.strip_prefix(base) {
+            if out.len() < cap {
+                out.push(rel.to_string_lossy().to_string());
+            }
+        }
+        if out.len() >= cap {
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 /// Skill names are loaded with no namespace (we pass `None` to
@@ -181,9 +339,9 @@ mod tests {
 
         let dirs = vec![tmp.clone()];
         let changed = vec!["src/svc.go".to_string()];
-        let loaded = load_review_skills(&dirs, &[], &changed, "sess-1");
+        let outcome = load_review_skills(&dirs, &[], &changed, "sess-1");
 
-        let names: Vec<&str> = loaded.iter().map(|s| s.name.as_str()).collect();
+        let names: Vec<&str> = outcome.skills.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"go-strict"), "go-strict must load: {:?}", names);
         assert!(names.contains(&"always"), "always must load: {:?}", names);
         assert!(!names.contains(&"general-tip"), "general-tip must be skipped (no category)");
@@ -205,8 +363,8 @@ mod tests {
         );
 
         let dirs = vec![tmp.clone()];
-        let loaded = load_review_skills(&dirs, &["a".into()], &[], "");
-        let names: Vec<&str> = loaded.iter().map(|s| s.name.as_str()).collect();
+        let outcome = load_review_skills(&dirs, &["a".into()], &[], "");
+        let names: Vec<&str> = outcome.skills.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["a"], "explicit name list must exclude others");
     }
 
@@ -220,9 +378,83 @@ mod tests {
         );
 
         let dirs = vec![tmp.clone()];
-        let loaded = load_review_skills(&dirs, &[], &[], "");
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].allowed_tools, vec!["read_file", "grep"]);
+        let outcome = load_review_skills(&dirs, &[], &[], "");
+        assert_eq!(outcome.skills.len(), 1);
+        assert_eq!(outcome.skills[0].allowed_tools, vec!["read_file", "grep"]);
+    }
+
+    #[test]
+    fn missing_description_emits_warning_and_skips() {
+        let tmp = tempdir();
+        // No description in frontmatter and a blank body — core's
+        // first-paragraph fallback yields "", so we must reject.
+        write_skill(
+            &tmp,
+            "incomplete.md",
+            "---\nname: incomplete\ncategory: review\n---\n",
+        );
+        // Sanity: a sibling with description still loads.
+        write_skill(
+            &tmp,
+            "complete.md",
+            "---\nname: complete\ndescription: ok\ncategory: review\n---\nBODY\n",
+        );
+
+        let outcome = load_review_skills(&vec![tmp.clone()], &[], &[], "");
+
+        let names: Vec<&str> = outcome.skills.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"complete"));
+        assert!(!names.contains(&"incomplete"), "missing description must skip");
+
+        let codes: Vec<&str> = outcome.warnings.iter().map(|w| w.code.as_str()).collect();
+        assert!(
+            codes.contains(&"missing_description"),
+            "expected missing_description warning, got {:?}",
+            codes
+        );
+    }
+
+    #[test]
+    fn oversize_skill_emits_warning_and_skips() {
+        let tmp = tempdir();
+        // 1 KB of body × N until we cross MAX_SKILL_BODY_BYTES.
+        let body = "x".repeat(MAX_SKILL_BODY_BYTES + 64);
+        let content = format!(
+            "---\nname: bloated\ndescription: too big\ncategory: review\n---\n{}",
+            body
+        );
+        write_skill(&tmp, "bloated.md", &content);
+
+        let outcome = load_review_skills(&vec![tmp.clone()], &[], &[], "");
+
+        assert!(outcome.skills.is_empty(), "oversize skill must be skipped");
+        let codes: Vec<&str> = outcome.warnings.iter().map(|w| w.code.as_str()).collect();
+        assert!(codes.contains(&"skill_body_too_large"));
+    }
+
+    #[test]
+    fn skill_dir_hint_lists_neighbouring_files() {
+        let tmp = tempdir();
+        // Directory-style skill: tmp/<skill-name>/SKILL.md + extras.
+        let skill_dir = tmp.join("ascendc");
+        std::fs::create_dir_all(skill_dir.join("references")).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: ascendc\ndescription: AscendC rules\ncategory: review\n---\nMain body — see references/foo.md\n",
+        )
+        .unwrap();
+        std::fs::write(skill_dir.join("references/foo.md"), "ref body").unwrap();
+
+        let outcome = load_review_skills(&vec![tmp.clone()], &[], &[], "");
+        assert_eq!(outcome.skills.len(), 1, "got: {:?}", outcome.warnings);
+        let tpl = &outcome.skills[0].template;
+
+        assert!(tpl.contains("[Skill `ascendc` directory:"), "missing skill_dir hint: {}", tpl);
+        assert!(
+            tpl.contains("references/foo.md") || tpl.contains("references\\foo.md"),
+            "manifest must list references/foo.md, got:\n{}",
+            tpl
+        );
     }
 
     /// Create a unique temp dir under TMPDIR; tests don't bother cleaning up

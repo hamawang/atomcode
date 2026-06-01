@@ -66,7 +66,19 @@ impl Tool for ListDirTool {
         let depth = parsed.depth.min(5); // Cap at 5
 
         let dir = match super::inspect_path_access(path, &working_dir) {
-            Ok(access) => access.path,
+            Ok(access) => {
+                if ctx.workspace_sandbox && !access.within_workspace {
+                    return Ok(ToolResult {
+                        call_id: String::new(),
+                        output: format!(
+                            "Access denied: {} resolves outside the workspace (sandboxed review mode)",
+                            path
+                        ),
+                        success: false,
+                    });
+                }
+                access.path
+            }
             Err(err) => {
                 return Ok(ToolResult {
                     call_id: String::new(),

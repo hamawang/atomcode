@@ -74,7 +74,19 @@ impl Tool for GlobTool {
         let wd = ctx.working_dir.read().await.clone();
         let base_dir = match super::inspect_path_access(parsed.path.as_deref().unwrap_or("."), &wd)
         {
-            Ok(access) => access.path.to_string_lossy().to_string(),
+            Ok(access) => {
+                if ctx.workspace_sandbox && !access.within_workspace {
+                    return Ok(ToolResult {
+                        call_id: String::new(),
+                        output: format!(
+                            "Access denied: {} resolves outside the workspace (sandboxed review mode)",
+                            parsed.path.as_deref().unwrap_or(".")
+                        ),
+                        success: false,
+                    });
+                }
+                access.path.to_string_lossy().to_string()
+            }
             Err(err) => {
                 return Ok(ToolResult {
                     call_id: String::new(),

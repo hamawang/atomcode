@@ -807,6 +807,16 @@ pub struct ToolContext {
     /// for the lifetime of the process. `None` in headless / test
     /// contexts that don't need fork dispatch.
     pub tool_registry: Option<Arc<ToolRegistry>>,
+    /// When true, read-side tools (`read_file`, `grep`, `glob`,
+    /// `list_directory`) refuse to operate on paths that resolve
+    /// outside `working_dir`. CLI / TUI / chat keep the default `false`
+    /// so power users can still inspect arbitrary paths; the
+    /// atomcode-review `/review` pipeline flips this to `true` to seal
+    /// off `/etc/passwd`, `~/.aws/credentials`, and similar
+    /// out-of-workspace reads that a malicious skill template could
+    /// otherwise coax the LLM into requesting. Enforcement lives in
+    /// each tool's `execute()` next to its `inspect_path_access` call.
+    pub workspace_sandbox: bool,
     /// D3 file content store. read_file pushes large file content
     /// here transparently and consults it on subsequent reads of any
     /// range — disk hit only on first read or after edit. Conversation
@@ -850,7 +860,19 @@ impl ToolContext {
             current_call_id: None,
             tool_registry: None,
             file_store: Arc::new(RwLock::new(crate::ctx::file_store::FileStore::new())),
+            workspace_sandbox: false,
         }
+    }
+
+    /// Enable workspace-only path access for every read-side tool that
+    /// inspects path bounds. Idempotent. Designed for callers that load
+    /// untrusted instruction content (e.g. atomcode-review with a
+    /// project-supplied skill set) and need a hard guarantee that
+    /// `read_file("/etc/passwd")` can never succeed regardless of how
+    /// the LLM is prompted.
+    pub fn with_workspace_sandbox(mut self, enable: bool) -> Self {
+        self.workspace_sandbox = enable;
+        self
     }
 
     /// Create an isolated copy: same working directory value, independent Arc.
@@ -865,6 +887,10 @@ impl ToolContext {
         // the parent's disk work and benefit from invalidation events
         // emitted by either side.
         ctx.file_store = self.file_store.clone();
+        // Propagate the sandbox bit — a sub-agent forked from a sandboxed
+        // context must inherit the restriction, never silently regain
+        // arbitrary path access.
+        ctx.workspace_sandbox = self.workspace_sandbox;
         ctx
     }
 
