@@ -602,11 +602,18 @@ async fn drain_tool_stream(
     let mut calls: Vec<ToolCall> = Vec::new();
     let mut reasoning = String::new();
     let mut thinking_blocks: Vec<atomcode_core::conversation::message::ThinkingBlock> = Vec::new();
-    // Provider streams ToolCallStart, then 0..N ToolCallDelta lines that
-    // append to the active call's arguments, then ToolCallDone with the
-    // final ToolCall. We track the active call by id so multiple parallel
-    // calls in one turn don't clobber each other.
-    let mut active: Option<ToolCall> = None;
+    // ToolCallStart / ToolCallDelta are progress events for streaming
+    // UIs (TUI / chat panel renders the args as they arrive). The
+    // provider always emits ToolCallDone with the fully-formed call
+    // at finish_reason=tool_calls, so for the conversation history
+    // we trust ONLY ToolCallDone — pushing on Start would create a
+    // duplicate entry once Done fires for the same call, and for
+    // parallel tool calls (the model emits Start A, Start B, Done A,
+    // Done B) Start would push an incomplete A before its Done
+    // arrived, then Done would push the complete A again, leaving
+    // the same tool_call_id in the message twice and earning a
+    // gateway 400 ("Duplicate value for 'tool_call_id'"). Ignoring
+    // Start / Delta sidesteps both cases.
     while let Some(event) = stream.next().await {
         match event {
             Ok(StreamEvent::Delta(s)) => {
@@ -631,25 +638,15 @@ async fn drain_tool_stream(
                     },
                 );
             }
-            Ok(StreamEvent::ToolCallStart { id, name }) => {
-                if let Some(prev) = active.take() {
-                    calls.push(prev);
-                }
-                active = Some(ToolCall {
-                    id,
-                    name,
-                    arguments: String::new(),
-                });
+            Ok(StreamEvent::ToolCallStart { .. }) => {
+                // Streaming-progress signal only; the completed call
+                // arrives via ToolCallDone.
             }
-            Ok(StreamEvent::ToolCallDelta(s)) => {
-                if let Some(call) = active.as_mut() {
-                    call.arguments.push_str(&s);
-                }
+            Ok(StreamEvent::ToolCallDelta(_)) => {
+                // Same — the args fragments are accumulated by the
+                // provider and surfaced complete on ToolCallDone.
             }
             Ok(StreamEvent::ToolCallDone(call)) => {
-                // ToolCallDone carries the fully-formed call; some providers
-                // never emit Delta and only fire Done. Trust this verbatim.
-                active = None;
                 calls.push(call);
             }
             Ok(StreamEvent::Done { .. }) => break,
@@ -669,9 +666,6 @@ async fn drain_tool_stream(
                 return ToolDrainResult::Aborted;
             }
         }
-    }
-    if let Some(call) = active.take() {
-        calls.push(call);
     }
     ToolDrainResult::Turn(TurnDrain {
         text,
