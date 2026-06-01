@@ -81,6 +81,26 @@ pub enum ReviewEvent {
         severity: String,
         message: String,
         suggestion: Option<String>,
+        /// Model self-assessed probability in [0.0, 1.0] that this is a
+        /// real issue, not a false positive. `None` when the model
+        /// omitted it from its JSONL output — downstream falls back to
+        /// the legacy hardcoded constant (see adapter on the Go side).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        confidence: Option<f32>,
+    },
+    /// One Main-phase tool invocation. Emitted *after* execution so
+    /// `duration_ms` and `output_size` reflect the actual cost. Lets the
+    /// caller see whether the model is using the tools at all and where
+    /// the wall-clock goes — when a review misses a finding, the audit
+    /// trail tells us whether the model never reached for `read_file`
+    /// or whether it tried but the tool returned an empty result.
+    /// args_preview is truncated to keep the SSE payload small.
+    ToolCall {
+        name: String,
+        args_preview: String,
+        duration_ms: u64,
+        output_size: usize,
+        success: bool,
     },
     Error {
         code: String,
@@ -134,13 +154,15 @@ For every distinct issue mentioned in the review, output ONE JSON object on its 
   - line: integer, 1-based line number IN THE NEW (post-change) file where the issue applies
   - severity: one of "info", "warning", "error"
   - message: short description of the issue (≤ 240 chars)
+  - confidence: number in [0.0, 1.0] — your honest probability that this is a real issue and not a false positive. Anchor: 0.95 = you verified via the diff text or a tool result; 0.75 = strong inference from the diff alone; 0.5 = plausible but you'd want to check; below 0.4 = drop it instead of emitting.
   - suggestion: optional string with replacement code; omit the field entirely when none
 
 Rules:
 - Verify every `line` against the diff's hunk headers (`@@ -a,b +c,d @@`). If a finding cannot be reliably tied to a specific new-file line, OMIT it. Do not guess.
 - Output JSONL only: one JSON object per line, separated by `\n`. No prose, no headers, no fences, no commentary.
 - Severity guidance: `error` for crashes / data loss / security; `warning` for likely bugs or perf issues; `info` for style / minor.
-- Keep findings deduplicated. If the review mentions the same issue twice, emit one finding."#;
+- Confidence guidance: be honest. A high-severity finding with low confidence is more useful than the same finding without confidence at all — downstream filters by both.
+- Keep findings deduplicated. If the review mentions the same issue twice, emit one finding (pick the higher confidence)."#;
 
 /// Tool-use guidance appended to the Main system prompt when the tool
 /// registry has at least one tool registered. Kept short on purpose:
@@ -270,7 +292,7 @@ pub async fn run_review(
     }
 
     if want_relocate {
-        run_relocate_phase(&req, &*llm, &main_output, &event_tx).await?;
+        run_relocate_phase(&req, &*llm, &plan_output, &main_output, &event_tx).await?;
     }
 
     let _ = event_tx.send(ReviewEvent::Done {
@@ -433,7 +455,15 @@ async fn run_main_phase(
                 synthetic: false,
             });
             for call in turn.calls {
+                let call_started = std::time::Instant::now();
                 let tr = execute_tool_call(&tool_registry, &tool_ctx, &call).await;
+                let _ = event_tx.send(ReviewEvent::ToolCall {
+                    name: call.name.clone(),
+                    args_preview: truncate_for_preview(&call.arguments, 200),
+                    duration_ms: call_started.elapsed().as_millis() as u64,
+                    output_size: tr.output.len(),
+                    success: tr.success,
+                });
                 messages.push(Message {
                     role: Role::Tool,
                     content: MessageContent::ToolResult(tr),
@@ -572,6 +602,19 @@ async fn drain_tool_stream(
     })
 }
 
+/// Truncate `s` to at most `max_chars` characters on a UTF-8 boundary
+/// and append an ellipsis marker when the input was cut. Used for tool
+/// args preview events — the full args go into the tool_result message
+/// that the model sees; the preview only feeds the audit trail.
+fn truncate_for_preview(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
 /// Execute one tool call against the supplied registry. A missing tool
 /// (model invented a name not in our whitelist) and an executor error
 /// both turn into a `ToolResult` with success=false; the failure travels
@@ -615,13 +658,29 @@ async fn execute_tool_call(
 async fn run_relocate_phase(
     req: &ReviewRequest,
     llm: &dyn LlmProvider,
+    plan_output: &str,
     main_output: &str,
     event_tx: &mpsc::UnboundedSender<ReviewEvent>,
 ) -> anyhow::Result<()> {
-    let user_prompt = format!(
-        "DIFF:\n```diff\n{}\n```\n\nREVIEW:\n{}\n\nEmit JSONL findings now.",
-        req.diff, main_output
-    );
+    // When Plan ran, its per-file risk_level / focus_points get prepended
+    // as a TRIAGE_CONTEXT block. Severity calibration becomes more
+    // consistent across runs because the model anchors against the same
+    // triage rather than re-judging risk from scratch each time. Empty
+    // plan_output keeps the prompt identical to the pre-C behaviour so
+    // small/medium configs without Plan don't see a regression.
+    let user_prompt = if plan_output.trim().is_empty() {
+        format!(
+            "DIFF:\n```diff\n{}\n```\n\nREVIEW:\n{}\n\nEmit JSONL findings now.",
+            req.diff, main_output
+        )
+    } else {
+        format!(
+            "TRIAGE_CONTEXT (from Plan phase, use to calibrate severity — high-risk files lean error; low-risk lean info/warning):\n```json\n{}\n```\n\nDIFF:\n```diff\n{}\n```\n\nREVIEW:\n{}\n\nEmit JSONL findings now.",
+            plan_output.trim(),
+            req.diff,
+            main_output
+        )
+    };
     let messages = vec![
         Message::new(Role::System, RELOCATE_SYSTEM_PROMPT),
         Message::new(Role::User, user_prompt),
@@ -731,12 +790,18 @@ fn parse_finding_line(line: &str) -> Option<ReviewEvent> {
     if parsed.file.is_empty() || parsed.line == 0 {
         return None;
     }
+    // Clamp confidence to [0,1] — the model occasionally outputs 1.0+ or
+    // small negatives. None stays None so the adapter can apply its own
+    // fallback rather than silently overwriting model intent with our
+    // default.
+    let confidence = parsed.confidence.map(|c| c.clamp(0.0, 1.0));
     Some(ReviewEvent::ReviewFinding {
         file: parsed.file,
         line: parsed.line,
         severity: parsed.severity.unwrap_or_else(|| "info".into()),
         message: parsed.message.unwrap_or_default(),
         suggestion: parsed.suggestion,
+        confidence,
     })
 }
 
@@ -750,6 +815,7 @@ struct ParsedFinding {
     severity: Option<String>,
     message: Option<String>,
     suggestion: Option<String>,
+    confidence: Option<f32>,
 }
 
 #[cfg(test)]
@@ -758,7 +824,7 @@ mod tests {
 
     #[test]
     fn parse_finding_line_happy() {
-        let line = r#"{"file":"svc.go","line":12,"severity":"error","message":"nil deref","suggestion":"if err != nil {...}"}"#;
+        let line = r#"{"file":"svc.go","line":12,"severity":"error","message":"nil deref","confidence":0.92,"suggestion":"if err != nil {...}"}"#;
         let ev = parse_finding_line(line).expect("must parse");
         match ev {
             ReviewEvent::ReviewFinding {
@@ -767,12 +833,14 @@ mod tests {
                 severity,
                 message,
                 suggestion,
+                confidence,
             } => {
                 assert_eq!(file, "svc.go");
                 assert_eq!(line, 12);
                 assert_eq!(severity, "error");
                 assert_eq!(message, "nil deref");
                 assert_eq!(suggestion.as_deref(), Some("if err != nil {...}"));
+                assert_eq!(confidence, Some(0.92));
             }
             _ => panic!("wrong variant"),
         }
@@ -786,11 +854,27 @@ mod tests {
             ReviewEvent::ReviewFinding {
                 severity,
                 suggestion,
+                confidence,
                 ..
             } => {
                 assert_eq!(severity, "info");
                 assert!(suggestion.is_none());
+                assert!(confidence.is_none(), "missing confidence must stay None so the adapter can fall back");
             }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn parse_finding_line_clamps_confidence_to_unit_interval() {
+        let high = r#"{"file":"a.go","line":1,"confidence":1.7}"#;
+        let low = r#"{"file":"a.go","line":1,"confidence":-0.3}"#;
+        match parse_finding_line(high).unwrap() {
+            ReviewEvent::ReviewFinding { confidence, .. } => assert_eq!(confidence, Some(1.0)),
+            _ => panic!(),
+        }
+        match parse_finding_line(low).unwrap() {
+            ReviewEvent::ReviewFinding { confidence, .. } => assert_eq!(confidence, Some(0.0)),
             _ => panic!(),
         }
     }
@@ -805,6 +889,29 @@ mod tests {
     fn parse_finding_line_rejects_empty_file() {
         let line = r#"{"file":"","line":3}"#;
         assert!(parse_finding_line(line).is_none());
+    }
+
+    #[test]
+    fn truncate_for_preview_short_string_passes_through() {
+        assert_eq!(truncate_for_preview("hello", 200), "hello");
+    }
+
+    #[test]
+    fn truncate_for_preview_long_string_appends_marker() {
+        let s = "a".repeat(300);
+        let got = truncate_for_preview(&s, 200);
+        assert_eq!(got.chars().count(), 201, "200 chars + 1 ellipsis");
+        assert!(got.ends_with('…'));
+    }
+
+    #[test]
+    fn truncate_for_preview_multibyte_safe() {
+        // Three-byte CJK; naive byte slicing would split a codepoint.
+        let s = "中".repeat(300);
+        let got = truncate_for_preview(&s, 5);
+        assert_eq!(got.chars().count(), 6);
+        assert!(got.ends_with('…'));
+        assert!(got.is_char_boundary(got.len()));
     }
 
     #[test]
