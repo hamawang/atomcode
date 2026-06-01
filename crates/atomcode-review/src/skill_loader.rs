@@ -106,8 +106,16 @@ pub fn load_review_skills(
 
     let mut skills = Vec::new();
     for s in registry.all() {
-        if s.category.as_deref() != Some("review") {
-            continue;
+        // Category filter: accept either no `category` field (the
+        // requirement spec doesn't mark it as required, and the search
+        // path already implies "review") or an explicit
+        // `category: review`. Any other explicit value — e.g. a chat
+        // skill that landed here by mistake — is skipped, so an
+        // operator can still use the field to exclude a skill without
+        // moving the file.
+        match s.category.as_deref() {
+            None | Some("review") => {}
+            Some(_) => continue,
         }
         if let Some(set) = &name_filter {
             if !set.contains(bare_name(&s.name)) {
@@ -318,11 +326,19 @@ mod tests {
             "go-strict.md",
             "---\nname: go-strict\ndescription: x\ncategory: review\napplies_to: [\"**/*.go\"]\n---\nGO RULES\n",
         );
-        // Should skip: no category.
+        // Should load: no category field — the AscendC-style community
+        // SKILL.md leaves it out, and the search path already implies
+        // "review", so we accept it.
         write_skill(
             &tmp,
-            "general-tip.md",
-            "---\nname: general-tip\ndescription: x\n---\nTIP\n",
+            "no-category.md",
+            "---\nname: no-category\ndescription: x\n---\nNC\n",
+        );
+        // Should skip: explicit non-review category.
+        write_skill(
+            &tmp,
+            "chat-skill.md",
+            "---\nname: chat-skill\ndescription: x\ncategory: chat\n---\nCHAT\n",
         );
         // Should skip: applies_to doesn't match.
         write_skill(
@@ -344,7 +360,8 @@ mod tests {
         let names: Vec<&str> = outcome.skills.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"go-strict"), "go-strict must load: {:?}", names);
         assert!(names.contains(&"always"), "always must load: {:?}", names);
-        assert!(!names.contains(&"general-tip"), "general-tip must be skipped (no category)");
+        assert!(names.contains(&"no-category"), "no-category must load (category optional): {:?}", names);
+        assert!(!names.contains(&"chat-skill"), "explicit non-review category must skip");
         assert!(!names.contains(&"ts-rules"), "ts-rules must be skipped (applies_to miss)");
     }
 

@@ -75,11 +75,13 @@ impl Tool for GlobTool {
         let base_dir = match super::inspect_path_access(parsed.path.as_deref().unwrap_or("."), &wd)
         {
             Ok(access) => {
-                if ctx.workspace_sandbox && !access.within_workspace {
+                if ctx.workspace_sandbox
+                    && !ctx.is_path_in_sandbox(&access.path, access.within_workspace)
+                {
                     return Ok(ToolResult {
                         call_id: String::new(),
                         output: format!(
-                            "Access denied: {} resolves outside the workspace (sandboxed review mode)",
+                            "Access denied: {} resolves outside the workspace and the configured extra allowed dirs (sandboxed review mode)",
                             parsed.path.as_deref().unwrap_or(".")
                         ),
                         success: false,

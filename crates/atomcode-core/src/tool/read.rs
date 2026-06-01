@@ -214,11 +214,13 @@ impl Tool for ReadFileTool {
                 // path that resolves outside the workspace — closes the
                 // `/etc/passwd` / `~/.aws/credentials` exfiltration shape
                 // a malicious skill could otherwise coax the LLM into.
-                if ctx.workspace_sandbox && !access.within_workspace {
+                if ctx.workspace_sandbox
+                    && !ctx.is_path_in_sandbox(&access.path, access.within_workspace)
+                {
                     return Ok(ToolResult {
                         call_id: String::new(),
                         output: format!(
-                            "Access denied: {} resolves outside the workspace (sandboxed review mode)",
+                            "Access denied: {} resolves outside the workspace and the configured extra allowed dirs (sandboxed review mode)",
                             parsed.file_path
                         ),
                         success: false,

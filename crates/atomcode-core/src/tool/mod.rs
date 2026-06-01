@@ -817,6 +817,14 @@ pub struct ToolContext {
     /// otherwise coax the LLM into requesting. Enforcement lives in
     /// each tool's `execute()` next to its `inspect_path_access` call.
     pub workspace_sandbox: bool,
+    /// Additional directories permitted by the sandbox alongside
+    /// `working_dir`. The four read-side tools treat a resolved path
+    /// as in-scope when it falls inside `working_dir` OR any of these
+    /// entries. Used by atomcode-review to allow the model to follow
+    /// internal references inside a skill bundle (typically
+    /// `skill_search_dirs`) without re-opening access to arbitrary
+    /// host paths. Empty by default — no widening.
+    pub extra_allowed_dirs: Vec<PathBuf>,
     /// D3 file content store. read_file pushes large file content
     /// here transparently and consults it on subsequent reads of any
     /// range — disk hit only on first read or after edit. Conversation
@@ -861,7 +869,38 @@ impl ToolContext {
             tool_registry: None,
             file_store: Arc::new(RwLock::new(crate::ctx::file_store::FileStore::new())),
             workspace_sandbox: false,
+            extra_allowed_dirs: Vec::new(),
         }
+    }
+
+    /// Add directories that the sandbox treats as in-scope alongside
+    /// `working_dir`. Idempotent in the sense that callers can re-call
+    /// to grow the list; each entry is canonicalised at check time, so
+    /// passing a path that doesn't exist on disk is a no-op rather than
+    /// an error.
+    pub fn with_extra_allowed_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.extra_allowed_dirs.extend(dirs);
+        self
+    }
+
+    /// True when `resolved` is contained in `working_dir` (already
+    /// captured by `access.within_workspace`) or in any of the
+    /// caller-provided `extra_allowed_dirs`. The latter are
+    /// canonicalised on the fly to dodge `/var` vs `/private/var`
+    /// symlink mismatches on macOS that would otherwise cause valid
+    /// skill-dir reads to be rejected.
+    pub fn is_path_in_sandbox(&self, resolved: &Path, within_workspace: bool) -> bool {
+        if within_workspace {
+            return true;
+        }
+        for d in &self.extra_allowed_dirs {
+            if let Ok(canon) = std::fs::canonicalize(d) {
+                if resolved.starts_with(&canon) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Enable workspace-only path access for every read-side tool that
@@ -891,6 +930,7 @@ impl ToolContext {
         // context must inherit the restriction, never silently regain
         // arbitrary path access.
         ctx.workspace_sandbox = self.workspace_sandbox;
+        ctx.extra_allowed_dirs = self.extra_allowed_dirs.clone();
         ctx
     }
 
