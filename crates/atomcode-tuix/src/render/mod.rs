@@ -308,6 +308,16 @@ pub enum MenuKind {
     /// `@`-mention popup: rows shown as `+ <path>`, no slash prefix.
     /// Selected row uses reverse-video only (no extra arrow).
     AtMention,
+    /// Two-column list: name left-aligned, desc right-aligned,
+    /// selected row uses reverse-video (no prefix, no arrow).
+    /// Used by session picker.
+    /// `row_prefix` is prepended before the name (e.g. `/`).
+    /// `selected_marker` is shown before the prefix for the selected row;
+    /// unselected rows get `display_width(marker)` spaces.
+    TwoColumn {
+        row_prefix: &'static str,
+        selected_marker: &'static str,
+    },
 }
 
 /// Slash-command palette payload: filtered entries + which one is selected.
