@@ -3,7 +3,7 @@
 //! Houses the Plan → Main → Relocate pipeline used by the daemon's `/review`
 //! endpoint. This crate is intentionally separate from `atomcode-core` so the
 //! generic agent loop and CLI/TUI paths are not affected by review-specific
-//! changes. See `plan.md` in `gitcode-assist-service` for the design rationale.
+//! changes.
 //!
 //! Current scope: Plan (JSON triage hint), Main (free-form review with
 //! optional skill+plan injection), Relocate (extract findings as
@@ -11,7 +11,7 @@
 //! order is fixed (Plan → Main → Relocate). Unknown phase names are
 //! silently ignored.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -44,6 +44,8 @@ pub struct ReviewRequest {
     pub allowed_tools: Vec<String>,
     #[serde(default = "default_phases")]
     pub phases: Vec<String>,
+    #[serde(default)]
+    pub prompt_dir: String,
     #[serde(default = "default_per_file_concurrency")]
     pub per_file_concurrency: u32,
     #[serde(default)]
@@ -52,7 +54,7 @@ pub struct ReviewRequest {
     pub provider: Option<String>,
     pub run_id: String,
     /// Free-form project style guide content (typically the contents
-    /// of `.gitcode/ai-review/style_guide.md`). Appended verbatim to
+    /// of a repository-level review style guide). Appended verbatim to
     /// the Main-phase system prompt with a labelled section header so
     /// the model treats it as authoritative project-level guidance,
     /// not a finding hint. Empty / absent leaves the prompt unchanged.
@@ -61,6 +63,56 @@ pub struct ReviewRequest {
     /// structured rule file.
     #[serde(default)]
     pub style_guide: String,
+    #[serde(default)]
+    pub intent: ReviewIntent,
+}
+
+/// Product-layer behavior contract for `/review`.
+///
+/// The caller service owns repository/product policy (language, severity
+/// threshold, comment caps, PR semantics). atomcode-review owns execution
+/// (Plan/Main/Relocate, tools, line verification) and must treat this struct
+/// as the authoritative behavior request.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct ReviewIntent {
+    #[serde(default)]
+    pub contract_version: String,
+    #[serde(default)]
+    pub output_language: String,
+    #[serde(default)]
+    pub pull_request: PRContext,
+    #[serde(default)]
+    pub style_guide: String,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    #[serde(default)]
+    pub severity_threshold: String,
+    #[serde(default)]
+    pub tone: String,
+    #[serde(default)]
+    pub max_findings: i32,
+    #[serde(default)]
+    pub max_per_file: i32,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct PRContext {
+    #[serde(default)]
+    pub number: i32,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub head_branch: String,
+    #[serde(default)]
+    pub base_branch: String,
+    #[serde(default)]
+    pub head_sha: String,
+    #[serde(default)]
+    pub base_sha: String,
 }
 
 fn default_phases() -> Vec<String> {
@@ -89,6 +141,8 @@ pub enum ReviewEvent {
         file: String,
         line: u32,
         severity: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        category: Option<String>,
         message: String,
         suggestion: Option<String>,
         /// Model self-assessed probability in [0.0, 1.0] that this is a
@@ -117,8 +171,8 @@ pub enum ReviewEvent {
         message: String,
     },
     /// Non-fatal operator diagnostic. Used today by skill loading to
-    /// surface "skipped this skill because X" — gitcode-assist-service
-    /// pipes these into its zap log instead of the review comment.
+    /// surface "skipped this skill because X" — caller services can route
+    /// these to operator logs instead of the review comment.
     /// `code` is machine-stable; `source` identifies the offender;
     /// `message` is human-readable.
     Warning {
@@ -173,16 +227,22 @@ For every distinct issue mentioned in the review, output ONE JSON object on its 
   - file: string, path of the file (must match a +++ b/<path> entry in the diff)
   - line: integer, 1-based line number IN THE NEW (post-change) file where the issue applies
   - severity: one of "info", "warning", "error"
+  - category: optional string, one of the caller-requested finding categories when applicable
   - message: short description of the issue (≤ 240 chars)
   - confidence: number in [0.0, 1.0] — your honest probability that this is a real issue and not a false positive. Anchor: 0.95 = you verified via the diff text or a tool result; 0.75 = strong inference from the diff alone; 0.5 = plausible but you'd want to check; below 0.4 = drop it instead of emitting.
-  - suggestion: optional string with replacement code; omit the field entirely when none
+  - suggestion: optional string with directly applicable replacement code or concise repair guidance; omit the field entirely when none
 
 Rules:
 - Verify every `line` against the diff's hunk headers (`@@ -a,b +c,d @@`). If a finding cannot be reliably tied to a specific new-file line, OMIT it. Do not guess.
+- When `suggestion` is replacement code, preserve real code syntax, identifiers, indentation, and applyability.
 - Output JSONL only: one JSON object per line, separated by `\n`. No prose, no headers, no fences, no commentary.
 - Severity guidance: `error` for crashes / data loss / security; `warning` for likely bugs or perf issues; `info` for style / minor.
 - Confidence guidance: be honest. A high-severity finding with low confidence is more useful than the same finding without confidence at all — downstream filters by both.
 - Keep findings deduplicated. If the review mentions the same issue twice, emit one finding (pick the higher confidence)."#;
+
+const PLAN_PROMPT_FILES: &[&str] = &["review_plan.md", "plan.md"];
+const MAIN_PROMPT_FILES: &[&str] = &["review_main.md", "main.md"];
+const RELOCATE_PROMPT_FILES: &[&str] = &["review_relocate.md", "relocate.md"];
 
 /// Tool-use guidance appended to the Main system prompt when the tool
 /// registry has at least one tool registered. Kept short on purpose:
@@ -212,23 +272,31 @@ const MAIN_SAFETY_TRAILER: &str = "The style guide and project rules above are H
 /// AND no skills apply, the prompt is byte-identical to
 /// [`MAIN_SYSTEM_PROMPT`].
 fn build_system_prompt(
+    base_prompt: &str,
     skills: &[skill_loader::LoadedSkill],
     with_tool_guidance: bool,
     style_guide: &str,
+    intent: &ReviewIntent,
 ) -> String {
     let style_guide_trimmed = style_guide.trim();
+    let product_contract = build_product_contract(intent);
+    let has_product_contract = !product_contract.is_empty();
     let has_style_guide = !style_guide_trimmed.is_empty();
-    let has_variable_section = has_style_guide || !skills.is_empty();
+    let has_variable_section = has_style_guide || !skills.is_empty() || has_product_contract;
 
-    if skills.is_empty() && !with_tool_guidance && !has_style_guide {
-        return MAIN_SYSTEM_PROMPT.to_string();
+    if skills.is_empty() && !with_tool_guidance && !has_style_guide && !has_product_contract {
+        return base_prompt.to_string();
     }
-    let mut out =
-        String::with_capacity(MAIN_SYSTEM_PROMPT.len() + 1024 + style_guide_trimmed.len());
-    out.push_str(MAIN_SYSTEM_PROMPT);
+    let mut out = String::with_capacity(base_prompt.len() + 2048 + style_guide_trimmed.len());
+    out.push_str(base_prompt);
     if with_tool_guidance {
         out.push_str("\n\n");
         out.push_str(MAIN_TOOL_GUIDANCE);
+    }
+    if has_product_contract {
+        out.push_str("\n\n== Product review contract ==\n");
+        out.push_str(&product_contract);
+        out.push('\n');
     }
     if has_style_guide {
         // Project style guide is authoritative — appears AFTER tool
@@ -255,6 +323,123 @@ fn build_system_prompt(
         out.push_str(MAIN_SAFETY_TRAILER);
     }
     out
+}
+
+fn effective_style_guide(req: &ReviewRequest) -> &str {
+    let intent_style = req.intent.style_guide.trim();
+    if intent_style.is_empty() {
+        req.style_guide.as_str()
+    } else {
+        intent_style
+    }
+}
+
+fn load_phase_prompt(prompt_dir: &str, candidates: &[&str], builtin: &str) -> String {
+    let prompt_dir = prompt_dir.trim();
+    if prompt_dir.is_empty() {
+        return builtin.to_string();
+    }
+
+    for filename in candidates {
+        let path = Path::new(prompt_dir).join(filename);
+        if let Ok(content) = std::fs::read_to_string(path) {
+            let content = content.trim();
+            if !content.is_empty() {
+                return content.to_string();
+            }
+        }
+    }
+
+    builtin.to_string()
+}
+
+fn build_product_contract(intent: &ReviewIntent) -> String {
+    let mut lines = Vec::new();
+
+    if !intent.contract_version.trim().is_empty() {
+        lines.push(format!(
+            "Contract version: {}",
+            intent.contract_version.trim()
+        ));
+    }
+    if !intent.output_language.trim().is_empty() {
+        lines.push(format!(
+            "Output language: use {} for user-visible prose in finding.message, natural-language suggestions, and summaries.",
+            intent.output_language.trim()
+        ));
+        if intent.output_language.trim().eq_ignore_ascii_case("zh-CN") {
+            lines.push("For Chinese output: keep code, identifiers, API names, command names, error messages, SQL/JSON/YAML/diff snippets, and replacement code in their original language. Do not translate code. If suggestion is directly applicable replacement code, output real code and prioritize syntax, indentation, and applyability.".into());
+        }
+    }
+
+    let pr = &intent.pull_request;
+    if pr.number != 0
+        || !pr.title.trim().is_empty()
+        || !pr.description.trim().is_empty()
+        || !pr.author.trim().is_empty()
+        || !pr.head_branch.trim().is_empty()
+        || !pr.base_branch.trim().is_empty()
+    {
+        lines.push("Pull request context: use it to understand intent, but still verify every finding against the diff.".into());
+        if pr.number != 0 {
+            lines.push(format!("- PR number: {}", pr.number));
+        }
+        if !pr.title.trim().is_empty() {
+            lines.push(format!("- Title: {}", pr.title.trim()));
+        }
+        if !pr.description.trim().is_empty() {
+            lines.push(format!("- Description: {}", pr.description.trim()));
+        }
+        if !pr.author.trim().is_empty() {
+            lines.push(format!("- Author: {}", pr.author.trim()));
+        }
+        if !pr.head_branch.trim().is_empty() || !pr.base_branch.trim().is_empty() {
+            lines.push(format!(
+                "- Branches: {} -> {}",
+                pr.base_branch.trim(),
+                pr.head_branch.trim()
+            ));
+        }
+    }
+
+    let categories: Vec<String> = intent
+        .categories
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if !categories.is_empty() {
+        lines.push(format!(
+            "Finding categories: focus on these categories only: {}.",
+            categories.join(", ")
+        ));
+        lines.push("For each structured finding, include category when possible.".into());
+    }
+
+    if !intent.severity_threshold.trim().is_empty() {
+        lines.push(format!(
+            "Severity threshold: do not emit findings below {}.",
+            intent.severity_threshold.trim()
+        ));
+    }
+    if !intent.tone.trim().is_empty() {
+        lines.push(format!("Tone: {}.", intent.tone.trim()));
+    }
+    if intent.max_findings > 0 {
+        lines.push(format!(
+            "Max findings: emit at most {} total findings. Prefer higher severity and higher confidence.",
+            intent.max_findings
+        ));
+    }
+    if intent.max_per_file > 0 {
+        lines.push(format!(
+            "Max findings per file: emit at most {} findings per file.",
+            intent.max_per_file
+        ));
+    }
+
+    lines.join("\n")
 }
 
 /// Run the review pipeline and emit events on `event_tx`. Returns when the
@@ -298,7 +483,7 @@ pub async fn run_review(
     );
     let loaded_skills = outcome.skills;
     // Surface every skip / size-cap / parse-error reason to the caller
-    // so gitcode-assist-service can log them with task/repo context.
+    // so caller services can log them with task/repo context.
     // Per the AscendC Skills requirement §4.5 these are operator-facing
     // diagnostics, not end-user comments — we still emit them through
     // the SSE stream because that's the only sideband we have.
@@ -355,7 +540,7 @@ pub async fn run_review(
             &*llm,
             &loaded_skills,
             &plan_output,
-            req.style_guide.as_str(),
+            effective_style_guide(&req),
             tool_registry.clone(),
             tool_ctx.clone(),
             &event_tx,
@@ -388,12 +573,22 @@ async fn run_plan_phase(
     llm: &dyn LlmProvider,
     event_tx: &mpsc::UnboundedSender<ReviewEvent>,
 ) -> anyhow::Result<String> {
+    let base_prompt = load_phase_prompt(&req.prompt_dir, PLAN_PROMPT_FILES, PLAN_SYSTEM_PROMPT);
+    let plan_contract = build_product_contract(&req.intent);
+    let system_prompt = if plan_contract.is_empty() {
+        base_prompt
+    } else {
+        format!(
+            "{}\n\nProduct review contract to consider while triaging:\n{}",
+            base_prompt, plan_contract
+        )
+    };
     let user_prompt = format!(
         "Triage this unified diff for run {}:\n\n```diff\n{}\n```\n\nOutput the JSON object now.",
         req.run_id, req.diff
     );
     let messages = vec![
-        Message::new(Role::System, PLAN_SYSTEM_PROMPT),
+        Message::new(Role::System, system_prompt),
         Message::new(Role::User, user_prompt),
     ];
 
@@ -451,7 +646,14 @@ async fn run_main_phase(
     // actually armed. With no tools registered the prompt is
     // byte-identical to the pre-tool-guidance version.
     let tool_defs = tool_registry.get_definitions().await;
-    let system_prompt = build_system_prompt(skills, !tool_defs.is_empty(), style_guide);
+    let base_prompt = load_phase_prompt(&req.prompt_dir, MAIN_PROMPT_FILES, MAIN_SYSTEM_PROMPT);
+    let system_prompt = build_system_prompt(
+        &base_prompt,
+        skills,
+        !tool_defs.is_empty(),
+        style_guide,
+        &req.intent,
+    );
     let user_prompt = if plan_output.trim().is_empty() {
         format!(
             "Review this unified diff for run {}:\n\n```diff\n{}\n```",
@@ -754,8 +956,22 @@ async fn run_relocate_phase(
             main_output
         )
     };
+    let base_prompt = load_phase_prompt(
+        &req.prompt_dir,
+        RELOCATE_PROMPT_FILES,
+        RELOCATE_SYSTEM_PROMPT,
+    );
+    let relocate_contract = build_product_contract(&req.intent);
+    let system_prompt = if relocate_contract.is_empty() {
+        base_prompt
+    } else {
+        format!(
+            "{}\n\nProduct review contract to enforce in structured findings:\n{}",
+            base_prompt, relocate_contract
+        )
+    };
     let messages = vec![
-        Message::new(Role::System, RELOCATE_SYSTEM_PROMPT),
+        Message::new(Role::System, system_prompt),
         Message::new(Role::User, user_prompt),
     ];
 
@@ -772,23 +988,27 @@ async fn run_relocate_phase(
         DrainResult::Aborted => return Ok(()),
     };
 
-    let mut findings = 0usize;
+    let mut parsed_findings = Vec::new();
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         if let Some(ev) = parse_finding_line(trimmed) {
-            if event_tx.send(ev).is_err() {
-                return Ok(());
-            }
-            findings += 1;
+            parsed_findings.push(ev);
+        }
+    }
+    let findings = filter_findings(parsed_findings, &req.intent);
+    let findings_count = findings.len();
+    for ev in findings {
+        if event_tx.send(ev).is_err() {
+            return Ok(());
         }
     }
 
     let _ = event_tx.send(ReviewEvent::PhaseDone {
         phase: "relocate".into(),
-        output: format!("{} findings", findings),
+        output: format!("{} findings", findings_count),
     });
     Ok(())
 }
@@ -872,6 +1092,7 @@ fn parse_finding_line(line: &str) -> Option<ReviewEvent> {
         file: parsed.file,
         line: parsed.line,
         severity: parsed.severity.unwrap_or_else(|| "info".into()),
+        category: parsed.category,
         message: parsed.message.unwrap_or_default(),
         suggestion: parsed.suggestion,
         confidence,
@@ -886,9 +1107,80 @@ struct ParsedFinding {
     file: String,
     line: u32,
     severity: Option<String>,
+    category: Option<String>,
     message: Option<String>,
     suggestion: Option<String>,
     confidence: Option<f32>,
+}
+
+fn filter_findings(findings: Vec<ReviewEvent>, intent: &ReviewIntent) -> Vec<ReviewEvent> {
+    let min_rank = severity_rank(intent.severity_threshold.trim());
+    let allowed_categories: Vec<String> = intent
+        .categories
+        .iter()
+        .map(|s| normalize_key(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut out = Vec::new();
+    let mut per_file_counts: std::collections::HashMap<String, i32> =
+        std::collections::HashMap::new();
+    for ev in findings {
+        let (file, severity, category) = match &ev {
+            ReviewEvent::ReviewFinding {
+                file,
+                severity,
+                category,
+                ..
+            } => (file, severity, category),
+            _ => {
+                out.push(ev);
+                continue;
+            }
+        };
+
+        if min_rank > 0 && severity_rank(severity) < min_rank {
+            continue;
+        }
+        if !allowed_categories.is_empty() {
+            match category.as_deref() {
+                Some(c) if allowed_categories.contains(&normalize_key(c)) => {}
+                // Older or weaker models may omit category. Keep those
+                // findings instead of silently dropping real bugs; the prompt
+                // still asks Relocate to emit category when possible.
+                None | Some("") => {}
+                _ => continue,
+            }
+        }
+
+        if intent.max_per_file > 0 {
+            let count = per_file_counts.entry(file.clone()).or_insert(0);
+            if *count >= intent.max_per_file {
+                continue;
+            }
+            *count += 1;
+        }
+
+        out.push(ev);
+        if intent.max_findings > 0 && out.len() >= intent.max_findings as usize {
+            break;
+        }
+    }
+    out
+}
+
+fn normalize_key(s: &str) -> String {
+    s.trim().to_ascii_lowercase()
+}
+
+fn severity_rank(s: &str) -> i32 {
+    match normalize_key(s).as_str() {
+        "low" | "info" => 1,
+        "medium" | "warning" => 2,
+        "high" | "error" => 3,
+        "critical" => 4,
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
@@ -897,13 +1189,14 @@ mod tests {
 
     #[test]
     fn parse_finding_line_happy() {
-        let line = r#"{"file":"svc.go","line":12,"severity":"error","message":"nil deref","confidence":0.92,"suggestion":"if err != nil {...}"}"#;
+        let line = r#"{"file":"svc.go","line":12,"severity":"error","category":"bug","message":"nil deref","confidence":0.92,"suggestion":"if err != nil {...}"}"#;
         let ev = parse_finding_line(line).expect("must parse");
         match ev {
             ReviewEvent::ReviewFinding {
                 file,
                 line,
                 severity,
+                category,
                 message,
                 suggestion,
                 confidence,
@@ -911,6 +1204,7 @@ mod tests {
                 assert_eq!(file, "svc.go");
                 assert_eq!(line, 12);
                 assert_eq!(severity, "error");
+                assert_eq!(category.as_deref(), Some("bug"));
                 assert_eq!(message, "nil deref");
                 assert_eq!(suggestion.as_deref(), Some("if err != nil {...}"));
                 assert_eq!(confidence, Some(0.92));
@@ -932,7 +1226,10 @@ mod tests {
             } => {
                 assert_eq!(severity, "info");
                 assert!(suggestion.is_none());
-                assert!(confidence.is_none(), "missing confidence must stay None so the adapter can fall back");
+                assert!(
+                    confidence.is_none(),
+                    "missing confidence must stay None so the adapter can fall back"
+                );
             }
             _ => panic!(),
         }
@@ -992,5 +1289,191 @@ mod tests {
         assert!(parse_finding_line("```json").is_none());
         assert!(parse_finding_line("```").is_none());
         assert!(parse_finding_line("json").is_none());
+    }
+
+    #[test]
+    fn request_accepts_prompt_dir_and_intent() {
+        let req: ReviewRequest = serde_json::from_str(
+            r#"{
+                "diff": "diff --git a/a.go b/a.go",
+                "working_dir": "/tmp/repo",
+                "run_id": "run-1",
+                "prompt_dir": "/tmp/prompts",
+                "intent": {
+                    "contract_version": "review.v1",
+                    "output_language": "zh-CN",
+                    "severity_threshold": "warning",
+                    "max_findings": 3,
+                    "pull_request": {
+                        "number": 42,
+                        "title": "修复登录回调"
+                    }
+                }
+            }"#,
+        )
+        .expect("request should deserialize");
+
+        assert_eq!(req.prompt_dir, "/tmp/prompts");
+        assert_eq!(req.intent.contract_version, "review.v1");
+        assert_eq!(req.intent.output_language, "zh-CN");
+        assert_eq!(req.intent.severity_threshold, "warning");
+        assert_eq!(req.intent.max_findings, 3);
+        assert_eq!(req.intent.pull_request.number, 42);
+        assert_eq!(req.intent.pull_request.title, "修复登录回调");
+    }
+
+    #[test]
+    fn effective_style_guide_prefers_intent_contract() {
+        let mut req: ReviewRequest = serde_json::from_str(
+            r#"{
+                "diff": "",
+                "working_dir": "/tmp/repo",
+                "run_id": "run-1",
+                "style_guide": "legacy style",
+                "intent": {"style_guide": "contract style"}
+            }"#,
+        )
+        .expect("request should deserialize");
+
+        assert_eq!(effective_style_guide(&req), "contract style");
+        req.intent.style_guide.clear();
+        assert_eq!(effective_style_guide(&req), "legacy style");
+    }
+
+    #[test]
+    fn load_phase_prompt_prefers_review_specific_file() {
+        let tmp = tempdir();
+        std::fs::write(tmp.join("main.md"), "short main").unwrap();
+        std::fs::write(tmp.join("review_main.md"), "review main").unwrap();
+
+        let got = load_phase_prompt(
+            tmp.to_str().unwrap(),
+            MAIN_PROMPT_FILES,
+            MAIN_SYSTEM_PROMPT,
+        );
+
+        assert_eq!(got, "review main");
+    }
+
+    #[test]
+    fn load_phase_prompt_falls_back_to_builtin() {
+        let tmp = tempdir();
+        std::fs::write(tmp.join("review_plan.md"), "   \n").unwrap();
+
+        let got = load_phase_prompt(
+            tmp.to_str().unwrap(),
+            PLAN_PROMPT_FILES,
+            PLAN_SYSTEM_PROMPT,
+        );
+
+        assert_eq!(got, PLAN_SYSTEM_PROMPT);
+    }
+
+    #[test]
+    fn build_system_prompt_uses_external_base_prompt() {
+        let prompt = build_system_prompt(
+            "external main prompt",
+            &[],
+            false,
+            "",
+            &ReviewIntent::default(),
+        );
+
+        assert_eq!(prompt, "external main prompt");
+    }
+
+    #[test]
+    fn product_contract_preserves_chinese_prose_and_code_applyability() {
+        let intent = ReviewIntent {
+            contract_version: "review.v1".into(),
+            output_language: "zh-CN".into(),
+            pull_request: PRContext {
+                number: 7,
+                title: "新增支付回调".into(),
+                author: "alice".into(),
+                base_branch: "main".into(),
+                head_branch: "feat/pay".into(),
+                ..Default::default()
+            },
+            categories: vec!["security".into(), "bug".into()],
+            severity_threshold: "warning".into(),
+            tone: "direct".into(),
+            max_findings: 5,
+            max_per_file: 2,
+            ..Default::default()
+        };
+
+        let contract = build_product_contract(&intent);
+
+        assert!(contract.contains("Contract version: review.v1"));
+        assert!(contract.contains("Output language: use zh-CN"));
+        assert!(contract.contains("keep code, identifiers, API names"));
+        assert!(contract.contains("prioritize syntax, indentation, and applyability"));
+        assert!(contract.contains("- PR number: 7"));
+        assert!(contract.contains("- Title: 新增支付回调"));
+        assert!(contract.contains("- Branches: main -> feat/pay"));
+        assert!(contract.contains("security, bug"));
+        assert!(contract.contains("Severity threshold: do not emit findings below warning"));
+        assert!(contract.contains("Max findings: emit at most 5 total findings"));
+        assert!(contract.contains("Max findings per file: emit at most 2 findings per file"));
+    }
+
+    #[test]
+    fn filter_findings_applies_intent_limits() {
+        let intent = ReviewIntent {
+            categories: vec!["security".into(), "bug".into()],
+            severity_threshold: "warning".into(),
+            max_findings: 2,
+            max_per_file: 1,
+            ..Default::default()
+        };
+        let findings = vec![
+            finding("a.go", "info", Some("security"), "below threshold"),
+            finding("a.go", "warning", Some("style"), "wrong category"),
+            finding("a.go", "warning", Some("security"), "first kept"),
+            finding("a.go", "error", Some("bug"), "per-file capped"),
+            finding("b.go", "error", None, "missing category kept"),
+            finding("c.go", "error", Some("bug"), "total capped"),
+        ];
+
+        let filtered = filter_findings(findings, &intent);
+
+        assert_eq!(filtered.len(), 2);
+        assert_finding_message(&filtered[0], "first kept");
+        assert_finding_message(&filtered[1], "missing category kept");
+    }
+
+    fn finding(file: &str, severity: &str, category: Option<&str>, message: &str) -> ReviewEvent {
+        ReviewEvent::ReviewFinding {
+            file: file.into(),
+            line: 1,
+            severity: severity.into(),
+            category: category.map(str::to_string),
+            message: message.into(),
+            suggestion: None,
+            confidence: Some(0.9),
+        }
+    }
+
+    fn assert_finding_message(event: &ReviewEvent, expected: &str) {
+        match event {
+            ReviewEvent::ReviewFinding { message, .. } => assert_eq!(message, expected),
+            _ => panic!("expected finding"),
+        }
+    }
+
+    fn tempdir() -> PathBuf {
+        let mut dir = std::env::temp_dir();
+        let unique = format!(
+            "atomcode-review-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        dir.push(unique);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }

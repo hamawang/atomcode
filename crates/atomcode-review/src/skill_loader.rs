@@ -22,9 +22,8 @@ pub struct LoadedSkill {
 /// Outcome of `load_review_skills`. Warnings cover every reason a
 /// candidate skill was rejected (missing description, oversize body,
 /// frontmatter parse failure surfaced by core, etc.); they ship as
-/// `ReviewEvent::Warning` events so the gitcode-assist-service caller
-/// can pipe them into its own log stream — per the AscendC Skills
-/// requirement document §4.5 / §6.2.
+/// `ReviewEvent::Warning` events so caller services can pipe them into
+/// their own log stream.
 pub struct LoadOutcome {
     pub skills: Vec<LoadedSkill>,
     pub warnings: Vec<SkillWarning>,
@@ -371,6 +370,9 @@ pub fn extract_changed_files(diff: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMPDIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn extract_changed_files_handles_b_prefix() {
@@ -594,12 +596,13 @@ mod tests {
     fn tempdir() -> PathBuf {
         let base = std::env::temp_dir();
         let unique = format!(
-            "atomcode-review-skill-loader-{}-{}",
+            "atomcode-review-skill-loader-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            TEMPDIR_COUNTER.fetch_add(1, Ordering::Relaxed)
         );
         let p = base.join(unique);
         std::fs::create_dir_all(&p).unwrap();
