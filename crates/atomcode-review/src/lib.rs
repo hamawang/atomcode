@@ -230,11 +230,12 @@ For every distinct issue mentioned in the review, output ONE JSON object on its 
   - category: optional string, one of the caller-requested finding categories when applicable
   - message: short description of the issue (≤ 240 chars)
   - confidence: number in [0.0, 1.0] — your honest probability that this is a real issue and not a false positive. Anchor: 0.95 = you verified via the diff text or a tool result; 0.75 = strong inference from the diff alone; 0.5 = plausible but you'd want to check; below 0.4 = drop it instead of emitting.
-  - suggestion: optional string with directly applicable replacement code or concise repair guidance; omit the field entirely when none
+  - suggestion: optional string with directly applicable replacement code; omit the field entirely when no safe replacement is available
 
 Rules:
 - Verify every `line` against the diff's hunk headers (`@@ -a,b +c,d @@`). If a finding cannot be reliably tied to a specific new-file line, OMIT it. Do not guess.
-- When `suggestion` is replacement code, preserve real code syntax, identifiers, indentation, and applyability.
+- Prefer an applicable `suggestion` when the fix is local and mechanical (for example replacing a dangerous call, adding a guard, or correcting a single expression). The value must be the exact replacement code for the commented new-file line/range, without prose, bullets, markdown fences, diff markers, or explanation.
+- Preserve real code syntax, identifiers, indentation, and applyability in `suggestion`. Never translate code.
 - Output JSONL only: one JSON object per line, separated by `\n`. No prose, no headers, no fences, no commentary.
 - Severity guidance: `error` for crashes / data loss / security; `warning` for likely bugs or perf issues; `info` for style / minor.
 - Confidence guidance: be honest. A high-severity finding with low confidence is more useful than the same finding without confidence at all — downstream filters by both.
@@ -1380,6 +1381,13 @@ mod tests {
         );
 
         assert_eq!(prompt, "external main prompt");
+    }
+
+    #[test]
+    fn relocate_prompt_requires_applyable_code_suggestion() {
+        assert!(RELOCATE_SYSTEM_PROMPT.contains("directly applicable replacement code"));
+        assert!(RELOCATE_SYSTEM_PROMPT.contains("without prose, bullets, markdown fences"));
+        assert!(RELOCATE_SYSTEM_PROMPT.contains("Never translate code"));
     }
 
     #[test]
