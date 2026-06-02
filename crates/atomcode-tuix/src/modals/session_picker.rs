@@ -280,7 +280,7 @@ fn build_menu_payload(p: &SessionPicker) -> MenuPayload {
         return MenuPayload {
             items: vec![(label, String::new())],
             selected: 0,
-            kind: crate::render::MenuKind::SlashCommand,
+            kind: crate::render::MenuKind::TwoColumn { row_prefix: "", selected_marker: "▸" },
         };
     }
     let items: Vec<(String, String)> = p
@@ -307,7 +307,7 @@ fn build_menu_payload(p: &SessionPicker) -> MenuPayload {
     MenuPayload {
         items,
         selected: p.selected,
-        kind: crate::render::MenuKind::SlashCommand,
+        kind: crate::render::MenuKind::TwoColumn { row_prefix: "", selected_marker: "▸" },
     }
 }
 
