@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-daemon"
-version = "4.24.1"
+version = "4.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-telemetry"
-version = "4.24.1"
+version = "4.24.0"
 dependencies = [
  "anyhow",
  "chrono",
