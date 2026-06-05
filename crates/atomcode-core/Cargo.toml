@@ -77,6 +77,11 @@ codingplan-crypto = ["dep:atomcode-codingplan-crypto"]
 # Built by the HarmonyBrew formula (`cargo build --features distro-pm`).
 # Disables in-app binary self-update so the package manager owns upgrades.
 distro-pm = []
+# Debug feature: enables ATOMCODE_WIRE_DUMP=1 env-var gated dump of raw
+# LLM request/response bytes to ~/.atomcode/wire-dump/. Used to diagnose
+# proxy-level truncation and SSE format issues. Off by default — production
+# builds should omit this feature.
+wire-dump = []
 
 # Non-blocking poll on stdin in the OAuth callback path so the stdin
 # reader thread can exit cleanly when the HTTP listener wins — otherwise

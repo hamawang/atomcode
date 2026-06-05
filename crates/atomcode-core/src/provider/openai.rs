@@ -554,40 +554,39 @@ impl LlmProvider for OpenAiProvider {
 
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
 
-        // ── TEMP WIRE-DUMP (debug only) ────────────────────────────────
-        // Set ATOMCODE_WIRE_DUMP=1 to dump every outbound LLM request body
-        // to ~/.atomcode/wire-dump/<timestamp>.json so we can verify what
-        // litellm / the proxy actually receives. Used to diagnose
-        // "tool_call results appear empty to the model" — comparing the
-        // wire body's `messages[N].content` against the conversation
-        // snapshot proves whether atomcode or the proxy is the source of
-        // truncation. Remove once root-caused.
-        if std::env::var("ATOMCODE_WIRE_DUMP").ok().as_deref() == Some("1") {
-            if let Ok(home) = std::env::var("HOME") {
-                let dir = std::path::PathBuf::from(home).join(".atomcode/wire-dump");
-                let _ = std::fs::create_dir_all(&dir);
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| format!("{}.{:09}", d.as_secs(), d.subsec_nanos()))
-                    .unwrap_or_else(|_| "0".to_string());
-                let path = dir.join(format!("{}.json", ts));
-                if let Ok(serialized) = serde_json::to_string_pretty(&body) {
-                    let _ = std::fs::write(&path, serialized);
+        #[cfg(feature = "wire-dump")]
+        {
+            // Set ATOMCODE_WIRE_DUMP=1 to dump every outbound LLM request
+            // body to ~/.atomcode/wire-dump/<timestamp>.json so we can
+            // verify what litellm / the proxy actually receives. Used to
+            // diagnose "tool_call results appear empty to the model".
+            if std::env::var("ATOMCODE_WIRE_DUMP").ok().as_deref() == Some("1") {
+                if let Ok(home) = std::env::var("HOME") {
+                    let dir = std::path::PathBuf::from(home).join(".atomcode/wire-dump");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| format!("{}.{:09}", d.as_secs(), d.subsec_nanos()))
+                        .unwrap_or_else(|_| "0".to_string());
+                    let path = dir.join(format!("{}.json", ts));
+                    if let Ok(serialized) = serde_json::to_string_pretty(&body) {
+                        let _ = std::fs::write(&path, serialized);
+                    }
+                    // Sidecar: the `x-atomcode-session-id` header value
+                    // sent with THIS request (header isn't part of the
+                    // body dump). Lets us correlate a wire-dump request
+                    // to the session id the gateway sees:
+                    // `grep -rl <uuid> ~/.atomcode/wire-dump/*.session`.
+                    let sid = self
+                        .session_id
+                        .read()
+                        .ok()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let _ = std::fs::write(dir.join(format!("{}.session", ts)), &sid);
                 }
-                // Sidecar: the `x-atomcode-session-id` header value sent with
-                // THIS request (header isn't part of the body dump). Lets us
-                // correlate a wire-dump request to the session id the gateway
-                // sees: `grep -rl <uuid> ~/.atomcode/wire-dump/*.session`.
-                let sid = self
-                    .session_id
-                    .read()
-                    .ok()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let _ = std::fs::write(dir.join(format!("{}.session", ts)), &sid);
             }
         }
-        // ────────────────────────────────────────────────────────────────
 
         // Provider truncation detector input: char count of message contents
         // and tool_call arguments. We compare this to provider-reported
@@ -795,28 +794,26 @@ impl LlmProvider for OpenAiProvider {
                 let mut buffer = String::new();
                 let mut byte_stream = response.bytes_stream();
 
-                // ── TEMP RESPONSE WIRE-DUMP (debug only) ──────────────
-                // Pairs with the request dump — captures the raw SSE
-                // bytes coming back so we can verify whether litellm /
-                // proxy returns a standard OpenAI stream format. Files
-                // are named with `_resp` suffix to pair with the
-                // request dump preceding them. Bytes are appended so
-                // multi-chunk streams accumulate into one file.
+                #[cfg(feature = "wire-dump")]
                 let resp_dump_path: Option<std::path::PathBuf> =
                     if std::env::var("ATOMCODE_WIRE_DUMP").ok().as_deref() == Some("1") {
                         std::env::var("HOME").ok().map(|home| {
-                            let dir = std::path::PathBuf::from(home).join(".atomcode/wire-dump");
+                            let dir =
+                                std::path::PathBuf::from(home).join(".atomcode/wire-dump");
                             let _ = std::fs::create_dir_all(&dir);
                             let ts = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| format!("{}.{:09}", d.as_secs(), d.subsec_nanos()))
+                                .map(|d| {
+                                    format!("{}.{:09}", d.as_secs(), d.subsec_nanos())
+                                })
                                 .unwrap_or_else(|_| "0".to_string());
                             dir.join(format!("{}_resp.sse", ts))
                         })
                     } else {
                         None
                     };
-                // ────────────────────────────────────────────────────────
+                #[cfg(not(feature = "wire-dump"))]
+                let _resp_dump_path: Option<std::path::PathBuf> = None;
                 // (id, name, accumulated_args) per tool-call index.
                 let mut tool_calls: Vec<(String, String, String)> = Vec::new();
                 // Tracks whether StreamEvent::ToolCallStart has already
@@ -879,9 +876,7 @@ impl LlmProvider for OpenAiProvider {
 
                 match chunk {
                     Ok(bytes) => {
-                        // TEMP wire-dump (response side): append raw
-                        // bytes as they arrive so we can inspect the
-                        // exact SSE stream litellm sent back.
+                        #[cfg(feature = "wire-dump")]
                         if let Some(ref p) = resp_dump_path {
                             use std::io::Write;
                             if let Ok(mut f) = std::fs::OpenOptions::new()
