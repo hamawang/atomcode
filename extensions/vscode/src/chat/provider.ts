@@ -422,9 +422,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       const newSid = this._focusedPanelId;
       if (!newSid) return;
       this._postMessageToPanel(newSid, { type: 'userMessage', text });
+      await this._handleSend(text);
       return;
     }
     this._postMessageToPanel(sid, { type: 'userMessage', text });
+    await this._handleSend(text);
   }
 
   public async sendEditorCommandMessage(text: string) {
