@@ -2570,7 +2570,7 @@ mod codingplan_signing_tests {
         // "need official build" hint instead of a misleading "/login"
         // prompt that would never succeed.
         let err = build_codingplan_headers(
-            "https://llm-api.atomgit.com/v1",
+            "https://pre-llm-api-cce.atomgit.com/v1",
             b"{}",
             Some(("", "")), // empty auth
         )

@@ -21,7 +21,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { Select } from './Select';
 
 // AtomGit 托管 provider 的 LLM 网关地址；其上下文窗口由平台固定，前端禁止修改。
-const ATOMGIT_BASE_URL = 'https://llm-api.atomgit.com/v1';
+const ATOMGIT_BASE_URL = 'https://pre-llm-api-cce.atomgit.com/v1';
 
 // 上下文窗口预设（数值与配置一致，显示时按 /1000 换算为「k tokens」）。
 const CONTEXT_WINDOW_PRESETS = [32000, 64000, 128000, 256000, 512000, 1000000];
