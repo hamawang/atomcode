@@ -10,6 +10,7 @@ use atomcode_core::mcp::server::stdio;
 use atomcode_core::tool::{ToolContext, ToolRegistry};
 
 use atomcode_core::tool::blast_radius::BlastRadiusTool;
+use atomcode_core::tool::diagnostics::DiagnosticsTool;
 use atomcode_core::tool::file_deps::FileDependenciesTool;
 use atomcode_core::tool::find_references::FindReferencesTool;
 use atomcode_core::tool::list_symbols::ListSymbolsTool;
@@ -33,6 +34,7 @@ pub async fn run(cwd: PathBuf) -> Result<()> {
     tool_registry.register_sync(Box::new(TraceChainTool));
     tool_registry.register_sync(Box::new(BlastRadiusTool));
     tool_registry.register_sync(Box::new(FileDependenciesTool));
+    tool_registry.register_sync(Box::new(DiagnosticsTool));
 
     let tool_context = ToolContext::new(cwd);
 
