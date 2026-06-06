@@ -1,12 +1,16 @@
-//! `atomcode mcp-server` subcommand: runs AtomCode as an MCP server over stdio.
+//! `atomcode mcp-server` subcommand: runs AtomCode as an MCP server.
+//!
+//! Two transports share the same [`Dispatcher`]:
+//! - `stdio` (default): newline-delimited JSON-RPC over stdin/stdout.
+//! - `http`: Streamable HTTP on `host:port` (see [`crate::mcp_server_http`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use tokio::sync::Mutex;
 
-use atomcode_core::mcp::server::stdio;
+use atomcode_core::mcp::server::{stdio, Dispatcher};
 use atomcode_core::tool::{ToolContext, ToolRegistry};
 
 use atomcode_core::tool::blast_radius::BlastRadiusTool;
@@ -19,31 +23,75 @@ use atomcode_core::tool::trace_callees::TraceCalleesTool;
 use atomcode_core::tool::trace_callers::TraceCallersTool;
 use atomcode_core::tool::trace_chain::TraceChainTool;
 
-pub async fn run(cwd: PathBuf) -> Result<()> {
+/// Build the read-only code-graph tool registry exposed by the MCP server.
+/// Must stay in sync with `mcp::server::handlers::ALLOWED_TOOLS` (9 tools).
+fn build_registry() -> ToolRegistry {
+    let mut r = ToolRegistry::new();
+    r.register_sync(Box::new(ListSymbolsTool));
+    r.register_sync(Box::new(ReadSymbolTool));
+    r.register_sync(Box::new(FindReferencesTool));
+    r.register_sync(Box::new(TraceCallersTool));
+    r.register_sync(Box::new(TraceCalleesTool));
+    r.register_sync(Box::new(TraceChainTool));
+    r.register_sync(Box::new(BlastRadiusTool));
+    r.register_sync(Box::new(FileDependenciesTool));
+    r.register_sync(Box::new(DiagnosticsTool));
+    r
+}
+
+/// Whether `host` resolves to a loopback address (no auth required).
+fn is_loopback(host: &str) -> bool {
+    if host == "localhost" {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+pub async fn run(
+    cwd: PathBuf,
+    transport: String,
+    host: String,
+    port: u16,
+    token: Option<String>,
+) -> Result<()> {
     std::env::set_current_dir(&cwd)
         .with_context(|| format!("cwd not accessible: {}", cwd.display()))?;
 
-    let mut tool_registry = ToolRegistry::new();
+    let registry = Arc::new(build_registry());
+    let context = Arc::new(Mutex::new(ToolContext::new(cwd)));
 
-    // Register the code-graph tools exposed by the MCP server.
-    tool_registry.register_sync(Box::new(ListSymbolsTool));
-    tool_registry.register_sync(Box::new(ReadSymbolTool));
-    tool_registry.register_sync(Box::new(FindReferencesTool));
-    tool_registry.register_sync(Box::new(TraceCallersTool));
-    tool_registry.register_sync(Box::new(TraceCalleesTool));
-    tool_registry.register_sync(Box::new(TraceChainTool));
-    tool_registry.register_sync(Box::new(BlastRadiusTool));
-    tool_registry.register_sync(Box::new(FileDependenciesTool));
-    tool_registry.register_sync(Box::new(DiagnosticsTool));
+    match transport.as_str() {
+        "stdio" => {
+            eprintln!("[mcp-server] AtomCode MCP server started (stdio mode)");
+            stdio::run_stdio(registry, context).await;
+            Ok(())
+        }
+        "http" => {
+            if !is_loopback(&host) && token.is_none() {
+                bail!(
+                    "--token is required when binding a non-loopback host ({host}); \
+                     refusing to expose the MCP server over HTTP without auth"
+                );
+            }
+            let dispatcher = Arc::new(Dispatcher::new(registry, context));
+            crate::mcp_server_http::serve(dispatcher, host, port, token).await
+        }
+        other => bail!("unknown --transport '{other}'; expected 'stdio' or 'http'"),
+    }
+}
 
-    let tool_context = ToolContext::new(cwd);
+#[cfg(test)]
+mod tests {
+    use super::is_loopback;
 
-    eprintln!("[mcp-server] AtomCode MCP server started (stdio mode)");
-    stdio::run_stdio(
-        Arc::new(tool_registry),
-        Arc::new(Mutex::new(tool_context)),
-    )
-    .await;
-
-    Ok(())
+    #[test]
+    fn loopback_detection() {
+        assert!(is_loopback("127.0.0.1"));
+        assert!(is_loopback("localhost"));
+        assert!(is_loopback("::1"));
+        assert!(!is_loopback("0.0.0.0"));
+        assert!(!is_loopback("192.168.1.5"));
+    }
 }

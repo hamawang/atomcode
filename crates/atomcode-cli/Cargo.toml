@@ -23,6 +23,7 @@ crossterm = "0.29"
 tokio = { version = "1", features = ["full"] }
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+axum = "0.7"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 toml_edit = "0.22"
@@ -51,6 +52,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Glo
 # Rust, so pulling it in unconditionally on the host side costs ~nothing.
 [dev-dependencies]
 assert_cmd = "2"
+tower = { version = "0.5", features = ["util"] }
 predicates = "3"
 tempfile = "3"
 which = "7"

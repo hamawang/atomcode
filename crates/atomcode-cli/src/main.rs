@@ -14,6 +14,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 mod mcp_server_cmd;
+mod mcp_server_http;
 mod telemetry_cmd;
 mod uninstall;
 
@@ -502,7 +503,11 @@ struct Cli {
     /// --dangerously-skip-permissions. The TUI shows a red ⚠ BYPASS
     /// badge while active. Use in CI/CD, eval harnesses, or when you
     /// trust the agent's built-in safety constraints.
-    #[arg(short = 'y', long = "dangerously-skip-permissions", default_value_t = false)]
+    #[arg(
+        short = 'y',
+        long = "dangerously-skip-permissions",
+        default_value_t = false
+    )]
     pub dangerously_skip_permissions: bool,
 }
 
@@ -556,11 +561,23 @@ enum Commands {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
     },
-    /// Run as an MCP server over stdio (for IDE integration)
+    /// Run as an MCP server: stdio by default, or HTTP for remote/IDE access
     McpServer {
         /// Working directory for the project
         #[arg(long, default_value = ".")]
         cwd: PathBuf,
+        /// Transport: "stdio" (default) or "http" (Streamable HTTP)
+        #[arg(long, default_value = "stdio")]
+        transport: String,
+        /// HTTP bind host (http only). 0.0.0.0 exposes to LAN/WAN; non-loopback requires --token, no TLS.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// HTTP bind port (http only)
+        #[arg(long, default_value_t = 13458)]
+        port: u16,
+        /// Bearer token for HTTP auth. Required when host is non-loopback.
+        #[arg(long)]
+        token: Option<String>,
     },
     /// Telemetry controls
     Telemetry {
@@ -1036,14 +1053,22 @@ async fn run() -> Result<i32> {
                     }
                 }
             }
-            Commands::McpServer { cwd } => {
+            Commands::McpServer {
+                cwd,
+                transport,
+                host,
+                port,
+                token,
+            } => {
                 HEADLESS_MODE.store(true, Ordering::Relaxed);
                 let cwd = if cwd == PathBuf::from(".") {
                     std::env::current_dir().context("failed to get current dir")?
                 } else {
                     cwd.canonicalize().unwrap_or(cwd)
                 };
-                return mcp_server_cmd::run(cwd).await.map(|_| 0);
+                return mcp_server_cmd::run(cwd, transport, host, port, token)
+                    .await
+                    .map(|_| 0);
             }
             Commands::Daemon { port, client } => {
                 HEADLESS_MODE.store(true, Ordering::Relaxed);
@@ -2581,9 +2606,7 @@ async fn run_upgrade_cli(force: bool) -> Result<()> {
                 if msg.contains(atomcode_core::self_update::PACKAGE_MANAGED) {
                     println!(
                         "\n{}",
-                        atomcode_core::i18n::t(
-                            atomcode_core::i18n::Msg::UpgradePackageManaged
-                        )
+                        atomcode_core::i18n::t(atomcode_core::i18n::Msg::UpgradePackageManaged)
                     );
                 } else {
                     eprintln!("\nupgrade failed: {}", msg);
@@ -2768,7 +2791,10 @@ fn write_crash_log(info: &std::panic::PanicHookInfo<'_>) {
         .map(|s| s.to_string())
         .or_else(|| info.payload().downcast_ref::<String>().cloned())
         .unwrap_or_default();
-    let thread = std::thread::current().name().unwrap_or("unknown").to_string();
+    let thread = std::thread::current()
+        .name()
+        .unwrap_or("unknown")
+        .to_string();
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
