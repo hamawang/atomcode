@@ -190,6 +190,79 @@ pub async fn run_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stream::{StreamEvent, TokenUsage};
+    use anyhow::Result as AnyResult;
+    use async_trait::async_trait;
+    use futures::{stream, Stream};
+    use std::pin::Pin;
+
+    /// Minimal mock provider: one text-only response, then Done.
+    struct MockProvider {
+        text: String,
+    }
+
+    #[async_trait]
+    impl crate::provider::LlmProvider for MockProvider {
+        fn chat_stream(
+            &self,
+            _messages: &[crate::conversation::message::Message],
+            _tools: Option<&[crate::tool::ToolDef]>,
+        ) -> AnyResult<Pin<Box<dyn Stream<Item = AnyResult<StreamEvent>> + Send>>> {
+            let events: Vec<AnyResult<StreamEvent>> = vec![
+                Ok(StreamEvent::Delta(self.text.clone())),
+                Ok(StreamEvent::Usage(TokenUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 5,
+                    cached_tokens: 0,
+                })),
+                Ok(StreamEvent::Done { truncated: false }),
+            ];
+            Ok(Box::pin(stream::iter(events)))
+        }
+
+        fn model_name(&self) -> &str {
+            "mock-model"
+        }
+    }
+
+    #[tokio::test]
+    async fn run_one_returns_model_conclusion() {
+        let provider: Arc<dyn crate::provider::LlmProvider> = Arc::new(MockProvider {
+            text: "explorer found: foo in a.rs".to_string(),
+        });
+        let tools = Arc::new(ToolRegistry::new());
+        let config = crate::config::Config::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let spec = SubAgentSpec {
+            system_prompt: "You are explorer.".to_string(),
+            user_message: "find foo".to_string(),
+            allowed_tools: vec![],
+            max_turns: 4,
+        };
+
+        let outcome = run_one(
+            spec,
+            provider,
+            tools,
+            &config,
+            tmp.path(),
+            None,
+            CancellationToken::new(),
+        )
+        .await;
+
+        assert!(
+            outcome.success,
+            "should succeed, error: {:?}",
+            outcome.error
+        );
+        assert!(
+            outcome.text.contains("explorer found"),
+            "conclusion text: {}",
+            outcome.text
+        );
+        assert_eq!(outcome.turns_used, 1, "single Responded turn");
+    }
 
     #[tokio::test]
     async fn select_tools_keeps_only_allowed() {
