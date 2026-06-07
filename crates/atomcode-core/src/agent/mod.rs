@@ -6,6 +6,7 @@ pub mod background;
 pub mod git_auto_commit;
 pub mod git_checkpoint;
 pub mod parallel_edit;
+pub mod roles;
 pub mod sub_agent_runner;
 pub mod subtask_driver;
 
