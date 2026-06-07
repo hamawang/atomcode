@@ -3,6 +3,7 @@ pub mod bash;
 pub mod blast_radius;
 pub mod cd;
 pub mod diagnostics;
+pub mod dispatch_agent;
 pub mod edit;
 pub mod file_deps;
 pub mod file_history;
@@ -101,11 +102,8 @@ pub fn diagnose_args(
              Re-issue: {example}"
         ));
     }
-    let value: serde_json::Value = serde_json::from_str(args).map_err(|_| {
-        format!(
-            "{tool} arguments are not valid JSON. Re-issue: {example}"
-        )
-    })?;
+    let value: serde_json::Value = serde_json::from_str(args)
+        .map_err(|_| format!("{tool} arguments are not valid JSON. Re-issue: {example}"))?;
     let obj = match value.as_object() {
         Some(o) => o,
         None => {
@@ -281,11 +279,7 @@ fn windows_rooted_path(path: &str) -> Option<&str> {
 
 fn strip_windows_drive_prefix(path: &str) -> Option<&str> {
     let bytes = path.as_bytes();
-    if bytes.len() < 3
-        || !bytes[0].is_ascii_alphabetic()
-        || bytes[1] != b':'
-        || bytes[2] != b'\\'
-    {
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
         return None;
     }
 
@@ -319,7 +313,7 @@ pub fn real_home_dir() -> Option<PathBuf> {
             return Some(home);
         }
     }
-    
+
     // Fall back to the standard home directory
     dirs::home_dir()
 }
@@ -330,16 +324,16 @@ pub fn real_home_dir() -> Option<PathBuf> {
 fn get_user_home(username: &str) -> Option<PathBuf> {
     use std::ffi::CString;
     use std::ptr;
-    
+
     // SAFETY: We're calling getpwnam which is thread-safe on modern systems
     // when using getpwnam_r
     let username_c = CString::new(username).ok()?;
-    
+
     unsafe {
         let mut pwd: libc::passwd = std::mem::zeroed();
         let mut buf = vec![0u8; 4096]; // Buffer for string fields
         let mut result: *mut libc::passwd = ptr::null_mut();
-        
+
         let ret = libc::getpwnam_r(
             username_c.as_ptr(),
             &mut pwd,
@@ -347,7 +341,7 @@ fn get_user_home(username: &str) -> Option<PathBuf> {
             buf.len(),
             &mut result,
         );
-        
+
         if ret == 0 && !result.is_null() {
             let home = std::ffi::CStr::from_ptr(pwd.pw_dir)
                 .to_string_lossy()
@@ -355,7 +349,7 @@ fn get_user_home(username: &str) -> Option<PathBuf> {
             return Some(PathBuf::from(home));
         }
     }
-    
+
     None
 }
 
@@ -610,7 +604,9 @@ fn is_sensitive_path(path: &Path) -> bool {
 /// those directories are trusted so they don't prompt for approval every
 /// time a skill loads its bundled documentation index.
 fn is_atomcode_owned_path(path: &Path) -> bool {
-    let Some(home) = real_home_dir() else { return false };
+    let Some(home) = real_home_dir() else {
+        return false;
+    };
     let trusted_roots: &[PathBuf] = &[
         home.join(".atomcode").join("plugins"),
         home.join(".atomcode").join("skills"),
@@ -740,7 +736,10 @@ pub enum ApprovalRequirement {
     /// re-prompting once approved, while every other sensitive resource still
     /// requires its own confirmation. Unlike a tool-wide grant, a scoped grant
     /// only covers the matching `scope`.
-    RequireApprovalScoped { reason: String, scope: String },
+    RequireApprovalScoped {
+        reason: String,
+        scope: String,
+    },
 }
 
 /// The resolved decision returned by `PermissionStore::check` or by an
@@ -832,7 +831,6 @@ impl PermissionStore {
     pub fn grant_session_scope(&mut self, scope: &str) {
         self.session_scope_grants.insert(scope.to_string());
     }
-
 }
 
 /// Shared execution context passed to every tool invocation.
@@ -1117,7 +1115,11 @@ impl ToolRegistry {
     /// Iterate over all registered tools (async, acquires read lock).
     pub async fn iter(&self) -> impl Iterator<Item = (String, Arc<dyn Tool>)> {
         let tools = self.tools.read().await;
-        tools.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>().into_iter()
+        tools
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 
     /// Register a tool from an Arc (for building filtered registries from parent).
@@ -1133,7 +1135,9 @@ impl ToolRegistry {
     /// `recover_tool_args` falls back to its permissive branch).
     pub async fn expected_top_keys(&self, name: &str) -> Vec<String> {
         let tools = self.tools.read().await;
-        let Some(tool) = tools.get(name) else { return Vec::new() };
+        let Some(tool) = tools.get(name) else {
+            return Vec::new();
+        };
         let def = tool.definition();
         def.parameters
             .get("properties")
@@ -1159,7 +1163,6 @@ impl ToolRegistry {
         }
         n
     }
-
 }
 
 /// Wrapper key names atomgit's gateway has been observed to inject around
@@ -1260,7 +1263,9 @@ pub fn recover_tool_args(raw: &str, expected_top_keys: &[String]) -> Option<Stri
 }
 
 fn has_expected_key(v: &serde_json::Value, expected: &[String]) -> bool {
-    let Some(map) = v.as_object() else { return false };
+    let Some(map) = v.as_object() else {
+        return false;
+    };
     expected.iter().any(|k| map.contains_key(k.as_str()))
 }
 
@@ -1270,7 +1275,9 @@ fn has_expected_key(v: &serde_json::Value, expected: &[String]) -> bool {
 /// untouched, even if some of those keys happen to overlap with
 /// `ARGS_WRAPPER_KEYS` (e.g. `content` in write/todo).
 fn all_keys_in_expected(v: &serde_json::Value, expected: &[String]) -> bool {
-    let Some(map) = v.as_object() else { return false };
+    let Some(map) = v.as_object() else {
+        return false;
+    };
     if map.is_empty() {
         return false;
     }
@@ -1278,7 +1285,9 @@ fn all_keys_in_expected(v: &serde_json::Value, expected: &[String]) -> bool {
 }
 
 fn has_wrapper_shape(v: &serde_json::Value) -> bool {
-    let Some(map) = v.as_object() else { return false };
+    let Some(map) = v.as_object() else {
+        return false;
+    };
     ARGS_WRAPPER_KEYS.iter().any(|k| {
         map.get(*k).is_some_and(|inner| {
             // Wrapper if the wrapper key's value is itself an object, or is
@@ -1612,7 +1621,9 @@ mod tests {
                 // this machine, so just assert the scope string is non-empty.
                 assert!(!scope.is_empty(), "scope should be a non-empty path");
             }
-            _ => panic!("expected RequireApprovalScoped for sensitive enumeration outside workspace"),
+            _ => {
+                panic!("expected RequireApprovalScoped for sensitive enumeration outside workspace")
+            }
         }
     }
 
@@ -1647,7 +1658,9 @@ mod tests {
     /// We exercise both an existing path and a not-yet-created one.
     #[test]
     fn approval_for_write_under_atomcode_home_is_auto() {
-        let _guard = ATOMCODE_HOME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ATOMCODE_HOME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let home = TempDir::new().unwrap();
         let prev = std::env::var("ATOMCODE_HOME").ok();
         unsafe {
@@ -1691,7 +1704,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn approval_for_write_through_atomcode_home_symlink_is_auto() {
-        let _guard = ATOMCODE_HOME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ATOMCODE_HOME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let home = TempDir::new().unwrap();
         let prev = std::env::var("ATOMCODE_HOME").ok();
         unsafe {
@@ -1918,7 +1933,12 @@ mod tests {
         vec!["file_path".into(), "offset".into(), "limit".into()]
     }
     fn grep_keys() -> Vec<String> {
-        vec!["pattern".into(), "path".into(), "max_results".into(), "context".into()]
+        vec![
+            "pattern".into(),
+            "path".into(),
+            "max_results".into(),
+            "context".into(),
+        ]
     }
     fn write_keys() -> Vec<String> {
         vec!["file_path".into(), "content".into()]
@@ -2128,9 +2148,15 @@ mod tests {
     fn test_real_home_dir_returns_something() {
         // In normal conditions, real_home_dir should return a valid path
         let home = real_home_dir();
-        assert!(home.is_some(), "real_home_dir should return Some in normal conditions");
+        assert!(
+            home.is_some(),
+            "real_home_dir should return Some in normal conditions"
+        );
         let path = home.unwrap();
-        assert!(path.is_absolute(), "Home directory should be an absolute path");
+        assert!(
+            path.is_absolute(),
+            "Home directory should be an absolute path"
+        );
     }
 
     #[test]
@@ -2138,14 +2164,14 @@ mod tests {
         // Save original state
         let original_sudo_user = std::env::var("SUDO_USER").ok();
         let original_home = std::env::var("HOME").ok();
-        
+
         // Simulate sudo scenario: HOME=/root, SUDO_USER=<current_user>
         // We can't actually change to root, but we can verify the logic works
         #[cfg(unix)]
         {
             // Get current user's home from dirs::home_dir()
             let normal_home = dirs::home_dir();
-            
+
             // Set SUDO_USER to a user that exists (the current user)
             // This tests that get_user_home() works correctly
             if let Some(ref home) = normal_home {
@@ -2153,14 +2179,14 @@ mod tests {
                 assert!(home.is_absolute());
             }
         }
-        
+
         // Restore original state
         if let Some(orig) = original_sudo_user {
             std::env::set_var("SUDO_USER", orig);
         } else {
             std::env::remove_var("SUDO_USER");
         }
-        
+
         if let Some(orig) = original_home {
             std::env::set_var("HOME", orig);
         }
@@ -2172,11 +2198,11 @@ mod tests {
         let home = real_home_dir().unwrap();
         let expanded = expand_user_path("~/test");
         assert_eq!(expanded, home.join("test"));
-        
+
         // Test that ~ alone expands to home
         let expanded = expand_user_path("~");
         assert_eq!(expanded, home);
-        
+
         // Test that non-tilde paths are preserved
         let expanded = expand_user_path("/absolute/path");
         assert_eq!(expanded, PathBuf::from("/absolute/path"));
@@ -2185,15 +2211,21 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     fn approval_for_windows_system_protected_prefix_requires_always() {
-        assert!(is_sensitive_path(Path::new(r"C:\Windows\System32\config.sys")));
-        assert!(is_sensitive_path(Path::new(r"C:\Program Files\SomeApp\app.exe")));
+        assert!(is_sensitive_path(Path::new(
+            r"C:\Windows\System32\config.sys"
+        )));
+        assert!(is_sensitive_path(Path::new(
+            r"C:\Program Files\SomeApp\app.exe"
+        )));
         assert!(is_sensitive_path(Path::new(r"C:\ProgramData\secrets.txt")));
     }
 
     #[test]
     #[cfg(not(target_os = "windows"))]
     fn approval_for_unix_system_protected_prefix_requires_always() {
-        assert!(is_sensitive_path(Path::new("/System/Library/CoreServices/boot.efi")));
+        assert!(is_sensitive_path(Path::new(
+            "/System/Library/CoreServices/boot.efi"
+        )));
         assert!(is_sensitive_path(Path::new("/etc/passwd")));
         assert!(is_sensitive_path(Path::new("/var/log/syslog")));
     }
@@ -2202,9 +2234,13 @@ mod tests {
     fn config_dir_and_bare_config_no_longer_sensitive() {
         let home = real_home_dir().expect("home");
         // ~/.config/<app>/settings is ordinary app config, not a secret.
-        assert!(!is_sensitive_path(&home.join(".config").join("app").join("settings.toml")));
+        assert!(!is_sensitive_path(
+            &home.join(".config").join("app").join("settings.toml")
+        ));
         // A bare file named `config` outside the workspace is not a secret.
-        assert!(!is_sensitive_path(std::path::Path::new("/tmp/somewhere/config")));
+        assert!(!is_sensitive_path(std::path::Path::new(
+            "/tmp/somewhere/config"
+        )));
     }
 
     #[test]

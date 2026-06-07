@@ -834,6 +834,17 @@ impl AgentLoop {
             }));
         }
 
+        // Register dispatch_agent so the model can spawn role-specialized
+        // sub-agents (explorer/reviewer/planner/coder + .atomcode/agents).
+        // Depth=1 is enforced inside the tool (sub-agents never receive
+        // dispatch_agent). Parent tool set comes from ctx.tool_registry at
+        // call time, which is back-filled below.
+        if internal_enabled("dispatch_agent") {
+            tool_registry.register_sync(Box::new(crate::tool::dispatch_agent::DispatchAgentTool {
+                config: config.clone(),
+            }));
+        }
+
         // Graph query tools: not exposed to model (adds 5 tool definitions that
         // weak models never use correctly). Graph data is still injected automatically
         // via grep's graph header and auto_inject_graph_context — the model benefits
