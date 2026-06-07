@@ -748,6 +748,8 @@ pub(crate) async fn run_shell(
     command: &str,
     wd: &std::path::Path,
     timeout_secs: u64,
+    sandbox: &std::sync::Arc<dyn crate::sandbox::Sandbox>,
+    profile: &crate::sandbox::Profile,
     chunk_cb: impl Fn(&str),
 ) -> ShellOutcome {
     let start_instant = Instant::now();
@@ -758,8 +760,20 @@ pub(crate) async fn run_shell(
         let mut cmd = Command::new("cmd.exe");
         cmd.arg("/C");
         cmd.as_std_mut().raw_arg(command);
-        cmd.current_dir(wd)
-            .stdin(std::process::Stdio::null())
+        cmd.current_dir(wd);
+        // Sandbox wrap (noop on Windows for now; M4 adds Job Object/token).
+        let mut cmd = match sandbox.wrap(cmd, profile) {
+            Ok(c) => c,
+            Err(e) => {
+                return ShellOutcome {
+                    stdout: String::new(),
+                    stderr: format!("sandbox setup failed: {e}"),
+                    exit: ShellExit::Exited { success: false, code: None },
+                    elapsed_secs: start_instant.elapsed().as_secs_f64(),
+                };
+            }
+        };
+        cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             // kill_on_drop covers the direct cmd.exe PID on `tokio::select!`
@@ -787,10 +801,22 @@ pub(crate) async fn run_shell(
         #[cfg(target_env = "ohos")]
         let mut cmd = Command::new("sh");
 
-        cmd.arg("-c")
-            .arg(command)
-            .current_dir(wd)
-            .stdin(std::process::Stdio::null())
+        cmd.arg("-c").arg(command).current_dir(wd);
+        // Sandbox wrap BEFORE stdio/pre_exec: macOS prepends sandbox-exec by
+        // reading program/args/cwd (it does NOT read stdio/pre_exec); noop
+        // passes through unchanged.
+        let mut cmd = match sandbox.wrap(cmd, profile) {
+            Ok(c) => c,
+            Err(e) => {
+                return ShellOutcome {
+                    stdout: String::new(),
+                    stderr: format!("sandbox setup failed: {e}"),
+                    exit: ShellExit::Exited { success: false, code: None },
+                    elapsed_secs: start_instant.elapsed().as_secs_f64(),
+                };
+            }
+        };
+        cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             // kill_on_drop ensures bash itself dies if the tool future is
@@ -958,7 +984,14 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
     let event_tx = ctx.event_tx.clone();
     let call_id = ctx.current_call_id.clone();
 
-    let outcome = run_shell(&parsed.command, &wd, timeout_secs, |chunk| {
+    let sb_profile = crate::sandbox::Profile::from_mode(ctx.sandbox_mode, &wd);
+    let outcome = run_shell(
+        &parsed.command,
+        &wd,
+        timeout_secs,
+        &ctx.sandbox,
+        &sb_profile,
+        |chunk| {
         if let (Some(tx), Some(id)) = (&event_tx, &call_id) {
             let _ = tx.send(crate::turn::event::TurnEvent::ToolOutputChunk {
                 call_id: id.clone(),
@@ -2567,10 +2600,20 @@ error: could not compile `hermes-tauri` (bin \"hermes-tauri\") due to 1 previous
         );
     }
 
+    /// No-op sandbox + full-access profile for the non-sandbox run_shell tests.
+    fn unsandboxed() -> std::sync::Arc<dyn crate::sandbox::Sandbox> {
+        std::sync::Arc::new(crate::sandbox::noop::NoopSandbox)
+    }
+    fn danger_profile(wd: &std::path::Path) -> crate::sandbox::Profile {
+        crate::sandbox::Profile::from_mode(crate::sandbox::SandboxMode::DangerFullAccess, wd)
+    }
+
     #[tokio::test]
     async fn run_shell_captures_stdout_and_exit_zero() {
         let dir = TempDir::new().unwrap();
-        let outcome = run_shell("echo hello", dir.path(), 30, |_| {}).await;
+        let sb = unsandboxed();
+        let pf = danger_profile(dir.path());
+        let outcome = run_shell("echo hello", dir.path(), 30, &sb, &pf, |_| {}).await;
         assert!(matches!(outcome.exit, ShellExit::Exited { success: true, code: Some(0) }));
         assert!(outcome.stdout.contains("hello"), "stdout was: {:?}", outcome.stdout);
     }
@@ -2578,7 +2621,10 @@ error: could not compile `hermes-tauri` (bin \"hermes-tauri\") due to 1 previous
     #[tokio::test]
     async fn run_shell_captures_stderr_and_nonzero_exit() {
         let dir = TempDir::new().unwrap();
-        let outcome = run_shell("echo boom >&2; exit 2", dir.path(), 30, |_| {}).await;
+        let sb = unsandboxed();
+        let pf = danger_profile(dir.path());
+        let outcome =
+            run_shell("echo boom >&2; exit 2", dir.path(), 30, &sb, &pf, |_| {}).await;
         match outcome.exit {
             ShellExit::Exited { success, code } => {
                 assert!(!success);
@@ -2595,12 +2641,58 @@ error: could not compile `hermes-tauri` (bin \"hermes-tauri\") due to 1 previous
         let dir = TempDir::new().unwrap();
         let seen = Arc::new(Mutex::new(String::new()));
         let seen2 = seen.clone();
-        let outcome = run_shell("echo streamed", dir.path(), 30, move |c| {
+        let sb = unsandboxed();
+        let pf = danger_profile(dir.path());
+        let outcome = run_shell("echo streamed", dir.path(), 30, &sb, &pf, move |c| {
             seen2.lock().unwrap().push_str(c);
         })
         .await;
         assert!(matches!(outcome.exit, ShellExit::Exited { success: true, .. }));
         assert!(seen.lock().unwrap().contains("streamed"));
+    }
+
+    // --- macOS seatbelt: real enforcement through run_shell ---
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn run_shell_readonly_blocks_cwd_write() {
+        let dir = TempDir::new().unwrap();
+        let sb: std::sync::Arc<dyn crate::sandbox::Sandbox> =
+            std::sync::Arc::new(crate::sandbox::macos::MacosSandbox::new());
+        let pf =
+            crate::sandbox::Profile::from_mode(crate::sandbox::SandboxMode::ReadOnly, dir.path());
+        let outcome = run_shell("echo x > blocked.txt", dir.path(), 10, &sb, &pf, |_| {}).await;
+        assert!(
+            !matches!(outcome.exit, ShellExit::Exited { success: true, .. }),
+            "read-only sandbox must block cwd write; stderr: {}",
+            outcome.stderr
+        );
+        assert!(
+            !dir.path().join("blocked.txt").exists(),
+            "file must not exist under read-only sandbox"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn run_shell_workspace_write_allows_cwd_write() {
+        let dir = TempDir::new().unwrap();
+        let sb: std::sync::Arc<dyn crate::sandbox::Sandbox> =
+            std::sync::Arc::new(crate::sandbox::macos::MacosSandbox::new());
+        let pf = crate::sandbox::Profile::from_mode(
+            crate::sandbox::SandboxMode::WorkspaceWrite,
+            dir.path(),
+        );
+        let outcome = run_shell("echo x > allowed.txt", dir.path(), 10, &sb, &pf, |_| {}).await;
+        assert!(
+            matches!(outcome.exit, ShellExit::Exited { success: true, .. }),
+            "workspace-write must allow cwd write; stderr: {}",
+            outcome.stderr
+        );
+        assert!(
+            dir.path().join("allowed.txt").exists(),
+            "file should be created under workspace-write sandbox"
+        );
     }
 }
 

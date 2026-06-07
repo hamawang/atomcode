@@ -911,6 +911,12 @@ pub struct ToolContext {
     /// entries on success so a stale entry cannot serve outdated
     /// bytes.
     pub file_store: Arc<RwLock<crate::ctx::file_store::FileStore>>,
+    /// OS-level sandbox for bash execution. Default = NoopSandbox (no
+    /// isolation); the CLI main path overrides it when `--sandbox-mode` is set,
+    /// so tests and sub-agents are never accidentally sandboxed.
+    pub sandbox: Arc<dyn crate::sandbox::Sandbox>,
+    pub sandbox_mode: crate::sandbox::SandboxMode,
+    pub approval_policy: crate::sandbox::ApprovalPolicy,
 }
 
 impl ToolContext {
@@ -946,6 +952,9 @@ impl ToolContext {
             current_call_id: None,
             tool_registry: None,
             file_store: Arc::new(RwLock::new(crate::ctx::file_store::FileStore::new())),
+            sandbox: Arc::new(crate::sandbox::noop::NoopSandbox),
+            sandbox_mode: crate::sandbox::SandboxMode::DangerFullAccess,
+            approval_policy: crate::sandbox::ApprovalPolicy::OnRequest,
         }
     }
 
