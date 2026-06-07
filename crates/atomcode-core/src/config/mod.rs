@@ -150,6 +150,10 @@ pub struct Config {
     /// plugins track the binary.
     #[serde(default)]
     pub plugin: PluginConfig,
+    /// OS sandbox + approval policy (`[sandbox]` table). CLI flags
+    /// `--sandbox-mode` / `--ask-for-approval` / `--yolo` override it.
+    #[serde(default)]
+    pub sandbox: crate::sandbox::config::SandboxConfig,
 }
 
 /// Plugin / marketplace bootstrap configuration. Persisted as the
@@ -254,6 +258,7 @@ impl Default for Config {
             language: None,
             ui: UiConfig::default(),
             plugin: PluginConfig::default(),
+            sandbox: Default::default(),
         }
     }
 }

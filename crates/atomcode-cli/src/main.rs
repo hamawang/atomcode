@@ -502,6 +502,19 @@ struct Cli {
     /// trust the agent's built-in safety constraints.
     #[arg(short = 'y', long = "dangerously-skip-permissions", default_value_t = false)]
     pub dangerously_skip_permissions: bool,
+
+    /// OS sandbox mode for bash: read-only / workspace-write / danger-full-access.
+    /// Overrides the `[sandbox]` config section.
+    #[arg(long)]
+    pub sandbox_mode: Option<String>,
+
+    /// Approval policy: untrusted / on-failure / on-request / never.
+    #[arg(long)]
+    pub ask_for_approval: Option<String>,
+
+    /// Disable the sandbox AND skip approvals (= danger-full-access + never).
+    #[arg(long, default_value_t = false)]
+    pub yolo: bool,
 }
 
 #[derive(Subcommand)]
@@ -1130,6 +1143,7 @@ async fn run() -> Result<i32> {
                 language: None,
                 ui: Default::default(),
                 plugin: Default::default(),
+                sandbox: Default::default(),
             }
         })
     } else {
@@ -1149,6 +1163,7 @@ async fn run() -> Result<i32> {
             language: None,
             ui: Default::default(),
             plugin: Default::default(),
+            sandbox: Default::default(),
         }
     };
 
@@ -1201,6 +1216,46 @@ async fn run() -> Result<i32> {
             },
             String::new(),
         )
+    }
+
+    // Fold sandbox CLI flags into config.sandbox. Precedence: --yolo >
+    // explicit flag > [sandbox] config section.
+    {
+        use atomcode_core::sandbox::{ApprovalPolicy, SandboxMode};
+        if cli.yolo {
+            config.sandbox.mode = SandboxMode::DangerFullAccess;
+            config.sandbox.approval_policy = ApprovalPolicy::Never;
+        } else {
+            if let Some(s) = cli.sandbox_mode.as_deref() {
+                config.sandbox.mode = match s {
+                    "read-only" => SandboxMode::ReadOnly,
+                    "workspace-write" => SandboxMode::WorkspaceWrite,
+                    "danger-full-access" => SandboxMode::DangerFullAccess,
+                    other => {
+                        eprintln!(
+                            "invalid --sandbox-mode '{other}'; expected \
+                             read-only / workspace-write / danger-full-access"
+                        );
+                        std::process::exit(2);
+                    }
+                };
+            }
+            if let Some(s) = cli.ask_for_approval.as_deref() {
+                config.sandbox.approval_policy = match s {
+                    "untrusted" => ApprovalPolicy::Untrusted,
+                    "on-failure" => ApprovalPolicy::OnFailure,
+                    "on-request" => ApprovalPolicy::OnRequest,
+                    "never" => ApprovalPolicy::Never,
+                    other => {
+                        eprintln!(
+                            "invalid --ask-for-approval '{other}'; expected \
+                             untrusted / on-failure / on-request / never"
+                        );
+                        std::process::exit(2);
+                    }
+                };
+            }
+        }
     }
 
     let (provider_config, model_name) = if unavailable_reason.is_some() {
@@ -2653,6 +2708,7 @@ fn run_codingplan_core(
             language: None,
             ui: Default::default(),
             plugin: Default::default(),
+            sandbox: Default::default(),
         },
     };
 

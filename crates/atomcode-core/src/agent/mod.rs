@@ -707,6 +707,12 @@ impl AgentRuntimeFactory {
             crate::tool::file_history::FileHistory::new(&runtime_label),
         ));
         tool_context.lsp = self.lsp.clone();
+        // Apply the configured OS sandbox. CLI flags (--sandbox-mode / --yolo)
+        // are folded into config.sandbox before the AgentClient is built, so
+        // reading config.sandbox honours both config.toml and the flags.
+        tool_context.sandbox_mode = self.config.sandbox.mode;
+        tool_context.sandbox = std::sync::Arc::from(crate::sandbox::build(self.config.sandbox.mode));
+        tool_context.approval_policy = self.config.sandbox.approval_policy;
 
         let (mut loop_, handle) = AgentLoop::new_with_shared_parts(
             self.config.clone(),
