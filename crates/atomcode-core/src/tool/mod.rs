@@ -67,6 +67,27 @@ pub fn should_skip_dir(name: &str) -> bool {
     SKIP_DIRS.contains(&name) || SKIP_DIR_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
+/// Sanitize a file_path by stripping trailing non-path artifacts that
+/// models/gateways probabilistically append to string values when streaming
+/// tool call arguments. Known patterns:
+///   - Trailing `{}` — e.g. `class2-supervised-liif.json{}`
+///
+/// Only strips trailing patterns that look like JSON structural leftovers,
+/// not legitimate filename characters. Returns the cleaned path.
+pub fn sanitize_file_path(path: &str) -> String {
+    let trimmed = path.trim();
+    // Strip trailing `{}` that were leaked from the JSON structure envelope.
+    // This is the most common pattern — models append `{}` after the closing
+    // quote of a string value when the stream chunk boundary falls awkwardly.
+    if let Some(stripped) = trimmed.strip_suffix("{}") {
+        let cleaned = stripped.trim_end().to_string();
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+    }
+    trimmed.to_string()
+}
+
 /// Model-friendly tool-arguments validator.
 ///
 /// Why this exists: serde's "missing field `X` at line 1 column 793" error
@@ -2213,5 +2234,52 @@ mod tests {
         assert!(is_sensitive_path(&home.join(".ssh").join("id_rsa")));
         assert!(is_sensitive_path(&home.join(".aws").join("credentials")));
         assert!(is_sensitive_path(std::path::Path::new("/tmp/x/server.key")));
+    }
+
+    #[test]
+    fn sanitize_removes_trailing_braces() {
+        assert_eq!(
+            sanitize_file_path("/tmp/foo.json{}"),
+            "/tmp/foo.json"
+        );
+        assert_eq!(
+            sanitize_file_path("/tmp/foo.json  {}"),
+            "/tmp/foo.json"
+        );
+    }
+
+    #[test]
+    fn sanitize_passes_clean_paths_through() {
+        assert_eq!(
+            sanitize_file_path("/tmp/foo.json"),
+            "/tmp/foo.json"
+        );
+        assert_eq!(
+            sanitize_file_path("/tmp/foo.json{}bar"),
+            "/tmp/foo.json{}bar"
+        );
+        assert_eq!(
+            sanitize_file_path("/tmp/foo.json{\"key\":\"val\"}"),
+            "/tmp/foo.json{\"key\":\"val\"}"
+        );
+    }
+
+    #[test]
+    fn sanitize_handles_empty_string() {
+        assert_eq!(sanitize_file_path(""), "");
+    }
+
+    #[test]
+    fn sanitize_only_strips_trailing_object_braces() {
+        // A filename that legitimately contains `{}` in the middle must pass through.
+        assert_eq!(
+            sanitize_file_path("/tmp/foo{}bar.txt"),
+            "/tmp/foo{}bar.txt"
+        );
+        // Only trailing `{}` should be stripped.
+        assert_eq!(
+            sanitize_file_path("/tmp/foo{}bar.txt{}"),
+            "/tmp/foo{}bar.txt"
+        );
     }
 }

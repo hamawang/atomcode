@@ -143,8 +143,16 @@ impl Tool for WriteFileTool {
                 });
             }
         };
+
+        // Sanitize file_path: strip trailing non-path artifacts (e.g. `{}`)
+        // that models/gateways probabilistically append to string values
+        // when streaming tool call arguments. Without this guard the file
+        // lands on disk with the garbage suffix, confusing the model and
+        // the user.
+        let sanitized = super::sanitize_file_path(&parsed.file_path);
+        let had_garbage = sanitized != parsed.file_path;
         let working_dir = ctx.working_dir.read().await.clone();
-        let path = match super::inspect_path_access(&parsed.file_path, &working_dir) {
+        let path = match super::inspect_path_access(&sanitized, &working_dir) {
             Ok(access) => access.path,
             Err(err) => {
                 return Ok(ToolResult {
@@ -220,14 +228,27 @@ impl Tool for WriteFileTool {
                     100 - (new_lines * 100 / old_lines)
                 ));
             }
+            if had_garbage {
+                msg.push_str(&format!(
+                    "\n⚠ Note: stripped trailing garbage from file_path (model stream artifact: `{}`)",
+                    &parsed.file_path[sanitized.len()..]
+                ));
+            }
             msg
         } else {
-            format!(
+            let mut msg = format!(
                 "Created new file {} ({} bytes, {} lines)",
                 path.display(),
                 bytes,
                 new_lines
-            )
+            );
+            if had_garbage {
+                msg.push_str(&format!(
+                    "\n⚠ Note: stripped trailing garbage from file_path (model stream artifact: `{}`)",
+                    &parsed.file_path[sanitized.len()..]
+                ));
+            }
+            msg
         };
 
         Ok(ToolResult {

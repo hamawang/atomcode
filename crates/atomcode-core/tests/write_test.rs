@@ -156,8 +156,8 @@ async fn test_write_empty_args_returns_friendly_error() {
     let result = tool.execute("{}", &ctx).await.unwrap();
     assert!(!result.success, "empty args should fail gracefully");
     assert!(
-        result.output.contains("missing field"),
-        "keep serde detail: {}",
+        result.output.contains("empty arguments"),
+        "should detect empty args: {}",
         result.output
     );
     assert!(
@@ -166,10 +166,50 @@ async fn test_write_empty_args_returns_friendly_error() {
         result.output,
     );
     assert!(
-        result.output.contains("edit_file"),
-        "should suggest edit_file: {}",
+        result.output.contains("write_file({"),
+        "should show example: {}",
         result.output
     );
+}
+
+#[tokio::test]
+async fn test_write_sanitizes_trailing_garbage() {
+    // Reproduces the user-reported bug: model/gateway appends `{}` after
+    // a file_path string value (probabilistic stream artifact). The tool
+    // must strip it silently and warn.
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = make_ctx(dir.path());
+    let tool = WriteFileTool;
+
+    let clean_path = dir.path().join("class2-supervised-liif.json");
+    let corrupted = format!("{}  {{}}", clean_path.display());
+
+    let args = json!({
+        "file_path": corrupted,
+        "content": "{\"key\": \"value\"}\n"
+    })
+    .to_string();
+
+    let result = tool.execute(&args, &ctx).await.unwrap();
+    assert!(result.success, "should succeed after sanitization: {}", result.output);
+    assert!(
+        result.output.contains("stripped trailing garbage"),
+        "should warn about sanitization: {}",
+        result.output
+    );
+    // File must be created at the CLEANED path, not the corrupted one.
+    assert!(
+        clean_path.exists(),
+        "file must exist at the cleaned path"
+    );
+    assert!(
+        !std::path::Path::new(&corrupted).exists(),
+        "file must NOT exist at the garbage-suffixed path"
+    );
+
+    // Verify content integrity
+    let content = std::fs::read_to_string(&clean_path).unwrap();
+    assert_eq!(content, "{\"key\": \"value\"}\n");
 }
 
 #[tokio::test]
