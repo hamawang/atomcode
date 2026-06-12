@@ -59,6 +59,8 @@ pub fn build_remark_prompt(id: &PetIdentity, name: &str, event: PetEvent) -> Str
 }
 
 /// 截断到 30 个字符并去首尾空白。
+/// 注意：30 是硬性安全网（防止异常长输出撑爆状态栏）；
+/// `SOUL_SYSTEM_PROMPT` 里的「不超过20汉字」是给模型的软引导，两者口径不同是有意为之。
 pub fn truncate_remark(s: &str) -> String {
     s.trim().chars().take(30).collect()
 }
@@ -98,19 +100,24 @@ pub async fn generate_remark(
     }
 }
 
-/// 消费 chat_stream，累加 Delta 文本；遇 Error 返回 Err，遇 Done 收尾。
+/// 消费 chat_stream，分别累加 Delta 与 Reasoning；遇 Error 返回 Err，遇 Done 收尾。
+/// 正文（Delta）优先；当正文为空时回退到 Reasoning ——
+/// 某些网关会把推理模型（DeepSeek-R1、MiniMax-M2、o1 等）的完整回复全部路由到
+/// Reasoning、Delta 为空，若只看 Delta 会导致 LLM 短评静默失效、恒回退本地短语。
 async fn collect_text(provider: &dyn LlmProvider, messages: &[Message]) -> Result<String> {
     let mut stream = provider.chat_stream(messages, None)?;
-    let mut out = String::new();
+    let mut delta = String::new();
+    let mut reasoning = String::new();
     while let Some(ev) = stream.next().await {
         match ev? {
-            StreamEvent::Delta(s) => out.push_str(&s),
+            StreamEvent::Delta(s) => delta.push_str(&s),
+            StreamEvent::Reasoning(s) => reasoning.push_str(&s),
             StreamEvent::Done { .. } => break,
             StreamEvent::Error(e) => return Err(anyhow::anyhow!(e)),
             _ => {}
         }
     }
-    Ok(out)
+    Ok(if delta.trim().is_empty() { reasoning } else { delta })
 }
 
 #[cfg(test)]
@@ -155,6 +162,35 @@ mod tests {
         };
         let r = generate_remark(&provider, &id(), "喵喵", PetEvent::TurnComplete).await;
         assert_eq!(r, "喵～收工！");
+    }
+
+    #[tokio::test]
+    async fn generate_remark_uses_reasoning_when_delta_empty() {
+        // 模拟推理模型经网关：完整回复全在 Reasoning，Delta 为空。
+        let provider = FakeProvider {
+            events: vec![
+                StreamEvent::Reasoning("喵思考".into()),
+                StreamEvent::Done { truncated: false },
+            ],
+        };
+        let r = generate_remark(&provider, &id(), "喵喵", PetEvent::TurnComplete).await;
+        assert_eq!(r, truncate_remark("喵思考"));
+        // 确认走的是 LLM 路径而非本地回退。
+        assert_ne!(r, fallback_remark(&id(), PetEvent::TurnComplete));
+    }
+
+    #[tokio::test]
+    async fn generate_remark_prefers_delta_over_reasoning() {
+        // 同时有 Delta 与 Reasoning 时，正文优先。
+        let provider = FakeProvider {
+            events: vec![
+                StreamEvent::Reasoning("这是思考过程".into()),
+                StreamEvent::Delta("正式回答".into()),
+                StreamEvent::Done { truncated: false },
+            ],
+        };
+        let r = generate_remark(&provider, &id(), "喵喵", PetEvent::TurnComplete).await;
+        assert_eq!(r, "正式回答");
     }
 
     #[tokio::test]
