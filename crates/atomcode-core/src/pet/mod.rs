@@ -4,6 +4,7 @@
 //! Soul（孵化/改名/静音/隐藏/冷却）持久化到 `~/.atomcode/pet/state.json`。
 
 pub mod rng;
+pub mod species;
 pub mod stats;
 
 /// 拼到用户标识后的固定种子串，保证「同一个你 = 同一只宠物」。
