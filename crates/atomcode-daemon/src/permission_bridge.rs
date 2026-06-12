@@ -8,7 +8,6 @@ use atomcode_core::tool::PermissionDecision;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc::UnboundedSender;
-use tracing;
 
 /// session_id -> decider 的 response 发送端。
 #[derive(Clone, Default)]
@@ -23,37 +22,17 @@ impl PermissionResponders {
 
     /// 登记某 session 的决定发送端（`/chat` 启动时调用）。
     pub fn register(&self, session_id: String, tx: UnboundedSender<PermissionDecision>) {
-        self.inner
-            .write()
-            .unwrap_or_else(|e| {
-                tracing::warn!("RwLock poisoned in PermissionResponders, recovering");
-                e.into_inner()
-            })
-            .insert(session_id, tx);
+        self.inner.write().unwrap().insert(session_id, tx);
     }
 
     /// `/chat` 结束时清理。
     pub fn unregister(&self, session_id: &str) {
-        self.inner
-            .write()
-            .unwrap_or_else(|e| {
-                tracing::warn!("RwLock poisoned in PermissionResponders, recovering");
-                e.into_inner()
-            })
-            .remove(session_id);
+        self.inner.write().unwrap().remove(session_id);
     }
 
     /// 把决定送给对应 session 的 decider。返回是否成功（session 是否在等待）。
     pub fn deliver(&self, session_id: &str, decision: PermissionDecision) -> bool {
-        if let Some(tx) = self
-            .inner
-            .read()
-            .unwrap_or_else(|e| {
-                tracing::warn!("RwLock poisoned in PermissionResponders, recovering");
-                e.into_inner()
-            })
-            .get(session_id)
-        {
+        if let Some(tx) = self.inner.read().unwrap().get(session_id) {
             tx.send(decision).is_ok()
         } else {
             false

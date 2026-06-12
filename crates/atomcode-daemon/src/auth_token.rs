@@ -15,7 +15,6 @@ use axum::{
 };
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
-use tracing;
 use uuid::Uuid;
 
 /// Name of the HttpOnly cookie that carries the webui token after the
@@ -39,13 +38,7 @@ impl WebuiTokenStore {
     /// 生成并登记一个新 token，返回其字符串。
     pub fn mint(&self) -> String {
         let token = Uuid::new_v4().simple().to_string();
-        self.inner
-            .write()
-            .unwrap_or_else(|e| {
-                tracing::warn!("RwLock poisoned in WebuiTokenStore, recovering");
-                e.into_inner()
-            })
-            .insert(token.clone());
+        self.inner.write().unwrap().insert(token.clone());
         token
     }
 
@@ -54,13 +47,7 @@ impl WebuiTokenStore {
         if token.is_empty() {
             return false;
         }
-        self.inner
-            .read()
-            .unwrap_or_else(|e| {
-                tracing::warn!("RwLock poisoned in WebuiTokenStore, recovering");
-                e.into_inner()
-            })
-            .contains(token)
+        self.inner.read().unwrap().contains(token)
     }
 }
 
