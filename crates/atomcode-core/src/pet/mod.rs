@@ -5,6 +5,7 @@
 
 pub mod identity;
 pub mod rng;
+pub mod soul;
 pub mod species;
 pub mod state;
 pub mod stats;
@@ -13,6 +14,7 @@ pub mod stats;
 pub const SEED_SUFFIX: &str = "atomcode-pet-2026";
 
 pub use identity::PetIdentity;
+pub use soul::PetEvent;
 pub use species::Species;
 pub use state::PetState;
 pub use stats::{Rarity, Stats};
