@@ -15,7 +15,7 @@ pub use live_api::current_live_session;
 pub use live_api::ensure_live_session;
 pub use live_api::live_set_provider;
 pub mod auth_token;
-mod panic_boundary;
+pub mod panic_boundary;
 pub mod permission_bridge;
 mod telemetry_scope;
 pub mod webui;

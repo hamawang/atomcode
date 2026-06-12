@@ -168,9 +168,11 @@ mod tests {
     use super::*;
     use tokio::test;
 
+    // ========== panic_boundary tests ==========
+
     #[test]
     async fn panic_boundary_catches_panic() {
-        let result = panic_boundary("test-task", async {
+        let result = panic_boundary::<_, (), String>("test-task", async {
             panic!("test panic");
         }).await;
 
@@ -195,5 +197,169 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(result.unwrap_err(), "test error");
+    }
+
+    // ========== panic_boundary_silent tests ==========
+
+    #[test]
+    async fn panic_boundary_silent_catches_panic_and_logs() {
+        // This test verifies that panic_boundary_silent catches a panic
+        // and doesn't propagate it (the test would fail if panic propagated)
+        panic_boundary_silent("test-silent-task", async {
+            panic!("test silent panic");
+        }).await;
+
+        // If we reach here, the panic was successfully caught
+        assert!(true);
+    }
+
+    #[test]
+    async fn panic_boundary_silent_completes_normally() {
+        let mut completed = false;
+        panic_boundary_silent("test-silent-task", async {
+            completed = true;
+        }).await;
+
+        assert!(completed, "Future should have completed normally");
+    }
+
+    #[test]
+    async fn panic_boundary_silent_handles_multiple_operations() {
+        let mut counter = 0;
+        panic_boundary_silent("test-silent-task", async {
+            counter += 1;
+            counter += 1;
+            counter += 1;
+        }).await;
+
+        assert_eq!(counter, 3, "All operations should complete");
+    }
+
+    // ========== send_event_safe tests ==========
+
+    #[test]
+    fn send_event_safe_succeeds_when_receiver_active() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<i32>();
+
+        let result = send_event_safe(&tx, 42, "test-context");
+        assert!(result, "send_event_safe should return true when receiver is active");
+
+        // Verify the event was actually sent
+        assert_eq!(rx.try_recv(), Ok(42));
+    }
+
+    #[test]
+    fn send_event_safe_fails_when_receiver_dropped() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<i32>();
+        drop(rx); // Drop the receiver
+
+        let result = send_event_safe(&tx, 42, "test-context");
+        assert!(!result, "send_event_safe should return false when receiver is dropped");
+    }
+
+    #[test]
+    fn send_event_safe_handles_complex_event() {
+        #[derive(Debug, Clone, PartialEq)]
+        struct ComplexEvent {
+            id: u64,
+            message: String,
+        }
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ComplexEvent>();
+        let event = ComplexEvent {
+            id: 123,
+            message: "test message".to_string(),
+        };
+
+        let result = send_event_safe(&tx, event.clone(), "test-context");
+        assert!(result);
+
+        let received = rx.try_recv().unwrap();
+        assert_eq!(received, event);
+    }
+
+    #[test]
+    fn send_event_safe_multiple_sends() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<i32>();
+
+        for i in 0..10 {
+            let result = send_event_safe(&tx, i, "test-context");
+            assert!(result, "Send {} should succeed", i);
+        }
+
+        for i in 0..10 {
+            assert_eq!(rx.try_recv(), Ok(i));
+        }
+    }
+
+    #[test]
+    fn send_event_safe_fails_gracefully_on_closed_channel() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        drop(rx);
+
+        // Multiple sends to closed channel should all fail gracefully
+        for i in 0..5 {
+            let result = send_event_safe(&tx, format!("message-{}", i), "test-context");
+            assert!(!result, "Send {} should fail", i);
+        }
+    }
+
+    // ========== send_event_bounded_safe tests ==========
+
+    #[test]
+    fn send_event_bounded_safe_succeeds_when_channel_has_capacity() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<i32>(10);
+
+        let result = send_event_bounded_safe(&tx, 42, "test-context");
+        assert!(result, "send_event_bounded_safe should succeed with capacity");
+
+        // Verify the event was sent
+        assert_eq!(rx.try_recv(), Ok(42));
+    }
+
+    #[test]
+    fn send_event_bounded_safe_fails_when_channel_full() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<i32>(1);
+
+        // Fill the channel
+        let result1 = send_event_bounded_safe(&tx, 1, "test-context");
+        assert!(result1, "First send should succeed");
+
+        // Second send should fail due to full channel
+        let result2 = send_event_bounded_safe(&tx, 2, "test-context");
+        assert!(!result2, "Second send should fail when channel is full");
+
+        // Drain to verify only one message was sent
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert!(rx.try_recv().is_err(), "Channel should be empty");
+    }
+
+    #[test]
+    fn send_event_bounded_safe_fails_when_receiver_dropped() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<i32>(10);
+        drop(rx);
+
+        let result = send_event_bounded_safe(&tx, 42, "test-context");
+        assert!(!result, "send_event_bounded_safe should fail when receiver is dropped");
+    }
+
+    #[test]
+    fn send_event_bounded_safe_handles_bounded_capacity() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<i32>(3);
+
+        // Fill exactly to capacity
+        for i in 0..3 {
+            let result = send_event_bounded_safe(&tx, i, "test-context");
+            assert!(result, "Send {} should succeed", i);
+        }
+
+        // Next send should fail
+        let result = send_event_bounded_safe(&tx, 99, "test-context");
+        assert!(!result, "Send beyond capacity should fail");
+
+        // Drain and verify
+        for i in 0..3 {
+            assert_eq!(rx.try_recv(), Ok(i));
+        }
     }
 }
