@@ -1238,6 +1238,12 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
     };
     drop(spin_tx); // only the task needs the sender
 
+    // 宠物灵魂短评通道。`maybe_pet_remark` 先即时渲染本地 fallback 占位，
+    // 再后台 spawn 一个 LLM 任务异步生成更生动的个性短评；生成完毕后经
+    // 此通道把文本送回主 select! 追加渲染。容量 4 足够覆盖偶发并发，
+    // 满了则 `try_send` 静默丢弃（宠物冒泡永不阻塞主编码流）。
+    let (remark_tx, mut remark_rx) = tokio::sync::mpsc::channel::<String>(4);
+
     // Deferred-render tick: 50fps. The renderer throttles InputPrompt /
     // StreamingBox redraws to 20ms windows so Mac Terminal.app doesn't
     // choke on back-to-back full footer payloads, but the trailing
@@ -1303,6 +1309,14 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
             Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming) => {
                 draw_spinner_now(&mut app.state, &app.buf, &ctx, renderer, app.message_queue.len(), app.menu.selected);
                 last_spinner_draw = std::time::Instant::now();
+            }
+
+            // ── 宠物 LLM 短评（异步生成后追加）──
+            // 由 `maybe_pet_remark` 后台 spawn 的灵魂任务生成，经 remark
+            // 通道送回。纯追加一行 CommandOutput，不触碰 phase / spinner。
+            Some(text) = remark_rx.recv() => {
+                renderer.render(UiLine::CommandOutput(text));
+                renderer.flush();
             }
 
             // ── Terminal input ──
@@ -1436,7 +1450,7 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
             maybe = ctx.agent.event_rx.recv() => {
                 let Some(ev) = maybe else { break };
                 let pre_phase = app.state.phase;
-                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx, &mut app.fixissue_pending, &mut app.fixissue_buffer, &mut app.reasoning_buffer);
+                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx, &mut app.fixissue_pending, &mut app.fixissue_buffer, &mut app.reasoning_buffer, &remark_tx);
                 if pre_phase != app.state.phase {
                     crate::tuix_trace!("PH", "{:?} -> {:?}", pre_phase, app.state.phase);
                 }
@@ -1508,6 +1522,14 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
             Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming) => {
                 draw_spinner_now(&mut app.state, &app.buf, &ctx, renderer, app.message_queue.len(), app.menu.selected);
                 last_spinner_draw = std::time::Instant::now();
+            }
+
+            // ── 宠物 LLM 短评（异步生成后追加）──
+            // 由 `maybe_pet_remark` 后台 spawn 的灵魂任务生成，经 remark
+            // 通道送回。纯追加一行 CommandOutput，不触碰 phase / spinner。
+            Some(text) = remark_rx.recv() => {
+                renderer.render(UiLine::CommandOutput(text));
+                renderer.flush();
             }
 
             // ── Terminal input ──
@@ -1636,7 +1658,7 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<(
             maybe = ctx.agent.event_rx.recv() => {
                 let Some(ev) = maybe else { break };
                 let pre_phase = app.state.phase;
-                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx, &mut app.fixissue_pending, &mut app.fixissue_buffer, &mut app.reasoning_buffer);
+                handle_agent_event(ev, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx, &mut app.fixissue_pending, &mut app.fixissue_buffer, &mut app.reasoning_buffer, &remark_tx);
                 if pre_phase != app.state.phase {
                     crate::tuix_trace!("PH", "{:?} -> {:?}", pre_phase, app.state.phase);
                 }
@@ -2810,12 +2832,19 @@ pub(super) fn handle_upgrade_event(
     renderer.flush();
 }
 
-/// 根据事件和节流规则决定是否让宠物冒一句话，若决定则渲染并刷新。
+/// 根据事件和节流规则决定是否让宠物冒一句话，若决定则：
+/// 1. 立即渲染本地 fallback 短语作占位（同步、零延迟、永远有话说）；
+/// 2. 若能拿到 provider 句柄，则后台 spawn 一个 LLM 任务生成更生动的
+///    个性短评，生成完毕后经 `remark_tx` 送回主 select! 追加渲染。
+///
+/// 宠物相关的任何失败都不会影响主编码流：provider 构造失败则只保留
+/// fallback；`generate_remark` 本身保证永不 panic / 永不 Err。
 fn maybe_pet_remark(
     state: &mut UiState,
     ctx: &LoopCtx,
     renderer: &mut dyn Renderer,
     event: atomcode_core::pet::PetEvent,
+    remark_tx: &tokio::sync::mpsc::Sender<String>,
 ) {
     let Some(pet) = state.pet.as_mut() else { return };
     if pet.state.hidden || !pet.state.hatched {
@@ -2835,6 +2864,46 @@ fn maybe_pet_remark(
     pet.save();
     renderer.render(UiLine::CommandOutput(text));
     renderer.flush();
+
+    // 已展示同步占位，再尝试异步升级为 LLM 个性短评。
+    spawn_pet_remark(pet, ctx, event, remark_tx);
+}
+
+/// 尝试后台生成宠物的 LLM 个性短评。仅在能构造出 provider 时 spawn；
+/// 任何构造失败都静默跳过（fallback 占位已经渲染过，宠物不会失声）。
+fn spawn_pet_remark(
+    pet: &atomcode_core::pet::Pet,
+    ctx: &LoopCtx,
+    event: atomcode_core::pet::PetEvent,
+    remark_tx: &tokio::sync::mpsc::Sender<String>,
+) {
+    // 选定 provider key：优先用 `pet.model` 指定的独立 provider，
+    // 否则复用 default_provider。取不到对应 ProviderConfig 就放弃。
+    let key = ctx
+        .config
+        .pet
+        .model
+        .as_deref()
+        .filter(|k| ctx.config.providers.contains_key(*k))
+        .unwrap_or(ctx.config.default_provider.as_str());
+    let Some(provider_config) = ctx.config.providers.get(key) else {
+        return;
+    };
+    // create_provider 可能失败（缺 key / 类型未知）——失败则只保留 fallback。
+    let provider = match atomcode_core::provider::create_provider(provider_config) {
+        Ok(p) => std::sync::Arc::<dyn atomcode_core::provider::LlmProvider>::from(p),
+        Err(_) => return,
+    };
+
+    let tx = remark_tx.clone();
+    let id = pet.identity.clone();
+    let name = pet.display_name().to_string();
+    let glyph = pet.identity.species.glyph();
+    tokio::spawn(async move {
+        let text = atomcode_core::pet::soul::generate_remark(provider.as_ref(), &id, &name, event).await;
+        // 满了就丢弃：宠物冒泡永不阻塞、永不积压。
+        let _ = tx.try_send(format!("{glyph} {text}"));
+    });
 }
 
 fn unix_now_secs() -> i64 {
@@ -2863,6 +2932,7 @@ fn handle_agent_event(
     fixissue_pending: &mut Option<atomcode_core::atomgit::IssueRef>,
     fixissue_buffer: &mut String,
     reasoning_buffer: &mut String,
+    remark_tx: &tokio::sync::mpsc::Sender<String>,
 ) {
     match ev {
         AgentEvent::TextDelta(text) => {
@@ -3096,7 +3166,7 @@ fn handle_agent_event(
             renderer.render(UiLine::TurnSeparator { label });
             renderer.flush();
             state.on_turn_complete();
-            maybe_pet_remark(state, ctx, renderer, atomcode_core::pet::PetEvent::TurnComplete);
+            maybe_pet_remark(state, ctx, renderer, atomcode_core::pet::PetEvent::TurnComplete, remark_tx);
 
             // Reset the think stripper between turns. If the previous turn
             // left an unclosed `<think>` in flight (cancelled mid-stream,
@@ -3194,7 +3264,7 @@ fn handle_agent_event(
             fixissue_pending.take();
             fixissue_buffer.clear();
             state.on_error();
-            maybe_pet_remark(state, ctx, renderer, atomcode_core::pet::PetEvent::ToolError);
+            maybe_pet_remark(state, ctx, renderer, atomcode_core::pet::PetEvent::ToolError, remark_tx);
             // Same reset rationale as TurnComplete / TurnCancelled — an
             // aborted turn is another way to leave `<think>` half-open.
             think.reset();
