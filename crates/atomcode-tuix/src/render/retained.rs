@@ -548,6 +548,22 @@ impl<W: Write + Send> RetainedRenderer<W> {
                 let truncated = crate::width::truncate_to_width(&left, max);
                 push_str_cells(&mut row, &truncated, &secondary);
             }
+        } else if let Some(pet) = &status.pet {
+            // 宠物徽章（最右侧，空间不足则跳过，hint 优先）
+            let badge = format!("{} {} {}", pet.face, pet.name, pet.mood);
+            let badge_w = crate::width::display_width(&badge);
+            let left_w = crate::width::display_width(&left);
+            // 左侧 + 1 空格 + 徽章 不超出 max 时才渲染
+            if left_w + 1 + badge_w <= max {
+                let pad_w = max - left_w - badge_w;
+                let brand = self.style_for(Role::Brand);
+                push_str_cells(&mut row, &left, &secondary);
+                push_str_cells(&mut row, &" ".repeat(pad_w), &pad);
+                push_str_cells(&mut row, &badge, &brand);
+            } else {
+                let truncated = crate::width::truncate_to_width(&left, max);
+                push_str_cells(&mut row, &truncated, &secondary);
+            }
         } else {
             let truncated = crate::width::truncate_to_width(&left, max);
             push_str_cells(&mut row, &truncated, &secondary);
@@ -2344,7 +2360,26 @@ mod tests {
             cwd: "~/project/atomcode".into(),
             total_tokens: 0,
             hint: None,
+            pet: None,
         }
+    }
+
+    #[test]
+    fn build_status_row_renders_pet_badge() {
+        let (r, _counter) = new_counting(80, 24);
+        let status = StatusLine {
+            pet: Some(crate::pet::PetView {
+                face: "(=^·^=)".into(),
+                name: "喵喵".into(),
+                mood: '♥',
+                shiny: false,
+            }),
+            ..status_basic()
+        };
+        let row = r.build_status_row(&status, 70);
+        // 过滤 continuation cell（width==0）再收集，宽字符不插入额外空格
+        let visible: String = row.iter().filter(|c| c.width > 0).map(|c| c.ch).collect();
+        assert!(visible.contains("喵喵"), "pet name missing: {visible}");
     }
 
     /// Keystroke steady-state: only the middle row's last cell

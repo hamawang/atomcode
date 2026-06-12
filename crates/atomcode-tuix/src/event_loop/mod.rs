@@ -3332,6 +3332,7 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
         cwd,
         total_tokens: state.total_tokens,
         hint,
+        pet: state.pet_view(),
     }
 }
 

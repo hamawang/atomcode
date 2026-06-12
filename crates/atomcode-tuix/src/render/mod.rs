@@ -229,6 +229,8 @@ pub struct StatusLine {
     /// (no-provider nudge, CodingPlan model-missing); `Info` renders
     /// muted (upgrade banner, CodingPlan drift notice). None → no hint.
     pub hint: Option<(String, HintSeverity)>,
+    /// 终端宠物微缩视图（右侧），None 表示不显示。
+    pub pet: Option<crate::pet::PetView>,
 }
 
 /// One line in a diff batch. `added = true` renders as `+`, false as `-`.
