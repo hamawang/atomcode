@@ -5,6 +5,7 @@ pub mod event_loop;
 pub mod input;
 pub mod markdown;
 pub mod modals;
+pub mod pet;
 pub mod platform;
 pub mod render;
 pub mod sanitize;
