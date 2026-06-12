@@ -127,6 +127,10 @@ pub struct UiState {
     /// MiniMax-M2.7). Toggled by Ctrl+O together with `show_tool_output`.
     /// When false (default), reasoning content is hidden during streaming.
     pub show_reasoning: bool,
+    /// 宠物领域对象（None = 未启用/未登录态未初始化）。
+    pub pet: Option<atomcode_core::pet::Pet>,
+    /// 宠物状态栏动画帧索引。
+    pub pet_frame: usize,
 }
 
 impl Default for UiState {
@@ -161,6 +165,8 @@ impl UiState {
             pending_context_render: None,
             show_tool_output: false,
             show_reasoning: false,
+            pet: None,
+            pet_frame: 0,
         }
     }
 
@@ -340,6 +346,29 @@ impl UiState {
         };
         self.spinner_frame = (self.spinner_frame + 1) % frames.len();
         frames[self.spinner_frame]
+    }
+
+    /// 推进宠物空闲动画帧。
+    pub fn tick_pet(&mut self) {
+        if let Some(pet) = &self.pet {
+            let len = pet.identity.species.idle_frames().len();
+            self.pet_frame = crate::pet::advance_frame(self.pet_frame, len);
+        }
+    }
+
+    /// 构造状态栏宠物视图：未启用/隐藏/未孵化时返回 None。
+    pub fn pet_view(&self) -> Option<crate::pet::PetView> {
+        let pet = self.pet.as_ref()?;
+        if pet.state.hidden || !pet.state.hatched {
+            return None;
+        }
+        let face = crate::pet::select_face(pet.identity.species, self.pet_frame, self.unicode_symbols);
+        Some(crate::pet::PetView {
+            face,
+            name: pet.display_name().to_string(),
+            mood: '♥',
+            shiny: pet.identity.shiny,
+        })
     }
 }
 
