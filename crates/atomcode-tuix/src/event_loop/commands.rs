@@ -913,6 +913,92 @@ pub(super) fn execute_slash_command(
                 }
             }
         }
+        "pet" => {
+            use crate::pet::{parse_pet_subcommand, render_pet_card, PetSubcommand};
+            use atomcode_core::pet::PetEvent;
+
+            let unicode = state.unicode_symbols;
+            let Some(pet) = state.pet.as_mut() else {
+                renderer.render(UiLine::CommandOutput(
+                    "宠物未启用（检查 config [pet].enabled 或先登录）".to_string(),
+                ));
+                renderer.flush();
+                return Ok(());
+            };
+
+            // 首次调用自动孵化
+            let just_hatched = if !pet.state.hatched {
+                pet.state.hatched = true;
+                pet.save();
+                true
+            } else {
+                false
+            };
+
+            match parse_pet_subcommand(arg) {
+                PetSubcommand::Card => {
+                    if just_hatched {
+                        let line = atomcode_core::pet::soul::fallback_remark(
+                            &pet.identity,
+                            PetEvent::Hatch,
+                        );
+                        renderer.render(UiLine::CommandOutput(format!(
+                            "{} {}",
+                            pet.identity.species.glyph(),
+                            line
+                        )));
+                    }
+                    let card = render_pet_card(&pet.identity, pet.display_name(), unicode);
+                    renderer.render(UiLine::CommandOutput(card));
+                }
+                PetSubcommand::Pet => {
+                    let line = atomcode_core::pet::soul::fallback_remark(
+                        &pet.identity,
+                        PetEvent::Petted,
+                    );
+                    renderer.render(UiLine::CommandOutput(format!(
+                        "{} {} ♥",
+                        pet.identity.species.glyph(),
+                        line
+                    )));
+                }
+                PetSubcommand::Name(new) => {
+                    if new.is_empty() {
+                        pet.state.custom_name = None;
+                        renderer.render(UiLine::CommandOutput("已恢复默认名字".to_string()));
+                    } else {
+                        pet.state.custom_name = Some(new.clone());
+                        renderer.render(UiLine::CommandOutput(format!("好的，以后叫我「{new}」")));
+                    }
+                    pet.save();
+                }
+                PetSubcommand::Mute => {
+                    pet.state.muted = true;
+                    pet.save();
+                    renderer.render(UiLine::CommandOutput(
+                        "宠物已静音（仍显示但不说话）".to_string(),
+                    ));
+                }
+                PetSubcommand::Unmute => {
+                    pet.state.muted = false;
+                    pet.save();
+                    renderer.render(UiLine::CommandOutput("宠物已取消静音".to_string()));
+                }
+                PetSubcommand::Off => {
+                    pet.state.hidden = true;
+                    pet.save();
+                    renderer.render(UiLine::CommandOutput(
+                        "宠物已隐藏（/pet on 恢复）".to_string(),
+                    ));
+                }
+                PetSubcommand::On => {
+                    pet.state.hidden = false;
+                    pet.save();
+                    renderer.render(UiLine::CommandOutput("宠物回来啦".to_string()));
+                }
+            }
+            renderer.flush();
+        }
         other => {
             // Before reporting "unknown", check user-defined custom commands,
             // then user-invocable skills (loaded from .claude/skills,
