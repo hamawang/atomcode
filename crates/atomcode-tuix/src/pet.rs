@@ -42,6 +42,44 @@ pub fn parse_pet_subcommand(arg: &str) -> PetSubcommand {
     }
 }
 
+use atomcode_core::pet::Species;
+
+/// 节流判定：冷却未过返回 false；否则按 `roll < event_prob` 决定。
+/// `last_remark_at`/`now` 为 unix 秒，`last=0` 视为从未冒泡。
+pub fn should_remark(
+    last_remark_at: i64,
+    now: i64,
+    cooldown_secs: u64,
+    roll: f64,
+    event_prob: f64,
+) -> bool {
+    if last_remark_at != 0 && now.saturating_sub(last_remark_at) < cooldown_secs as i64 {
+        return false;
+    }
+    roll < event_prob
+}
+
+/// 帧索引推进（空帧安全）。
+pub fn advance_frame(cur: usize, len: usize) -> usize {
+    if len == 0 {
+        0
+    } else {
+        (cur + 1) % len
+    }
+}
+
+/// 选择状态栏当前脸：无 unicode 用 ascii_glyph，否则用空闲帧。
+pub fn select_face(species: Species, frame: usize, unicode: bool) -> String {
+    if !unicode {
+        return species.ascii_glyph().to_string();
+    }
+    let frames = species.idle_frames();
+    if frames.is_empty() {
+        return species.glyph().to_string();
+    }
+    frames[frame % frames.len()].to_string()
+}
+
 /// 渲染 `/pet card` 全身卡片（纯文本，调用方负责 render）。
 pub fn render_pet_card(id: &PetIdentity, display_name: &str, _unicode: bool) -> String {
     let shiny_tag = if id.shiny { " ✨SHINY" } else { "" };
@@ -100,6 +138,35 @@ mod tests {
         assert!(card.contains("82"));
         assert!(card.contains("SHINY"));
         assert!(card.contains("Debug"));
+    }
+
+    #[test]
+    fn should_remark_respects_cooldown_and_probability() {
+        assert!(!should_remark(1000, 1100, 180, 0.0, 1.0));
+        assert!(should_remark(1000, 2000, 180, 0.1, 0.5));
+        assert!(!should_remark(1000, 2000, 180, 0.9, 0.5));
+        assert!(should_remark(0, 100, 180, 0.0, 1.0));
+    }
+
+    #[test]
+    fn advance_frame_wraps() {
+        assert_eq!(advance_frame(0, 3), 1);
+        assert_eq!(advance_frame(2, 3), 0);
+        assert_eq!(advance_frame(5, 0), 0);
+    }
+
+    #[test]
+    fn select_face_uses_ascii_when_no_unicode() {
+        let f = select_face(Species::Cat, 0, false);
+        assert_eq!(f, Species::Cat.ascii_glyph());
+        assert!(f.is_ascii());
+    }
+
+    #[test]
+    fn select_face_uses_idle_frames_with_unicode() {
+        let f = select_face(Species::Turtle, 1, true);
+        let frames = Species::Turtle.idle_frames();
+        assert_eq!(f, frames[1 % frames.len()]);
     }
 
     #[test]
