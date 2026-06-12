@@ -1,6 +1,12 @@
 //! 宠物灵魂（Soul）：个性化短评的 prompt 构造、本地回退短语库、LLM 调用。
 
+use anyhow::Result;
+use futures::StreamExt;
+
+use crate::conversation::message::{Message, Role};
 use crate::pet::identity::PetIdentity;
+use crate::provider::LlmProvider;
+use crate::stream::StreamEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PetEvent {
@@ -74,10 +80,100 @@ pub fn fallback_remark(id: &PetIdentity, event: PetEvent) -> &'static str {
     }
 }
 
+/// 调 LLM 生成一句灵魂短评；任何失败/空输出都回退本地短语库。
+/// 永不返回 Err —— 宠物永远有话说。
+pub async fn generate_remark(
+    provider: &dyn LlmProvider,
+    id: &PetIdentity,
+    name: &str,
+    event: PetEvent,
+) -> String {
+    let messages = vec![
+        Message::new(Role::System, SOUL_SYSTEM_PROMPT),
+        Message::new(Role::User, build_remark_prompt(id, name, event)),
+    ];
+    match collect_text(provider, &messages).await {
+        Ok(text) if !text.trim().is_empty() => truncate_remark(&text),
+        _ => fallback_remark(id, event).to_string(),
+    }
+}
+
+/// 消费 chat_stream，累加 Delta 文本；遇 Error 返回 Err，遇 Done 收尾。
+async fn collect_text(provider: &dyn LlmProvider, messages: &[Message]) -> Result<String> {
+    let mut stream = provider.chat_stream(messages, None)?;
+    let mut out = String::new();
+    while let Some(ev) = stream.next().await {
+        match ev? {
+            StreamEvent::Delta(s) => out.push_str(&s),
+            StreamEvent::Done { .. } => break,
+            StreamEvent::Error(e) => return Err(anyhow::anyhow!(e)),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pet::PetIdentity;
+    use crate::provider::LlmProvider;
+    use crate::conversation::message::Message;
+    use crate::stream::StreamEvent;
+    use crate::tool::ToolDef;
+    use anyhow::Result;
+    use futures::Stream;
+    use std::pin::Pin;
+
+    struct FakeProvider {
+        events: Vec<StreamEvent>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for FakeProvider {
+        fn chat_stream(
+            &self,
+            _messages: &[Message],
+            _tools: Option<&[ToolDef]>,
+        ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>> {
+            let evs: Vec<Result<StreamEvent>> = self.events.iter().cloned().map(Ok).collect();
+            Ok(Box::pin(futures::stream::iter(evs)))
+        }
+        fn model_name(&self) -> &str {
+            "fake"
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_remark_uses_llm_text_when_available() {
+        let provider = FakeProvider {
+            events: vec![
+                StreamEvent::Delta("喵～".into()),
+                StreamEvent::Delta("收工！".into()),
+                StreamEvent::Done { truncated: false },
+            ],
+        };
+        let r = generate_remark(&provider, &id(), "喵喵", PetEvent::TurnComplete).await;
+        assert_eq!(r, "喵～收工！");
+    }
+
+    #[tokio::test]
+    async fn generate_remark_falls_back_on_error() {
+        let provider = FakeProvider {
+            events: vec![StreamEvent::Error("boom".into())],
+        };
+        let r = generate_remark(&provider, &id(), "喵喵", PetEvent::ToolError).await;
+        assert_eq!(r, fallback_remark(&id(), PetEvent::ToolError));
+    }
+
+    #[tokio::test]
+    async fn generate_remark_falls_back_on_empty() {
+        let provider = FakeProvider {
+            events: vec![StreamEvent::Done { truncated: false }],
+        };
+        let r = generate_remark(&provider, &id(), "喵喵", PetEvent::Petted).await;
+        assert_eq!(r, fallback_remark(&id(), PetEvent::Petted));
+    }
 
     fn id() -> PetIdentity {
         PetIdentity::generate("fixture-atomcode-pet-2026")
