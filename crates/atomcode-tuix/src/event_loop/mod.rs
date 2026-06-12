@@ -1042,8 +1042,26 @@ impl App {
     }
 }
 
+/// 取当前登录账号 id，用作宠物种子。未登录返回 `None`，
+/// 由 `Pet::load_or_init` 回退到本机持久化的 anon_id。
+fn current_user_id() -> Option<String> {
+    atomcode_core::auth::get_stored_auth().map(|auth| auth.user.id)
+}
+
 pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<()> {
     let mut app = App::new(&ctx.caps);
+
+    // 终端虚拟宠物：仅在配置启用时初始化。优先用当前登录账号 id 作种子，
+    // 保证同一账号在任意机器上孵化出相同的宠物；未登录时 `load_or_init`
+    // 会回退到本机持久化的 anon_id。`load_or_init` 自身吞掉所有持久化错误，
+    // 不会 panic，因此不影响主程序启动。
+    if ctx.config.pet.enabled {
+        let user_id = current_user_id();
+        app.state.pet = Some(atomcode_core::pet::Pet::load_or_init(
+            user_id.as_deref(),
+            atomcode_core::pet::PetState::default_path(),
+        ));
+    }
 
     crate::tuix_trace!(
         "SES",

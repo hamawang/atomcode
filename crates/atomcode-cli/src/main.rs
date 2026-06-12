@@ -848,6 +848,7 @@ async fn run() -> Result<i32> {
                 telemetry: Default::default(),
                 lsp: Default::default(),
                 auto_commit: false,
+                pet: Default::default(),
             }
         })
     } else {
@@ -863,6 +864,7 @@ async fn run() -> Result<i32> {
             telemetry: Default::default(),
             lsp: Default::default(),
             auto_commit: false,
+            pet: Default::default(),
         }
     };
 
@@ -1672,6 +1674,7 @@ fn run_codingplan_core(
             telemetry: Default::default(),
             lsp: Default::default(),
             auto_commit: false,
+            pet: Default::default(),
         },
     };
 
