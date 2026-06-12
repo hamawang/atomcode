@@ -94,6 +94,33 @@ pub struct Config {
     /// Only applies when working inside a git repository.
     #[serde(default)]
     pub auto_commit: bool,
+    /// 终端虚拟宠物配置。
+    #[serde(default)]
+    pub pet: PetConfig,
+}
+
+/// 终端虚拟宠物配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PetConfig {
+    /// 是否启用宠物功能（默认 true）。
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 强制覆盖生成备注所用的模型；None 表示复用 default_provider 的模型。
+    #[serde(default)]
+    pub model: Option<String>,
+    /// 两次宠物备注之间的最短冷却秒数（默认 180s）。
+    #[serde(default = "default_pet_cooldown")]
+    pub cooldown_secs: u64,
+}
+
+fn default_pet_cooldown() -> u64 {
+    180
+}
+
+impl Default for PetConfig {
+    fn default() -> Self {
+        Self { enabled: true, model: None, cooldown_secs: 180 }
+    }
 }
 
 /// Controls the per-turn markdown datalog writer.
@@ -544,6 +571,7 @@ mod tests {
             telemetry: Default::default(),
             lsp: Default::default(),
             auto_commit: false,
+            pet: PetConfig::default(),
         };
         cfg.providers.insert(
             "p".to_string(),
@@ -657,6 +685,29 @@ mod tests {
             err.to_string().contains("No providers configured"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn pet_config_defaults() {
+        let p = PetConfig::default();
+        assert!(p.enabled);
+        assert_eq!(p.cooldown_secs, 180);
+        assert!(p.model.is_none());
+    }
+
+    #[test]
+    fn config_without_pet_section_uses_default() {
+        let toml = r#"
+default_provider = "claude"
+
+[providers.claude]
+type = "claude"
+api_key = "sk-ant-test"
+model = "claude-opus-4-6"
+"#;
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert!(cfg.pet.enabled);
+        assert_eq!(cfg.pet.cooldown_secs, 180);
     }
 
 }
