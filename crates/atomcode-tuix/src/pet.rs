@@ -1,7 +1,6 @@
 //! 终端宠物的 tuix 侧纯逻辑：视图、卡片渲染、子命令解析、节流、帧推进。
 //! 不依赖渲染器类型，全部可纯单测。
 
-#[allow(unused_imports)]
 use atomcode_core::pet::PetIdentity;
 
 /// 状态栏微缩视图（由 `UiState::pet_view` 构造，喂给 `StatusLine.pet`）。
@@ -108,37 +107,48 @@ pub fn select_face(species: Species, frame: usize, unicode: bool) -> String {
 }
 
 /// 渲染 `/pet card` 全身卡片（纯文本，调用方负责 render）。
+/// 所有行用 `display_width` 计宽对齐，左右都有闭合边框；标题作为框内第一行，
+/// 避免动态宽度标题挤进顶边框、CJK 名字加剧右侧错位。
 pub fn render_pet_card(id: &PetIdentity, display_name: &str, _unicode: bool) -> String {
     let shiny_tag = if id.shiny { " ✨SHINY" } else { "" };
-    let mut out = String::new();
-    out.push_str(&format!(
-        "┌─ {name} ── {label} {stars}{shiny} ─┐\n",
-        name = display_name,
-        label = id.rarity.label(),
-        stars = id.rarity.stars(),
-        shiny = shiny_tag,
-    ));
-    for line in id.species.full_art().lines() {
-        out.push_str(&format!("│ {line}\n"));
+    // 收集所有内容行（不含边框）。
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("{display_name}  {} {}{shiny_tag}", id.rarity.label(), id.rarity.stars()));
+    lines.push(String::new()); // 标题与 art 间空行
+    for l in id.species.full_art().lines() {
+        lines.push(l.to_string());
     }
-    out.push_str("│\n");
-    out.push_str(&stat_bar("Debug", id.stats.debug));
-    out.push_str(&stat_bar("Patience", id.stats.patience));
-    out.push_str(&stat_bar("Chaos", id.stats.chaos));
-    out.push_str(&stat_bar("Wisdom", id.stats.wisdom));
-    out.push_str(&stat_bar("Snark", id.stats.snark));
-    out.push_str("└──────────────────────────┘");
+    lines.push(String::new());
+    lines.push(stat_line("Debug", id.stats.debug));
+    lines.push(stat_line("Patience", id.stats.patience));
+    lines.push(stat_line("Chaos", id.stats.chaos));
+    lines.push(stat_line("Wisdom", id.stats.wisdom));
+    lines.push(stat_line("Snark", id.stats.snark));
+
+    let inner = lines
+        .iter()
+        .map(|l| crate::width::display_width(l))
+        .max()
+        .unwrap_or(0);
+    let mut out = String::new();
+    out.push('┌');
+    out.push_str(&"─".repeat(inner + 2));
+    out.push('┐');
+    out.push('\n');
+    for l in &lines {
+        let pad = inner - crate::width::display_width(l);
+        out.push_str(&format!("│ {l}{} │\n", " ".repeat(pad)));
+    }
+    out.push('└');
+    out.push_str(&"─".repeat(inner + 2));
+    out.push('┘');
     out
 }
 
-fn stat_bar(label: &str, v: u8) -> String {
+fn stat_line(label: &str, v: u8) -> String {
     let filled = (v as usize / 10).min(10);
     let empty = 10 - filled;
-    format!(
-        "│ {label:<9} {}{} {v}\n",
-        "█".repeat(filled),
-        "░".repeat(empty),
-    )
+    format!("{label:<9} {}{} {v}", "█".repeat(filled), "░".repeat(empty))
 }
 
 #[cfg(test)]
@@ -165,6 +175,29 @@ mod tests {
         assert!(card.contains("82"));
         assert!(card.contains("SHINY"));
         assert!(card.contains("Debug"));
+    }
+
+    #[test]
+    fn card_lines_are_aligned() {
+        let card = render_pet_card(&rare_cat(), "喵喵", true);
+        let rows: Vec<&str> = card.lines().collect();
+        assert!(rows.len() >= 3, "卡片至少应有顶边、内容、底边");
+        // 顶边与底边宽度相等。
+        let top_w = crate::width::display_width(rows[0]);
+        let bottom_w = crate::width::display_width(rows[rows.len() - 1]);
+        assert_eq!(top_w, bottom_w, "顶边与底边宽度应相等");
+        // 除首尾边框行外，每行 display_width 相等（闭合对齐）。
+        let inner_rows = &rows[1..rows.len() - 1];
+        let first = crate::width::display_width(inner_rows[0]);
+        for (i, r) in inner_rows.iter().enumerate() {
+            assert_eq!(
+                crate::width::display_width(r),
+                first,
+                "内容行 {i} 宽度不一致: {r:?}"
+            );
+        }
+        // 内容行宽度应与顶/底边一致（边框闭合）。
+        assert_eq!(first, top_w, "内容行宽度应与边框宽度一致");
     }
 
     #[test]
