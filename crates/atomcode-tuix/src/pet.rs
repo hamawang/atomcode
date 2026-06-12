@@ -42,9 +42,65 @@ pub fn parse_pet_subcommand(arg: &str) -> PetSubcommand {
     }
 }
 
+/// 渲染 `/pet card` 全身卡片（纯文本，调用方负责 render）。
+pub fn render_pet_card(id: &PetIdentity, display_name: &str, _unicode: bool) -> String {
+    let shiny_tag = if id.shiny { " ✨SHINY" } else { "" };
+    let mut out = String::new();
+    out.push_str(&format!(
+        "┌─ {name} ── {label} {stars}{shiny} ─┐\n",
+        name = display_name,
+        label = id.rarity.label(),
+        stars = id.rarity.stars(),
+        shiny = shiny_tag,
+    ));
+    for line in id.species.full_art().lines() {
+        out.push_str(&format!("│ {line}\n"));
+    }
+    out.push_str("│\n");
+    out.push_str(&stat_bar("Debug", id.stats.debug));
+    out.push_str(&stat_bar("Patience", id.stats.patience));
+    out.push_str(&stat_bar("Chaos", id.stats.chaos));
+    out.push_str(&stat_bar("Wisdom", id.stats.wisdom));
+    out.push_str(&stat_bar("Snark", id.stats.snark));
+    out.push_str("└──────────────────────────┘");
+    out
+}
+
+fn stat_bar(label: &str, v: u8) -> String {
+    let filled = (v as usize / 10).min(10);
+    let empty = 10 - filled;
+    format!(
+        "│ {label:<9} {}{} {v}\n",
+        "█".repeat(filled),
+        "░".repeat(empty),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atomcode_core::pet::{PetIdentity, Rarity, Species, Stats};
+
+    fn rare_cat() -> PetIdentity {
+        PetIdentity {
+            species: Species::Cat,
+            rarity: Rarity::Rare,
+            shiny: true,
+            name: "喵喵".into(),
+            stats: Stats { debug: 82, patience: 40, chaos: 12, wisdom: 67, snark: 55 },
+        }
+    }
+
+    #[test]
+    fn card_contains_name_rarity_and_stats() {
+        let card = render_pet_card(&rare_cat(), "喵喵", true);
+        assert!(card.contains("喵喵"));
+        assert!(card.contains("Rare"));
+        assert!(card.contains("★★★"));
+        assert!(card.contains("82"));
+        assert!(card.contains("SHINY"));
+        assert!(card.contains("Debug"));
+    }
 
     #[test]
     fn parses_subcommands() {
