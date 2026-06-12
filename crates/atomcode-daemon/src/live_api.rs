@@ -492,9 +492,11 @@ impl TurnExecutor for DaemonTurnExecutor {
         let (turn_tx, mut turn_rx) = mpsc::unbounded_channel::<TurnEvent>();
         let ev2 = events.clone();
         let forward = tokio::spawn(async move {
-            while let Some(te) = turn_rx.recv().await {
-                let _ = ev2.send(LiveEvent::Turn(te));
-            }
+            crate::panic_boundary::panic_boundary_silent("live-turn-forwarder", async move {
+                while let Some(te) = turn_rx.recv().await {
+                    let _ = ev2.send(LiveEvent::Turn(te));
+                }
+            }).await;
         });
 
         {
@@ -507,7 +509,11 @@ impl TurnExecutor for DaemonTurnExecutor {
                     TurnResult::UsedTools { .. } => continue,
                     TurnResult::Responded { .. } | TurnResult::Cancelled => break,
                     TurnResult::Failed(e) => {
-                        let _ = turn_tx.send(TurnEvent::Error(e));
+                        crate::panic_boundary::send_event_safe(
+                            &turn_tx,
+                            TurnEvent::Error(e),
+                            "live-session-failed"
+                        );
                         break;
                     }
                 }
@@ -750,19 +756,21 @@ pub(crate) async fn live_stream(
         provider: live_current_provider(),
     });
     tokio::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    if let Some(w) = to_wire(ev) {
-                        if tx.send(w).is_err() {
-                            break;
+        crate::panic_boundary::panic_boundary_silent("live-stream-forwarder", async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        if let Some(w) = to_wire(ev) {
+                            if tx.send(w).is_err() {
+                                break;
+                            }
                         }
                     }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
             }
-        }
+        }).await;
     });
 
     let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(out_rx).map(|w| {

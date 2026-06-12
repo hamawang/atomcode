@@ -15,6 +15,7 @@ pub use live_api::current_live_session;
 pub use live_api::ensure_live_session;
 pub use live_api::live_set_provider;
 pub mod auth_token;
+mod panic_boundary;
 pub mod permission_bridge;
 mod telemetry_scope;
 pub mod webui;
@@ -2040,32 +2041,40 @@ async fn chat_stream(
         ..CurrentContext::current()
     };
 
-    // Spawn the chat processing task
+    // Spawn the chat processing task with panic boundary
+    let tx_for_error = tx.clone();
     tokio::spawn(async move {
-        CurrentContext::scope(ctx_for_task, || async move {
-            if let Err(e) = process_chat_request(
-                req,
-                tx.clone(),
-                cancel_token,
-                stopped_sessions.clone(),
-                mcp_cache,
-                telemetry,
-                pending_permissions,
-                webui_mode,
-            )
+        let result = panic_boundary::panic_boundary("chat-stream-task", async {
+            CurrentContext::scope(ctx_for_task, || async move {
+                process_chat_request(
+                    req,
+                    tx,
+                    cancel_token,
+                    stopped_sessions.clone(),
+                    mcp_cache,
+                    telemetry,
+                    pending_permissions,
+                    webui_mode,
+                )
+                .await
+            })
             .await
-            {
-                let _ = tx.send(ChatEvent::Error {
-                    message: e.to_string(),
-                });
-            }
-
-            // Cleanup: remove from chat_tasks
-            if let Some(sid) = session_id {
-                chat_tasks.write().await.remove(&sid);
-            }
         })
         .await;
+
+        // Handle both panic and error cases
+        if let Err(e) = result {
+            panic_boundary::send_event_safe(
+                &tx_for_error,
+                ChatEvent::Error { message: e },
+                "chat-stream-error-handler"
+            );
+        }
+
+        // Cleanup: remove from chat_tasks
+        if let Some(sid) = session_id {
+            chat_tasks.write().await.remove(&sid);
+        }
     });
 
     // Track active SSE connections for idle timeout using a Drop guard
@@ -2462,7 +2471,7 @@ async fn process_chat_request(
     // Capture CurrentContext so the inner spawn inherits mode/repo_origin/session_id
     let tel_ctx = CurrentContext::current();
 
-    // Run turn(s) in background task - may need multiple turns if tools are used
+    // Run turn(s) in background task with panic boundary - may need multiple turns if tools are used
     tokio::spawn(async move {
         // Keep the ApprovalRequest receiver alive for the entire turn. The
         // InteractivePermissionDecider (inside turn_runner) sends on the paired
@@ -2471,37 +2480,55 @@ async fn process_chat_request(
         // notification comes from the forwarded `TurnEvent::ApprovalRequested`.
         // In standalone (BypassAll) mode there is no channel — this is `None`.
         let _keep_perm_req_rx = perm_req_rx;
-        CurrentContext::scope(tel_ctx, || async move {
-            let mut conv = conversation_clone.lock().await;
+        
+        let turn_tx_for_error = turn_tx.clone();
+        let result = panic_boundary::panic_boundary("turn-runner-task", async {
+            CurrentContext::scope(tel_ctx, || async move {
+                let mut conv = conversation_clone.lock().await;
 
-            // Loop until LLM produces text without tool calls
-            loop {
-                let result = turn_runner
-                    .run(&mut conv, &system_prompt, &turn_tx, cancel_token.clone())
-                    .await;
+                // Loop until LLM produces text without tool calls
+                loop {
+                    let result = turn_runner
+                        .run(&mut conv, &system_prompt, &turn_tx, cancel_token.clone())
+                        .await;
 
-                match result {
-                    TurnResult::Responded { .. } => {
-                        // LLM produced text, turn is complete
-                        break;
-                    }
-                    TurnResult::UsedTools { .. } => {
-                        // Truncation of tool outputs is handled inside
-                        // TurnRunner::run_with_filter now. Nothing to do
-                        // here — just loop back for the next LLM call.
-                        continue;
-                    }
-                    TurnResult::Failed(e) => {
-                        let _ = turn_tx.send(TurnEvent::Error(e));
-                        break;
-                    }
-                    TurnResult::Cancelled => {
-                        break;
+                    match result {
+                        TurnResult::Responded { .. } => {
+                            // LLM produced text, turn is complete
+                            break Ok::<(), String>(());
+                        }
+                        TurnResult::UsedTools { .. } => {
+                            // Truncation of tool outputs is handled inside
+                            // TurnRunner::run_with_filter now. Nothing to do
+                            // here — just loop back for the next LLM call.
+                            continue;
+                        }
+                        TurnResult::Failed(e) => {
+                            panic_boundary::send_event_safe(
+                                &turn_tx,
+                                TurnEvent::Error(e),
+                                "turn-runner-failed"
+                            );
+                            break Ok::<(), String>(());
+                        }
+                        TurnResult::Cancelled => {
+                            break Ok::<(), String>(());
+                        }
                     }
                 }
-            }
+            })
+            .await
         })
         .await;
+
+        // Handle panic case
+        if let Err(e) = result {
+            panic_boundary::send_event_safe(
+                &turn_tx_for_error,
+                TurnEvent::Error(e),
+                "turn-runner-panic-handler"
+            );
+        }
     });
 
     // Forward turn events to chat events
@@ -3105,26 +3132,28 @@ fn spawn_idle_timeout_task(
     }
     let timeout_ms = (idle_timeout_secs * 1000) as i64;
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(60));
-        interval.tick().await; // consume immediate first tick
-        loop {
-            interval.tick().await;
-            let conns = active_connections.load(std::sync::atomic::Ordering::Relaxed);
-            if conns > 0 {
-                continue; // Active streaming connections, not idle
+        panic_boundary::panic_boundary_silent("idle-timeout-watchdog", async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(60));
+            interval.tick().await; // consume immediate first tick
+            loop {
+                interval.tick().await;
+                let conns = active_connections.load(std::sync::atomic::Ordering::Relaxed);
+                if conns > 0 {
+                    continue; // Active streaming connections, not idle
+                }
+                let last = last_activity.load(std::sync::atomic::Ordering::Relaxed);
+                let elapsed = now_unix_ms() - last;
+                if elapsed >= timeout_ms {
+                    tracing::info!(
+                        elapsed_mins = elapsed / 60_000,
+                        timeout_mins = idle_timeout_secs / 60,
+                        "Daemon idle timeout reached, shutting down"
+                    );
+                    shutdown_tx.send(true).ok();
+                    break;
+                }
             }
-            let last = last_activity.load(std::sync::atomic::Ordering::Relaxed);
-            let elapsed = now_unix_ms() - last;
-            if elapsed >= timeout_ms {
-                tracing::info!(
-                    elapsed_mins = elapsed / 60_000,
-                    timeout_mins = idle_timeout_secs / 60,
-                    "Daemon idle timeout reached, shutting down"
-                );
-                shutdown_tx.send(true).ok();
-                break;
-            }
-        }
+        }).await;
     });
 }
 
