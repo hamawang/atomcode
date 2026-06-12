@@ -529,44 +529,55 @@ impl<W: Write + Send> RetainedRenderer<W> {
         let left = parts.join(" · ");
         let max = rule_width.max(1);
 
-        if let Some((raw_hint, severity)) = status.hint.as_ref() {
+        // 右侧布局：hint 居最右（优先级最高），宠物徽章紧邻其左；
+        // 两者宽度都计入预留。剩余宽度足够时 hint 与 pet 共存（孵化后徽章常驻，
+        // 不再被任意 hint 互斥挤掉）；宽度不足以同时容纳时，hint 优先、pet 让位隐藏。
+        // 每段都带 1 列前导空格作为与左侧/彼此的间隔，总宽不超 max。
+
+        // hint 段（含前导空格）。
+        let hint_seg = status.hint.as_ref().and_then(|(raw_hint, severity)| {
             let hint = scrub_controls(raw_hint);
-            let hint_w = crate::width::display_width(&hint);
-            let hint_style = match severity {
-                crate::render::HintSeverity::Warning => error,
+            let style = match severity {
+                crate::render::HintSeverity::Warning => error.clone(),
                 crate::render::HintSeverity::Info => secondary.clone(),
             };
-            if hint_w + 1 < max {
-                let left_budget = max - hint_w - 1;
-                let left_truncated = crate::width::truncate_to_width(&left, left_budget);
-                let left_w = crate::width::display_width(&left_truncated);
-                let pad_w = max - left_w - hint_w;
-                push_str_cells(&mut row, &left_truncated, &secondary);
-                push_str_cells(&mut row, &" ".repeat(pad_w), &pad);
-                push_str_cells(&mut row, &hint, &hint_style);
-            } else {
-                let truncated = crate::width::truncate_to_width(&left, max);
-                push_str_cells(&mut row, &truncated, &secondary);
-            }
-        } else if let Some(pet) = &status.pet {
-            // 宠物徽章（最右侧，空间不足则跳过，hint 优先）
+            let w = crate::width::display_width(&hint) + 1; // +1 前导空格
+            (w < max).then_some((hint, style, w))
+        });
+        let hint_w = hint_seg.as_ref().map(|(_, _, w)| *w).unwrap_or(0);
+
+        // pet 段（含前导空格）：仅在 hint 占用之外仍放得下时保留。
+        let pet_seg = status.pet.as_ref().and_then(|pet| {
             let badge = format!("{} {} {}", pet.face, pet.name, pet.mood);
-            let badge_w = crate::width::display_width(&badge);
-            let left_w = crate::width::display_width(&left);
-            // 左侧 + 1 空格 + 徽章 不超出 max 时才渲染
-            if left_w + 1 + badge_w <= max {
-                let pad_w = max - left_w - badge_w;
-                let brand = self.style_for(Role::Brand);
-                push_str_cells(&mut row, &left, &secondary);
-                push_str_cells(&mut row, &" ".repeat(pad_w), &pad);
-                push_str_cells(&mut row, &badge, &brand);
-            } else {
-                let truncated = crate::width::truncate_to_width(&left, max);
-                push_str_cells(&mut row, &truncated, &secondary);
-            }
-        } else {
+            let brand = self.style_for(Role::Brand);
+            let w = crate::width::display_width(&badge) + 1; // +1 前导空格
+            // 左侧至少留 0 宽即可（left 可被截断），但 hint + pet 不得超 max。
+            (hint_w + w < max).then_some((badge, brand, w))
+        });
+        let pet_w = pet_seg.as_ref().map(|(_, _, w)| *w).unwrap_or(0);
+
+        let right_w = hint_w + pet_w;
+        if right_w == 0 {
+            // 无 hint 无 pet：仅左侧。
             let truncated = crate::width::truncate_to_width(&left, max);
             push_str_cells(&mut row, &truncated, &secondary);
+        } else {
+            // 左侧预算 = max - 右侧总宽；左侧截断后用空格填到右侧片段前。
+            let left_budget = max - right_w;
+            let left_truncated = crate::width::truncate_to_width(&left, left_budget);
+            let left_w = crate::width::display_width(&left_truncated);
+            let pad_w = max - left_w - right_w;
+            push_str_cells(&mut row, &left_truncated, &secondary);
+            push_str_cells(&mut row, &" ".repeat(pad_w), &pad);
+            // pet 段在左、hint 段在右；各自前导空格已计入宽度。
+            if let Some((badge, brand, _)) = pet_seg {
+                push_str_cells(&mut row, " ", &pad);
+                push_str_cells(&mut row, &badge, &brand);
+            }
+            if let Some((hint, style, _)) = hint_seg {
+                push_str_cells(&mut row, " ", &pad);
+                push_str_cells(&mut row, &hint, &style);
+            }
         }
         row
     }
@@ -646,7 +657,8 @@ impl<W: Write + Send> RetainedRenderer<W> {
         let menu_rows = menu_items.len().min(4);
         let has_status = !self.status.model.is_empty()
             || !self.status.cwd.is_empty()
-            || self.status.hint.is_some();
+            || self.status.hint.is_some()
+            || self.status.pet.is_some();
         let status_rows = if has_status { 1 } else { 0 };
         let total_rows = 1 + middle_rows + 1 + menu_rows + status_rows;
         let footer_top = h.saturating_sub(total_rows);
@@ -742,7 +754,8 @@ impl<W: Write + Send> RetainedRenderer<W> {
             .unwrap_or(0);
         let has_status = !self.status.model.is_empty()
             || !self.status.cwd.is_empty()
-            || self.status.hint.is_some();
+            || self.status.hint.is_some()
+            || self.status.pet.is_some();
         let status_rows = if has_status { 1 } else { 0 };
         // 1 top rule + middle + 1 bot rule + menu + status.
         // (Spinner used to reserve a row here but now lives in body as
@@ -2104,7 +2117,8 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
             }
             let has_status = !self.status.model.is_empty()
                 || !self.status.cwd.is_empty()
-                || self.status.hint.is_some();
+                || self.status.hint.is_some()
+                || self.status.pet.is_some();
             let middle_rows = footer_rows.saturating_sub(
                 1 /* spinner */
                 + 1 /* top rule */
@@ -2380,6 +2394,51 @@ mod tests {
         // 过滤 continuation cell（width==0）再收集，宽字符不插入额外空格
         let visible: String = row.iter().filter(|c| c.width > 0).map(|c| c.ch).collect();
         assert!(visible.contains("喵喵"), "pet name missing: {visible}");
+    }
+
+    #[test]
+    fn build_status_row_keeps_pet_badge_alongside_hint() {
+        let (r, _counter) = new_counting(80, 24);
+        let status = StatusLine {
+            hint: Some(("Esc 取消".into(), crate::render::HintSeverity::Info)),
+            pet: Some(crate::pet::PetView {
+                face: "(=^·^=)".into(),
+                name: "喵喵".into(),
+                mood: '♥',
+                shiny: false,
+            }),
+            ..status_basic()
+        };
+        let row = r.build_status_row(&status, 70);
+        let visible: String = row.iter().filter(|c| c.width > 0).map(|c| c.ch).collect();
+        // 宽度充足时，hint 文案与宠物名应共存。
+        assert!(visible.contains("喵喵"), "pet name missing: {visible}");
+        assert!(visible.contains("Esc 取消"), "hint missing: {visible}");
+        // 总宽不超 rule_width。
+        let total_w: usize = row.iter().map(|c| c.width as usize).sum();
+        assert!(total_w <= 70 + PAD_COL, "row over width: {total_w}");
+    }
+
+    #[test]
+    fn build_status_row_hint_wins_when_too_narrow() {
+        let (r, _counter) = new_counting(80, 24);
+        let status = StatusLine {
+            hint: Some(("Esc 取消".into(), crate::render::HintSeverity::Warning)),
+            pet: Some(crate::pet::PetView {
+                face: "(=^·^=)".into(),
+                name: "喵喵".into(),
+                mood: '♥',
+                shiny: false,
+            }),
+            ..status_basic()
+        };
+        // 宽度只够放 hint、放不下 hint + pet 时，pet 让位、hint 仍在。
+        let row = r.build_status_row(&status, 18);
+        let visible: String = row.iter().filter(|c| c.width > 0).map(|c| c.ch).collect();
+        assert!(visible.contains("取消"), "hint should win: {visible}");
+        assert!(!visible.contains("喵喵"), "pet should yield: {visible}");
+        let total_w: usize = row.iter().map(|c| c.width as usize).sum();
+        assert!(total_w <= 18 + PAD_COL, "row over width: {total_w}");
     }
 
     /// Keystroke steady-state: only the middle row's last cell
