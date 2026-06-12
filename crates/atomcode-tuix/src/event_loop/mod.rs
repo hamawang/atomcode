@@ -2918,9 +2918,12 @@ fn spawn_pet_remark(
     let name = pet.display_name().to_string();
     let glyph = pet.identity.species.glyph();
     tokio::spawn(async move {
-        let text = atomcode_core::pet::soul::generate_remark(provider.as_ref(), &id, &name, event).await;
-        // 满了就丢弃：宠物冒泡永不阻塞、永不积压。
-        let _ = tx.try_send(format!("{glyph} {text}"));
+        // 给 provider 调用加 10s 超时：网络挂起时不让 detached 任务无限存活、
+        // 持有 Arc + sender。超时则直接丢弃（满了/超时都丢，永不阻塞主流程）。
+        let fut = atomcode_core::pet::soul::generate_remark(provider.as_ref(), &id, &name, event);
+        if let Ok(text) = tokio::time::timeout(std::time::Duration::from_secs(10), fut).await {
+            let _ = tx.try_send(format!("{glyph} {text}"));
+        }
     });
 }
 
@@ -2931,13 +2934,15 @@ fn unix_now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// 用纳秒时间派生 [0,1) 伪随机，免引 rand。
+/// 用纳秒时间做种子、过 Mulberry32 派生 [0,1) 伪随机，免引 rand。
+/// 比旧的 `subsec_nanos() % 1000` 分辨率更高（全 u32 域），且位混合能打散
+/// 平台时钟低位可能的聚集偏差。仍是近似随机，用于概率门控足矣。
 fn pet_roll() -> f64 {
-    let nanos = std::time::SystemTime::now()
+    let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
-    (nanos % 1000) as f64 / 1000.0
+    atomcode_core::pet::rng::Mulberry32::new(seed).next_f64()
 }
 
 fn handle_agent_event(
