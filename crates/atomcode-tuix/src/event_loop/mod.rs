@@ -2810,6 +2810,49 @@ pub(super) fn handle_upgrade_event(
     renderer.flush();
 }
 
+/// 根据事件和节流规则决定是否让宠物冒一句话，若决定则渲染并刷新。
+fn maybe_pet_remark(
+    state: &mut UiState,
+    ctx: &LoopCtx,
+    renderer: &mut dyn Renderer,
+    event: atomcode_core::pet::PetEvent,
+) {
+    let Some(pet) = state.pet.as_mut() else { return };
+    if pet.state.hidden || !pet.state.hatched {
+        return;
+    }
+    let now = unix_now_secs();
+    let cooldown = ctx.config.pet.cooldown_secs;
+    let roll = pet_roll();
+    let prob = crate::pet::event_probability(event);
+    if !crate::pet::remark_allowed(pet.state.muted, pet.state.last_remark_at, now, cooldown, roll, prob) {
+        return;
+    }
+    let line = atomcode_core::pet::soul::fallback_remark(&pet.identity, event);
+    let glyph = pet.identity.species.glyph();
+    let text = format!("{glyph} {line}");
+    pet.state.last_remark_at = now;
+    pet.save();
+    renderer.render(UiLine::CommandOutput(text));
+    renderer.flush();
+}
+
+fn unix_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 用纳秒时间派生 [0,1) 伪随机，免引 rand。
+fn pet_roll() -> f64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    (nanos % 1000) as f64 / 1000.0
+}
+
 fn handle_agent_event(
     ev: AgentEvent,
     state: &mut UiState,
@@ -3053,6 +3096,7 @@ fn handle_agent_event(
             renderer.render(UiLine::TurnSeparator { label });
             renderer.flush();
             state.on_turn_complete();
+            maybe_pet_remark(state, ctx, renderer, atomcode_core::pet::PetEvent::TurnComplete);
 
             // Reset the think stripper between turns. If the previous turn
             // left an unclosed `<think>` in flight (cancelled mid-stream,
@@ -3150,6 +3194,7 @@ fn handle_agent_event(
             fixissue_pending.take();
             fixissue_buffer.clear();
             state.on_error();
+            maybe_pet_remark(state, ctx, renderer, atomcode_core::pet::PetEvent::ToolError);
             // Same reset rationale as TurnComplete / TurnCancelled — an
             // aborted turn is another way to leave `<think>` half-open.
             think.reset();

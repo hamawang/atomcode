@@ -59,6 +59,33 @@ pub fn should_remark(
     roll < event_prob
 }
 
+/// 综合判定是否冒泡：静音直接否，否则走节流。
+pub fn remark_allowed(
+    muted: bool,
+    last_remark_at: i64,
+    now: i64,
+    cooldown_secs: u64,
+    roll: f64,
+    event_prob: f64,
+) -> bool {
+    if muted {
+        return false;
+    }
+    should_remark(last_remark_at, now, cooldown_secs, roll, event_prob)
+}
+
+/// 各事件的冒泡基础概率。
+pub fn event_probability(event: atomcode_core::pet::PetEvent) -> f64 {
+    use atomcode_core::pet::PetEvent::*;
+    match event {
+        Hatch => 1.0,
+        Petted => 1.0,
+        ToolError => 0.6,
+        TurnComplete => 0.3,
+        Milestone => 0.5,
+    }
+}
+
 /// 帧索引推进（空帧安全）。
 pub fn advance_frame(cur: usize, len: usize) -> usize {
     if len == 0 {
@@ -167,6 +194,12 @@ mod tests {
         let f = select_face(Species::Turtle, 1, true);
         let frames = Species::Turtle.idle_frames();
         assert_eq!(f, frames[1 % frames.len()]);
+    }
+
+    #[test]
+    fn muted_pet_never_remarks() {
+        assert!(!remark_allowed(true, 0, 100, 180, 0.0, 1.0));
+        assert!(remark_allowed(false, 0, 100, 180, 0.0, 1.0));
     }
 
     #[test]
