@@ -3485,6 +3485,9 @@ fn draw_spinner_now(
     menu_selected: usize,
 ) {
     let frame = state.tick_spinner();
+    // 随每次 spinner tick（流式期间约 100ms）推进宠物空闲动画帧；
+    // Idle 期间不调本函数、宠物静止可接受。
+    state.tick_pet();
     let label = format_spinner_label(state, queue_len);
     let status = build_status(state, ctx);
     let menu = build_menu_items(&buf.text, &ctx.commands, &ctx.custom_commands, Some(&ctx.skill_registry)).map(|items| {

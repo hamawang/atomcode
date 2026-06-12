@@ -416,6 +416,62 @@ mod tests {
         assert_eq!(s.phase, UiPhase::Idle);
     }
 
+    /// 构造一个带已孵化宠物的 UiState（宠物状态写到临时文件路径）。
+    fn state_with_hatched_pet() -> (UiState, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut pet = atomcode_core::pet::Pet::load_or_init(Some("test-user"), path);
+        pet.state.hatched = true;
+        let mut s = UiState::with_unicode(true);
+        s.pet = Some(pet);
+        (s, dir)
+    }
+
+    #[test]
+    fn tick_pet_advances_pet_frame() {
+        let (mut s, _dir) = state_with_hatched_pet();
+        let frames_len = s
+            .pet
+            .as_ref()
+            .unwrap()
+            .identity
+            .species
+            .idle_frames()
+            .len();
+        assert!(frames_len > 0, "测试物种应至少有一帧");
+        // 连续 tick N 次，pet_frame 应按取模推进（验证 tick_pet 真正被驱动后改变帧）。
+        for n in 1..=(frames_len * 2 + 1) {
+            s.tick_pet();
+            assert_eq!(
+                s.pet_frame,
+                n % frames_len,
+                "第 {n} 次 tick 后 pet_frame 不符"
+            );
+        }
+    }
+
+    #[test]
+    fn pet_view_none_when_not_hatched() {
+        let (mut s, _dir) = state_with_hatched_pet();
+        s.pet.as_mut().unwrap().state.hatched = false;
+        assert!(s.pet_view().is_none(), "未孵化应返回 None");
+    }
+
+    #[test]
+    fn pet_view_none_when_hidden() {
+        let (mut s, _dir) = state_with_hatched_pet();
+        s.pet.as_mut().unwrap().state.hidden = true;
+        assert!(s.pet_view().is_none(), "隐藏应返回 None");
+    }
+
+    #[test]
+    fn pet_view_some_with_correct_name_when_hatched() {
+        let (s, _dir) = state_with_hatched_pet();
+        let expected = s.pet.as_ref().unwrap().display_name().to_string();
+        let view = s.pet_view().expect("孵化且可见时应返回 Some");
+        assert_eq!(view.name, expected);
+    }
+
     #[test]
     fn submit_transitions_to_streaming() {
         let mut s = UiState::new();
