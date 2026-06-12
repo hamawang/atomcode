@@ -6,6 +6,7 @@
 pub mod identity;
 pub mod rng;
 pub mod species;
+pub mod state;
 pub mod stats;
 
 /// 拼到用户标识后的固定种子串，保证「同一个你 = 同一只宠物」。
@@ -13,4 +14,5 @@ pub const SEED_SUFFIX: &str = "atomcode-pet-2026";
 
 pub use identity::PetIdentity;
 pub use species::Species;
+pub use state::PetState;
 pub use stats::{Rarity, Stats};
