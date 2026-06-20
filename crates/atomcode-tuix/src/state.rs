@@ -637,8 +637,14 @@ impl UiState {
     }
 
     pub fn on_tool_call_streaming(&mut self, name: &str) {
-        self.spinner_label = format!("Preparing {}", name);
-        if self.active_tool_batches.is_empty() {
+        let new_label = format!("Preparing {}", name);
+        let label_changed = self.spinner_label != new_label;
+        self.spinner_label = new_label;
+        // Only reset the phase clock when the label actually changes (e.g. the
+        // first streaming chunk for a new tool). Consecutive streaming chunks for
+        // the same tool keep the clock ticking so the spinner accumulates elapsed
+        // time instead of bouncing 0→~30ms→0 on every chunk (~30ms apart).
+        if self.active_tool_batches.is_empty() && label_changed {
             self.phase_started_at = Some(std::time::Instant::now());
         }
     }
@@ -1143,8 +1149,9 @@ mod tests {
     }
 
     #[test]
-    fn standalone_tool_event_resets_phase_clock() {
-        // No active batch → a single tool call anchors a fresh clock (unchanged).
+    fn standalone_tool_streaming_resets_phase_clock_on_new_name() {
+        // No active batch → the FIRST streaming chunk for a new tool name
+        // resets the clock (new phase begins).
         let mut s = UiState::new();
         s.on_submit();
         let before = s.phase_started_at.unwrap();
@@ -1152,7 +1159,32 @@ mod tests {
         s.on_tool_call_streaming("Bash(x)");
         assert!(
             s.phase_started_at.unwrap() > before,
-            "standalone tool event must reset the clock"
+            "first streaming chunk for a new tool must reset the clock"
+        );
+    }
+
+    #[test]
+    fn standalone_tool_streaming_keeps_clock_on_same_name() {
+        // Regression: consecutive ToolCallStreaming chunks for the SAME tool
+        // must NOT reset the phase clock. The model streams tool_call arguments
+        // one chunk at a time (~30ms apart); resetting on every chunk made the
+        // spinner bounce 0→~30ms→0 (the "Preparing … · 0ms" flicker bug).
+        let mut s = UiState::new();
+        s.on_submit();
+        s.on_tool_call_streaming("WriteFile");
+        let anchor = s.phase_started_at.unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        s.on_tool_call_streaming("WriteFile");
+        assert_eq!(
+            s.phase_started_at, Some(anchor),
+            "repeated streaming chunks for the same tool must not reset the clock"
+        );
+        // A different tool name DOES reset (genuine new phase).
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        s.on_tool_call_streaming("ReadFile");
+        assert!(
+            s.phase_started_at.unwrap() > anchor,
+            "streaming a different tool name must reset the clock"
         );
     }
 
