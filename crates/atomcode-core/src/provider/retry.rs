@@ -60,24 +60,32 @@ fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
-/// Compute exponential backoff delay with ±25% deterministic jitter.
+/// Compute exponential backoff with deterministic ±25% jitter.
+///
+/// Uses attempt number and policy as seed for a deterministic pseudo-random
+/// jitter, making the function testable and reproducible.
 fn compute_backoff(attempt: u32, policy: &RetryPolicy) -> Duration {
+    if attempt == 0 {
+        return Duration::ZERO;
+    }
+
     let exp = policy
         .base_delay
-        .saturating_mul(1u32 << attempt.saturating_sub(1).min(16));
+        .saturating_mul(1u32 << (attempt.saturating_sub(1)).min(16));
     let capped = exp.min(policy.max_delay);
 
-    // Deterministic pseudo-jitter from wall-clock nanos: ±25% of capped.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let range = (capped.as_millis() / 2) as u64; // total ±25% = 50% range
-    let jitter_ms = if range > 0 { (nanos as u64) % range } else { 0 };
-    let jitter = Duration::from_millis(jitter_ms);
-    // Center on capped: actual = capped - range/2 + jitter_in_[0, range]
-    let floor = capped.saturating_sub(Duration::from_millis(range / 2));
-    floor + jitter
+    let jitter_range_ms = (capped.as_millis() / 2).max(2) as u64;
+
+    let jitter_seed = (attempt as u64)
+        .wrapping_mul(2654435761)
+        .wrapping_add((policy.base_delay.as_nanos() as u64) & 0xFFFF_FFFF);
+    let jitter_offset_ms = jitter_seed % jitter_range_ms;
+
+    let base_ms = capped.as_millis() as u64;
+    let min_delay = base_ms.saturating_sub(jitter_range_ms / 2);
+    let delay_ms = min_delay.saturating_add(jitter_offset_ms);
+
+    Duration::from_millis(delay_ms)
 }
 
 /// Read a 429 response body to decide whether retrying is futile. A
@@ -132,6 +140,11 @@ pub async fn send_with_retry(
     let (client, built) = builder.build_split();
     let req = built?;
     let mut last_err: Option<reqwest::Error> = None;
+    if policy.max_attempts == 0 {
+        return Err(reqwest::Error::from(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        ));
+    }
     for attempt in 1..=policy.max_attempts {
         // `Request::try_clone` returns None only for stream bodies
         // (our callers use `.json(...)` → Bytes, never streams). If
@@ -206,7 +219,13 @@ where
     F: FnMut() -> reqwest::RequestBuilder,
 {
     let mut last_err: Option<reqwest::Error> = None;
+    if policy.max_attempts == 0 {
+        return Err(reqwest::Error::from(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        ));
+    }
     for attempt in 1..=policy.max_attempts {
+
         let builder = builder_factory();
         let (client, built) = builder.build_split();
         let req = match built {
@@ -262,6 +281,11 @@ pub fn send_with_retry_blocking(
     let (client, built) = builder.build_split();
     let req = built?;
     let mut last_err: Option<reqwest::Error> = None;
+    if policy.max_attempts == 0 {
+        return Err(reqwest::Error::from(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        ));
+    }
     for attempt in 1..=policy.max_attempts {
         let this_req = match req.try_clone() {
             Some(c) => c,
@@ -395,6 +419,31 @@ mod tests {
             .timeout(Duration::from_secs(2))
             .build()
             .unwrap()
+
+    #[test]
+    fn backoff_handles_zero_attempt() {
+        let policy = RetryPolicy::default_policy();
+        let d = compute_backoff(0, &policy);
+        assert_eq!(d, Duration::ZERO, "attempt=0 should return ZERO");
+    }
+
+    #[test]
+    fn backoff_handles_max_attempts_overflow() {
+        let policy = RetryPolicy::default_policy();
+        let d = compute_backoff(u32::MAX, &policy);
+        assert!(d <= policy.max_delay, "should be capped at max_delay");
+    }
+
+    #[test]
+    fn backoff_handles_zero_base_delay() {
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::ZERO,
+            max_delay: Duration::from_secs(1),
+        };
+        let d = compute_backoff(3, &policy);
+        assert!(d <= Duration::from_secs(1));
+    }
     }
 
     #[tokio::test]
