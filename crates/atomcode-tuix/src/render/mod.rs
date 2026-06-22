@@ -259,6 +259,13 @@ pub trait Renderer: Send {
     /// frame inside it). Default no-op. Must be paired with `begin_sync()`.
     fn end_sync(&mut self) {}
 
+    /// Suppress automatic clipboard copy during history replay so that
+    /// `/resume`, `/undo` and `atomcode -c` don't overwrite the user's
+    /// clipboard or inject stale "Copied" hints into the replay output
+    /// (issue #699). Default no-op — only the retained renderer implements
+    /// this.
+    fn set_suppress_auto_copy(&mut self, _suppress: bool) {}
+
     /// Hand the terminal off to a non-TUI child process (blocking OAuth
     /// flow, `/shell`, etc.): disable raw mode + bracketed paste, finish
     /// any pending writes. After this returns, the child is free to use
@@ -453,13 +460,6 @@ pub struct StatusLine {
     /// Current reasoning_effort for the active provider's model.
     /// None = not set (API uses its own default). Cycled via Ctrl+T.
     pub reasoning_effort: Option<String>,
-    /// When an autonomous `/goal` loop is active, this carries a compact
-    /// progress label like `"◎ /goal (round 3, 1m 42s)"`. Rendered in
-    /// the status row between the left info and the right-aligned hint.
-    pub goal_indicator: Option<String>,
-    /// Whether the active model supports vision. When true the status
-    /// bar appends a  glyph after the model name.
-    pub vision: bool,
     /// When an autonomous `/goal` loop is active, this carries its live status
     /// for the DEDICATED footer goal row (its own full-width line above the
     /// status row). `None` ⇒ no goal running, row omitted. Previously this was

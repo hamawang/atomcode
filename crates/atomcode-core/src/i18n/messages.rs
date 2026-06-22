@@ -134,15 +134,10 @@ pub enum Msg<'a> {
     /// user to fall back on the `/paste` slash command, which works
     /// in every terminal regardless of host keybinds.
     StatusClipboardImageHintSlash,
-    /// macOS variant: "Image in clipboard · ⌘V to paste". Uses the ⌘
-    /// symbol because Ctrl+V is rarely the chord macOS users reach for.
-    StatusClipboardImageHintMac,
     /// Lowest-priority status-row fallback: nudge the user toward the
     /// `/webui` command (browser UI) when no higher-priority hint
     /// (warnings / usage / upgrade) is competing for the slot.
     StatusWebuiHint,
-    /// Status bar vision indicator for non-Nerd-Font terminals.
-    StatusVisionIndicator,
 
     // ── /status command body ──
     StatusBody { model: &'a str, dir: &'a str, config: &'a str, tokens: usize },
@@ -614,6 +609,8 @@ pub enum Msg<'a> {
     CopyBadIndex { count: usize },
     /// `/copy`: the clipboard write failed (no arboard backend — headless/SSH).
     CopyFailed,
+    /// Hint shown after a code block is auto-copied to clipboard (issue #699).
+    CodeBlockCopied,
     /// Description for the `/guide` slash command — asks atomcode-guide a question.
     CmdDescGuide,
     /// Description for the `/view` slash command — opens an overlay modal showing file content.
