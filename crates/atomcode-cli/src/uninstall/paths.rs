@@ -1,4 +1,4 @@
-//! Install-location detection mirroring scripts/install.sh and install.ps1.
+//! Install-location detection mirroring scripts/install.sh, install.ps1, and install.nu.
 
 // `Path` only appears in `unix_rc_paths_for_home`, which is gated to
 // `cfg(unix)` for the production path and `cfg(all(not(unix), test))`
@@ -75,7 +75,7 @@ pub fn unix_rc_paths_for_home(home: &Path) -> UnixRcPaths {
     }
 }
 
-/// Default Windows install-dir candidates (matches install.ps1).
+/// Default Windows install-dir candidates (matches install.ps1 / install.nu).
 #[cfg(windows)]
 pub fn windows_install_dir_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();

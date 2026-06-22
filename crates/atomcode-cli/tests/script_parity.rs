@@ -1,10 +1,15 @@
-//! CI gate: scripts/uninstall.{sh,ps1} hardcode a path manifest that MUST
+//! CI gate: scripts/uninstall.{sh,ps1,nu} hardcode a path manifest that MUST
 //! match crates/atomcode-cli/src/uninstall/paths.rs::uninstall_manifest().
 //! Any drift breaks symmetry between the subcommand and fallback scripts.
 
 use atomcode::uninstall::paths::uninstall_manifest;
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
+
+/// Find `nu` on PATH (used when checking the Nushell uninstall script).
+fn find_nu() -> Option<std::path::PathBuf> {
+    which::which("nu").ok()
+}
 
 fn parse_kv(output: &str) -> HashMap<String, HashSet<String>> {
     let mut out = HashMap::new();
@@ -41,8 +46,8 @@ fn rust_manifest_as_kv() -> HashMap<String, HashSet<String>> {
 
 fn workspace_root() -> std::path::PathBuf {
     let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop(); // crates/atomcode-cli → crates
-    p.pop(); // crates → workspace root
+    p.pop(); // crates/atomcode-cli -> crates
+    p.pop(); // crates -> workspace root
     p
 }
 
@@ -96,5 +101,33 @@ fn powershell_script_matches_rust() {
         parse_kv(&stdout),
         rust_manifest_as_kv(),
         "scripts/uninstall.ps1 manifest drift detected"
+    );
+}
+
+#[test]
+fn nushell_script_matches_rust() {
+    let script = workspace_root().join("scripts/uninstall.nu");
+    let nu = match find_nu() {
+        Some(p) => p,
+        None => {
+            eprintln!("skipping: no nu on PATH");
+            return;
+        }
+    };
+    let out = Command::new(nu)
+        .arg(&script)
+        .arg("--print-manifest")
+        .output()
+        .expect("run uninstall.nu --print-manifest");
+    assert!(
+        out.status.success(),
+        "uninstall.nu failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        parse_kv(&stdout),
+        rust_manifest_as_kv(),
+        "scripts/uninstall.nu manifest drift detected"
     );
 }

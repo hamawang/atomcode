@@ -1,6 +1,6 @@
 use std::path::Path;
 
-/// Parsed state from the `pending_invite` file written by install.sh / install.ps1.
+/// Parsed state from the `pending_invite` file written by install.sh / install.ps1 / install.nu.
 #[derive(Debug, Clone)]
 pub struct PendingInvite {
     pub invite_code: String,

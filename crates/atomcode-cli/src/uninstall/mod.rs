@@ -1,5 +1,5 @@
 //! Uninstall flow shared between the `atomcode uninstall` subcommand
-//! and `scripts/uninstall.sh` / `uninstall.ps1`.
+//! and `scripts/uninstall.sh` / `uninstall.ps1` / `uninstall.nu`.
 //!
 //! Spec: docs/superpowers/specs/2026-05-08-uninstall-design.md
 

@@ -28,6 +28,34 @@ script_type = "shell"
 enabled = true
 timeout_secs = 2
 
+# Nushell Hook 示例
+# [[hooks]]
+# name = "log-tool-calls-nu"
+# description = "用 Nushell 记录所有工具调用到日志文件"
+# trigger = "post_tool"
+# script = "log_tool_calls.nu"
+# script_type = "shell"
+# enabled = true
+# timeout_secs = 2
+
+# [[hooks]]
+# name = "auto-commit-nu"
+# description = "用 Nushell 每 5 轮对话后自动提交代码"
+# trigger = "post_turn"
+# script = "auto_commit.nu"
+# script_type = "shell"
+# enabled = false
+# timeout_secs = 5
+
+# [[hooks]]
+# name = "code-review-nu"
+# description = "用 Nushell 编辑后提示代码质量检查"
+# trigger = "post_tool"
+# script = "code_review.nu"
+# script_type = "shell"
+# enabled = true
+# timeout_secs = 2
+
 # Python Hook 示例
 # [[hooks]]
 # name = "my-python-hook"
