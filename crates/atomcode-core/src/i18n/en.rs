@@ -133,12 +133,8 @@ pub(super) fn en(msg: Msg<'_>) -> Cow<'static, str> {
             "Image in clipboard · ctrl+v to paste".into(),
         Msg::StatusClipboardImageHintSlash =>
             "Image in clipboard · /paste".into(),
-        Msg::StatusClipboardImageHintMac =>
-            "Image in clipboard · ⌘+v to paste".into(),
         Msg::StatusWebuiHint =>
             "Tips: Use /webui to open AtomCode in your browser".into(),
-        Msg::StatusVisionIndicator =>
-            "[Vision]".into(),
 
         // ── /status command body ──
         Msg::StatusBody { model, dir, config, tokens } =>
@@ -821,6 +817,7 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
         Msg::CopyNoCodeBlock => "No code block in the last reply to copy".into(),
         Msg::CopyBadIndex { count } => format!("No such code block — the last reply has {count} (use /copy N, 1..={count})").into(),
         Msg::CopyFailed => "Clipboard unavailable — could not copy".into(),
+        Msg::CodeBlockCopied => "📋 Copied code block to clipboard".into(),
         Msg::CmdDescGuide => "Ask atomcode-guide how to use".into(),
         Msg::CmdDescView => "View file content in an overlay modal".into(),
         Msg::ViewUsage => "Usage: /view <filepath>".into(),
