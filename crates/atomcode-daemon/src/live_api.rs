@@ -707,6 +707,7 @@ impl KernelTurnExecutor {
             model: p.model.clone(),
             working_dir: self.working_dir.clone(),
             context_window: p.context_window as u32,
+            max_tokens: p.max_tokens.map(|m| m as u32),
             mcp: true,
             telemetry: Some(self.telemetry.clone()),
             reasoning_history: p.reasoning_history.clone(),
@@ -1039,6 +1040,7 @@ pub(crate) fn chat_bridge_config(
         model: p.map(|p| p.model.clone()).unwrap_or_default(),
         working_dir: working_dir.to_path_buf(),
         context_window: p.map(|p| p.context_window as u32).unwrap_or(128_000),
+        max_tokens: p.and_then(|p| p.max_tokens).map(|m| m as u32),
         mcp: true,
         telemetry: Some(telemetry),
         reasoning_history: p.and_then(|p| p.reasoning_history.clone()),
@@ -1518,6 +1520,15 @@ pub(crate) async fn live_message(
     });
     atomcode_core::ctrace!("LIVE", "live_message send_input accepted={}", ok);
     Json(serde_json::json!({ "accepted": ok }))
+}
+
+/// POST /live/stop — cancel the turn shared by the TUI and synchronized webui tabs.
+pub(crate) async fn live_stop() -> impl IntoResponse {
+    let accepted = match current_live_session() {
+        Some(session) => session.cancel_current_turn().await,
+        None => false,
+    };
+    Json(serde_json::json!({ "accepted": accepted }))
 }
 
 #[derive(serde::Deserialize)]
