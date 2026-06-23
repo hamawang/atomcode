@@ -79,6 +79,19 @@ fn try_paste_clipboard_image() -> Option<(ImagePart, u64)> {
     // those shapes from the clipboard ourselves.
     let mut clipboard = arboard::Clipboard::new().ok()?;
 
+    // Tier 0 (macOS only): file URL first. Finder Cmd+C puts both a
+    // low-res thumbnail (arboard sees it as RGBA pixels) and the real
+    // file path (public.file-url) on the pasteboard. Check file-url
+    // first so we read the original file instead of a tiny icon.
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(path) = read_macos_clipboard_file_url() {
+            if let Some(result) = try_attach_image_from_path(&path) {
+                return Some(result);
+            }
+        }
+    }
+
     // Tier 1: raw bytes (NSPasteboardTypePNG / TIFF / NSImage).
     //   Sources: Cmd+Shift+Ctrl+4 screenshot, Preview "Copy", browser
     //   "Copy image", any app's Edit-menu Copy on a bitmap. arboard's
@@ -112,18 +125,8 @@ fn try_paste_clipboard_image() -> Option<(ImagePart, u64)> {
         }
     }
 
-    // Tier 3 (macOS only): read NSPasteboard's `public.file-url` type
-    // directly. This is the case Finder `Cmd+C` on an image file
-    // produces — there are NO image bytes and the text type is
-    // typically NOT auto-populated. iTerm2's Cmd+V handles this by
-    // querying the file-URL type and writing the temp path to the
-    // PTY; we read the same type via AppKit so Ctrl+V matches.
-    #[cfg(target_os = "macos")]
-    if let Some(path) = read_macos_clipboard_file_url() {
-        if let Some(result) = try_attach_image_from_path(&path) {
-            return Some(result);
-        }
-    }
+    // Tier 3 (macOS) was moved to Tier 0 above so file paths are always
+    // checked before pixel data, preventing Finder low-res thumbnails.
 
     None
 }
@@ -161,7 +164,54 @@ fn read_macos_clipboard_file_url() -> Option<String> {
     let raw = unsafe { pb.stringForType(NSPasteboardTypeFileURL) }?.to_string();
     let stripped = raw.strip_prefix("file://").unwrap_or(&raw);
     let decoded = urlencoding::decode(stripped).ok()?;
-    Some(decoded.into_owned())
+    let path = decoded.into_owned();
+    // macOS may return a file-reference URL (/.file/id=…) instead of a
+    // standard POSIX path. Resolve through canonicalize().
+    if path.starts_with("/.file/id=") {
+        if let Some(resolved) = resolve_macos_file_ref_url(&path) {
+            return Some(resolved);
+        }
+    }
+    Some(path)
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_file_ref_url(raw: &str) -> Option<String> {
+    std::fs::canonicalize(raw).ok()?.to_str().map(|s| s.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn unescape_shell_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                if !next.is_alphanumeric() { out.push(next); continue; }
+                out.push('\\');
+                out.push(next);
+            }
+        } else { out.push(c); }
+    }
+    out
+}
+
+#[cfg(not(target_os = "macos"))]
+fn unescape_shell_escapes(raw: &str) -> String {
+    raw.replace("\\ ", " ")
+}
+
+/// Detect image type from file header magic bytes.
+fn detect_image_type_from_path(path: &std::path::Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut header = [0u8; 12];
+    f.read_exact(&mut header).ok()?;
+    if header.starts_with(b"\x89PNG\r\n\x1a\n") { return Some("image/png"); }
+    if header.starts_with(b"\xff\xd8\xff") { return Some("image/jpeg"); }
+    if header.starts_with(b"GIF8") { return Some("image/gif"); }
+    if header.starts_with(b"RIFF") && &header[8..12] == b"WEBP" { return Some("image/webp"); }
+    None
 }
 
 /// Map an `ImagePart::media_type` to a cache filename extension.
@@ -416,23 +466,27 @@ fn try_attach_image_from_path(text: &str) -> Option<(ImagePart, u64)> {
     // `/path/with\ space.png`). Backslash before any other char is left
     // alone — no other shell-escape forms occur in real-world drag
     // pastes.
-    let unescaped = unquoted.replace("\\ ", " ");
+    let unescaped = unescape_shell_escapes(unquoted);
     let candidate = unescaped.trim();
     let path = std::path::Path::new(candidate);
     if !path.is_absolute() {
         return None;
     }
-    let media_type = match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        _ => return None,
+    let media_type = if candidate.starts_with("/.file/id=") {
+        detect_image_type_from_path(path)?
+    } else {
+        match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("png") => "image/png",
+            Some("jpg") | Some("jpeg") => "image/jpeg",
+            Some("gif") => "image/gif",
+            Some("webp") => "image/webp",
+            _ => return None,
+        }
     };
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_PATH_IMAGE_BYTES {
@@ -4264,14 +4318,29 @@ fn attach_typed_image_paths(
     if !ctx.config.can_handle_attached_images() {
         return;
     }
-    // Snapshot tokens before mutating `text`. The `/` `\` pre-filter avoids a
-    // filesystem stat on every word of a long message — an absolute path
-    // always carries a separator.
-    let tokens: Vec<String> = text
-        .split_whitespace()
-        .filter(|t| t.contains('/') || t.contains('\\'))
-        .map(str::to_string)
-        .collect();
+    // Quote-aware token extraction: iTerm2 wraps paths with spaces/parens/CJK
+    // in single quotes. Plain split_whitespace shatters them. Extract quoted
+    // segments whole, and process unquoted text between/around quotes.
+    let tokens: Vec<String> = {
+        let mut v: Vec<String> = Vec::new();
+        let mut remaining = text.as_str();
+        while let Some(start) = remaining.find(|c| c == '\'' || c == '"') {
+            for t in remaining[..start].split_whitespace() {
+                if t.contains('/') || t.contains('\\') { v.push(t.to_string()); }
+            }
+            let quote = remaining.as_bytes()[start];
+            let Some(end) = remaining[start + 1..].find(quote as char) else {
+                remaining = &remaining[start + 1..]; break;
+            };
+            let quoted = &remaining[start + 1..start + 1 + end];
+            if quoted.contains('/') || quoted.contains('\\') { v.push(quoted.to_string()); }
+            remaining = &remaining[start + 2 + end..];
+        }
+        for t in remaining.split_whitespace() {
+            if t.contains('/') || t.contains('\\') { v.push(t.to_string()); }
+        }
+        v
+    };
     for tok in tokens {
         let Some((img, _hash)) = try_attach_image_from_path(&tok) else {
             continue;
@@ -4279,6 +4348,15 @@ fn attach_typed_image_paths(
         app.state.session_image_count += 1;
         let n = app.state.session_image_count;
         *text = text.replacen(&tok, &format!("[Image #{}]", n), 1);
+        // The token is unquoted. Retry with quoted forms so the marker
+        // replaces the original text including wrapping quotes.
+        if !text.contains(&format!("[Image #{}]", n)) {
+            for q in ["'", "\""] {
+                let quoted = format!("{}{}{}", q, tok, q);
+                *text = text.replacen(&quoted, &format!("[Image #{}]", n), 1);
+                if text.contains(&format!("[Image #{}]", n)) { break; }
+            }
+        }
         // No render here: the caller groups the collected `kept_markers` into a
         // single `UiLine::UserWithAttachments` echo (the viewport-overflow fix),
         // so this helper only collects.
@@ -8643,7 +8721,11 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
         elapsed_secs: state.goal_started_at.map(|t| t.elapsed().as_secs()).unwrap_or(0),
     });
     crate::render::StatusLine {
-        model,
+        model: if ctx.config.can_handle_attached_images() {
+            format!("{} · \u{f06e} ", model)
+        } else {
+            model
+        },
         cwd,
         ctx_used,
         ctx_window,
@@ -8656,6 +8738,7 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
             None
         },
         session_name,
+        vision: ctx.config.can_handle_attached_images(),
         goal,
     }
 }
