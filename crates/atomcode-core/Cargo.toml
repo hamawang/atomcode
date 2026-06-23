@@ -58,6 +58,7 @@ getrandom = "0.2"
 thiserror = "1"
 tracing = "0.1"
 atomcode-telemetry = { path = "../atomcode-telemetry" }
+atomcode-kernel = { path = "../atomcode-kernel" }
 # Embedded setup seeds (rust-best-practices.md, /review command, etc.) are
 # packed into a tar.zst by build.rs and extracted at first run. The same crates
 # are listed under [build-dependencies] for the packer; runtime needs them too
