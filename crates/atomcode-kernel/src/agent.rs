@@ -477,10 +477,15 @@ impl RunningAgent {
                 // Carry the snapshot's `cache_epoch` so a resume restores the same
                 // prefix generation (defaults to 0 for v1 snapshots via serde).
                 let mut c = Conversation { messages: snap.messages.clone(), cache_epoch: snap.cache_epoch };
-                // Replace the first system message (persona) so a /model
-                // switch updates the model's self-identification.
+                // Replace the persona (system message) so a /model switch
+                // updates the model's self-identification. Use
+                // iter_mut().find() instead of first_mut() so we handle
+                // externally-supplied snapshots where the system message
+                // may not be at position [0]. Hook-injected system
+                // messages (SeedOnceHook) are added later and are
+                // unaffected.
                 if !self.persona.is_empty() {
-                    if let Some(sys) = c.messages.first_mut().filter(|m| m.role == Role::System) {
+                    if let Some(sys) = c.messages.iter_mut().find(|m| m.role == Role::System) {
                         sys.text = self.persona.clone();
                     } else {
                         c.messages.insert(0, Message::system(self.persona.clone()));
