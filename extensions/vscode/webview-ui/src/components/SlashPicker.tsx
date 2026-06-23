@@ -1,0 +1,90 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { SkillInfo } from '../state/types';
+
+interface SlashCommand {
+  name: string;
+  label: string;
+  description: string;
+}
+
+const slashCommands: SlashCommand[] = [
+  { name: 'login', label: '/login', description: 'Sign in and sync CodingPlan models' },
+  { name: 'logout', label: '/logout', description: 'Sign out of AtomGit' },
+  { name: 'whoami', label: '/whoami', description: 'Show current logged-in user' },
+  { name: 'status', label: '/status', description: 'Show session status' },
+  { name: 'config', label: '/config', description: 'Show config path' },
+  { name: 'reload', label: '/reload', description: 'Reload config from disk' },
+];
+
+interface SlashPickerProps {
+  filter: string;
+  skills?: SkillInfo[];
+  onSelect: (command: string) => void;
+  onClose: () => void;
+}
+
+export function SlashPicker({ filter, skills = [], onSelect, onClose }: SlashPickerProps) {
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  const localNames = new Set(slashCommands.map((cmd) => cmd.name));
+  const skillCommands: SlashCommand[] = skills
+    .filter((skill) => skill.name && !localNames.has(skill.name))
+    .map((skill) => ({
+      name: skill.name,
+      label: `/${skill.name}`,
+      description: skill.description || 'Skill',
+    }));
+  const commands = [...slashCommands, ...skillCommands];
+  const lowerFilter = filter.toLowerCase();
+  const filtered = commands.filter((cmd) => cmd.name.toLowerCase().startsWith(lowerFilter));
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [filter]);
+
+  const handleKeyDown = useCallback(
+    (e: KeyboardEvent) => {
+      if (filtered.length === 0) return;
+      // Don't intercept keystrokes while IME is composing
+      if (e.isComposing || e.key === 'Process') return;
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveIndex((i) => (i + 1) % filtered.length);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveIndex((i) => (i - 1 + filtered.length) % filtered.length);
+      } else if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        onSelect(filtered[activeIndex].label);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    },
+    [filtered, activeIndex, onSelect, onClose],
+  );
+
+  useEffect(() => {
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [handleKeyDown]);
+
+  if (filtered.length === 0) return null;
+
+  return (
+    <div className="slash-picker">
+      {filtered.map((cmd, i) => (
+        <button
+          key={cmd.name}
+          className={`slash-item${i === activeIndex ? ' active' : ''}`}
+          onMouseEnter={() => setActiveIndex(i)}
+          onClick={() => onSelect(cmd.label)}
+        >
+          <span className="slash-item-label">{cmd.label}</span>
+          <span className="slash-item-desc">{cmd.description}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
