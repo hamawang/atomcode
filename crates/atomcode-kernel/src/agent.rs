@@ -1,7 +1,7 @@
 use crate::event::{AgentCommand, AgentEvent, StopReason, ToolBatchCall};
 use crate::hook::{HookChain, LifecycleHooks, TurnCtx};
 use crate::message::{
-    CompactTrigger, CompactionStrategy, CompactionView, Conversation, ImageContent, Message,
+    CompactTrigger, CompactionStrategy, CompactionView, Conversation, ImageContent, Message, Role,
     MessageMeta, NoCompaction, SessionSnapshot, SNAPSHOT_VERSION,
 };
 use crate::middleware::{AfterOutcome, BeforeOutcome, ToolMiddleware};
@@ -466,6 +466,15 @@ impl RunningAgent {
                 // Carry the snapshot's `cache_epoch` so a resume restores the same
                 // prefix generation (defaults to 0 for v1 snapshots via serde).
                 let mut c = Conversation { messages: snap.messages.clone(), cache_epoch: snap.cache_epoch };
+                // Replace the first system message (persona) so a /model
+                // switch updates the model's self-identification.
+                if !self.persona.is_empty() {
+                    if let Some(sys) = c.messages.first_mut().filter(|m| m.role == Role::System) {
+                        sys.text = self.persona.clone();
+                    } else {
+                        c.messages.insert(0, Message::system(self.persona.clone()));
+                    }
+                }
                 // An externally-supplied or mid-turn-persisted snapshot may be
                 // API-INVALID: a DANGLING assistant tool_call (a tool_use with no
                 // tool_result) OR an ORPHAN tool_result (a tool_result with no matching

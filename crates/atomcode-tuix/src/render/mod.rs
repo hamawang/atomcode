@@ -468,6 +468,9 @@ pub struct StatusLine {
     /// condition text — so users couldn't reliably see the goal while tool
     /// output scrolled. Its own row fixes that.
     pub goal: Option<GoalStatus>,
+    /// Whether the active model supports vision. When true the status bar
+    /// renders a  glyph before the model name.
+    pub vision: bool,
 }
 
 /// Live status of an active autonomous `/goal` loop, rendered on the dedicated
