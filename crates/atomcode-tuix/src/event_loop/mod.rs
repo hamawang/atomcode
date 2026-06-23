@@ -8722,7 +8722,7 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
     });
     crate::render::StatusLine {
         model: if ctx.config.can_handle_attached_images() {
-            format!("{} · \u{f06e}", model)
+            format!("{} · \u{f06e} ", model)
         } else {
             model
         },
