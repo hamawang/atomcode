@@ -124,7 +124,9 @@ impl Tool for ParallelEditTool {
         // upgrades that to Always when the file is in-workspace.
         let parsed = match serde_json::from_str::<ParallelEditArgs>(args) {
             Ok(p) => p,
-            Err(_) => return ApprovalRequirement::AutoApprove,
+            Err(_) => return ApprovalRequirement::RequireApproval(
+                "Cannot parse parallel_edit args — requiring approval for safety".to_string()
+            ),
         };
         for file in &parsed.files {
             if super::is_sensitive_input_path(&file.path) {
@@ -354,8 +356,15 @@ impl Tool for ParallelEditTool {
                 .flatten()
         };
         if let Some((cmd, build_dir)) = build_detect {
-            let mut build_cmd = tokio::process::Command::new("sh");
-            build_cmd.args(["-c", &cmd])
+            // Use platform-appropriate shell: `cmd.exe /C` on Windows,
+            // `sh -c` on Unix (Issue #723).
+            #[cfg(windows)]
+            let (shell, flag) = ("cmd.exe", "/C");
+            #[cfg(not(windows))]
+            let (shell, flag) = ("sh", "-c");
+
+            let mut build_cmd = tokio::process::Command::new(shell);
+            build_cmd.args([flag, &cmd])
                 .current_dir(&build_dir);
             crate::process_utils::suppress_console_window(&mut build_cmd);
             let output = build_cmd.output().await;
