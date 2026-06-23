@@ -190,12 +190,6 @@ fn unescape_shell_escapes(raw: &str) -> String {
                 if !next.is_alphanumeric() { out.push(next); continue; }
                 out.push('\\');
                 out.push(next);
-            } else {
-                // Trailing backslash: retain it so the output does not
-                // silently drop a character from truncated paths like
-                // "/path/with\" (e.g. a drag-and-drop path that got
-                // clipped at a backslash).
-                out.push('\\');
             }
         } else { out.push(c); }
     }
@@ -207,25 +201,17 @@ fn unescape_shell_escapes(raw: &str) -> String {
     raw.replace("\\ ", " ")
 }
 
-/// Detect image type from file header magic bytes (in-memory).
-fn detect_image_type_from_bytes(data: &[u8]) -> Option<&'static str> {
-    if data.len() < 12 { return None; }
-    if data.starts_with(b"\x89PNG\r\n\x1a\n") { return Some("image/png"); }
-    if data.starts_with(b"\xff\xd8\xff") { return Some("image/jpeg"); }
-    if data.starts_with(b"GIF8") { return Some("image/gif"); }
-    if data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" { return Some("image/webp"); }
-    None
-}
-
 /// Detect image type from file header magic bytes.
-/// Prefer [`detect_image_type_from_bytes`] when the file content is
-/// already read — this function opens the file separately.
 fn detect_image_type_from_path(path: &std::path::Path) -> Option<&'static str> {
     use std::io::Read;
     let mut f = std::fs::File::open(path).ok()?;
     let mut header = [0u8; 12];
     f.read_exact(&mut header).ok()?;
-    detect_image_type_from_bytes(&header)
+    if header.starts_with(b"\x89PNG\r\n\x1a\n") { return Some("image/png"); }
+    if header.starts_with(b"\xff\xd8\xff") { return Some("image/jpeg"); }
+    if header.starts_with(b"GIF8") { return Some("image/gif"); }
+    if header.starts_with(b"RIFF") && &header[8..12] == b"WEBP" { return Some("image/webp"); }
+    None
 }
 
 /// Map an `ImagePart::media_type` to a cache filename extension.
@@ -486,19 +472,10 @@ fn try_attach_image_from_path(text: &str) -> Option<(ImagePart, u64)> {
     if !path.is_absolute() {
         return None;
     }
-    let media_type: &str;
-    let bytes: Vec<u8>;
-    if candidate.starts_with("/.file/id=") {
-        // File-reference paths carry no extension — detect type from
-        // magic bytes. Read once and reuse the same bytes for the
-        // fingerprint so we open the file exactly once (no TOCTOU).
-        bytes = std::fs::read(path).ok()?;
-        if bytes.len() as u64 > MAX_PATH_IMAGE_BYTES {
-            return None;
-        }
-        media_type = detect_image_type_from_bytes(&bytes)?;
+    let media_type = if candidate.starts_with("/.file/id=") {
+        detect_image_type_from_path(path)?
     } else {
-        media_type = match path
+        match path
             .extension()
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase())
@@ -509,13 +486,13 @@ fn try_attach_image_from_path(text: &str) -> Option<(ImagePart, u64)> {
             Some("gif") => "image/gif",
             Some("webp") => "image/webp",
             _ => return None,
-        };
-        let meta = std::fs::metadata(path).ok()?;
-        if !meta.is_file() || meta.len() > MAX_PATH_IMAGE_BYTES {
-            return None;
         }
-        bytes = std::fs::read(path).ok()?;
     };
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_PATH_IMAGE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
     let hash = rgba_fingerprint(0, 0, &bytes);
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Some((
@@ -8746,7 +8723,11 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
         elapsed_secs: state.goal_started_at.map(|t| t.elapsed().as_secs()).unwrap_or(0),
     });
     crate::render::StatusLine {
-        model,
+        model: if ctx.config.can_handle_attached_images() {
+            format!("{} · \u{f06e} ", model)
+        } else {
+            model
+        },
         cwd,
         ctx_used,
         ctx_window,
