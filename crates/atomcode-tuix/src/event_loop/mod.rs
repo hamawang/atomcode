@@ -8637,6 +8637,8 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
         // the snappier keybind hint.
         let hint_msg = if cfg!(target_os = "windows") {
             crate::i18n::Msg::StatusClipboardImageHintSlash
+        } else if cfg!(target_os = "macos") {
+            crate::i18n::Msg::StatusClipboardImageHintMac
         } else {
             crate::i18n::Msg::StatusClipboardImageHint
         };

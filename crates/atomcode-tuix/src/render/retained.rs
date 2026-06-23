@@ -1336,6 +1336,18 @@ impl<W: Write + Send> RetainedRenderer<W> {
                 use std::fmt::Write;
                 let _ = write!(s, " [{}]", effort);
             }
+            // Vision indicator: prepend before the model name so the user
+            // sees at a glance that pasted images will be accepted. Nerd Font
+            // terminals get the  glyph; non-Nerd-Font terminals fall back
+            // to the i18n text (e.g. "[Vision]" / "[视觉]").
+            if status.vision {
+                let indicator: String = if self.caps.unicode_symbols {
+                    "\u{f06e} ".into()
+                } else {
+                    t(Msg::StatusVisionIndicator).into_owned() + " "
+                };
+                s.insert_str(0, &indicator);
+            }
             s
         } else {
             String::new()
