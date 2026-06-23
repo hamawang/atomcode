@@ -5,8 +5,8 @@
 //! are plain strings with no role/tool structure — this is purely a UX aid for
 //! recalling past text, not for restoring conversation context.
 //!
-//! Multi-line inputs are encoded by escaping `\\` → `\\\\` and `\n` → `\\n` so
-//! each entry occupies exactly one line on disk.
+//! Multi-line inputs are encoded by escaping `\\` → `\\\\`, `\n` → `\\n`,
+//! `\r` → `\\r`, and `\t` → `\\t` so each entry occupies exactly one line on disk.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -77,7 +77,8 @@ fn encode_line(s: &str) -> String {
         match c {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
-            '\r' => {}
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
             _ => out.push(c),
         }
     }
@@ -91,6 +92,8 @@ fn decode_line(s: &str) -> String {
         if c == '\\' {
             match chars.next() {
                 Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
                 Some('\\') => out.push('\\'),
                 Some(other) => {
                     out.push('\\');
@@ -128,6 +131,25 @@ mod tests {
 
     #[test]
     fn encode_strips_cr() {
-        assert_eq!(encode_line("a\r\nb"), "a\\nb");
+        // \r is now encoded as \\r (Issue #597), not silently discarded
+        assert_eq!(encode_line("a\r\nb"), "a\\r\\nb");
+    }
+
+    #[test]
+    fn roundtrip_tab() {
+        let s = "col1\tcol2\tcol3";
+        assert_eq!(decode_line(&encode_line(s)), s);
+    }
+
+    #[test]
+    fn roundtrip_carriage_return() {
+        let s = "line1\r\nline2";
+        assert_eq!(decode_line(&encode_line(s)), s);
+    }
+
+    #[test]
+    fn roundtrip_mixed_escapes() {
+        let s = "path\\to\tfile\nwith\r\nnewlines";
+        assert_eq!(decode_line(&encode_line(s)), s);
     }
 }
