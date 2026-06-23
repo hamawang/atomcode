@@ -111,6 +111,52 @@ pub trait LlmProvider: Send + Sync {
     ) -> Result<BoxStream<'static, StreamEvent>, ProviderError>;
 }
 
+/// Returns `true` when a model name suggests vision/image-input capability.
+///
+/// Source-of-truth for both L1 (capabilities) and L2 (core): L1's
+/// `openai_compat::format_messages` gates multimodal `content[]` on this,
+/// and L2's `vision_preprocessor` / `coding_plan::setup` gate vision model
+/// selection on this.  Keeping it in the L0 kernel means both layers share
+/// one list — no byte-for-byte duplicates.
+///
+/// "OCR" is included because OCR-on-VLM endpoints (PaddleOCR-VL,
+/// GOT-OCR, MonkeyOCR, etc.) accept image input via the same
+/// OpenAI-compatible `image_url` schema and are first-class candidates
+/// for the vision-preprocessor role.
+///
+/// Conservative — only matches well-known vision/OCR patterns.
+/// False-negatives are safe: extend this list when a new vision/OCR model
+/// ships rather than threading a per-provider config knob (no
+/// user-discoverable opt-in exists). False-positives waste a turn on
+/// a 400, so when in doubt this returns false.
+pub fn model_name_suggests_vision(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains("vision")
+        || n.contains("-vl")
+        || n.contains("vl-")
+        || n.contains("ocr")
+        || n.contains("-4v")
+        || n.contains("-4.1v")
+        || n.starts_with("gpt-4o")
+        // Claude 3 onwards is vision-capable. Anthropic uses two naming
+        // forms: the legacy `claude-<gen>-<variant>` (claude-3-5-sonnet)
+        // and the newer `claude-<variant>-<gen>-<rev>` (claude-sonnet-4-6).
+        || n.starts_with("claude-3")
+        || n.starts_with("claude-4")
+        || n.starts_with("claude-5")
+        || n.starts_with("claude-6")
+        || n.starts_with("claude-7")
+        || n.starts_with("claude-sonnet")
+        || n.starts_with("claude-opus")
+        || n.starts_with("claude-haiku")
+        || n.starts_with("gemini")
+        || n.starts_with("pixtral")
+        || n.contains("llava")
+        || n.contains("qvq")
+        // Kimi K2 series — only 2.5 / 2.6 support vision.
+        || n.starts_with("kimi-k2.5") || n.starts_with("kimi-k2.6")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +206,57 @@ mod tests {
         assert_eq!(serde_json::to_string(&ToolChoice::Auto).unwrap(), "\"Auto\"");
         assert_eq!(serde_json::to_string(&ToolChoice::Required).unwrap(), "\"Required\"");
         assert_eq!(serde_json::to_string(&ToolChoice::None).unwrap(), "\"None\"");
+    }
+
+    // ── model_name_suggests_vision ────────────────────────────────
+
+    #[test]
+    fn vision_true_for_well_known_models() {
+        assert!(model_name_suggests_vision("claude-3-5-sonnet"));
+        assert!(model_name_suggests_vision("claude-4-opus"));
+        assert!(model_name_suggests_vision("claude-sonnet-4-6"));
+
+        assert!(model_name_suggests_vision("gpt-4o"));
+        assert!(model_name_suggests_vision("gpt-4o-mini"));
+        assert!(model_name_suggests_vision("gpt-4-vision-preview"));
+
+        assert!(model_name_suggests_vision("GLM-4V"));
+        assert!(model_name_suggests_vision("glm-4.1v-thinking"));
+
+        assert!(model_name_suggests_vision("Qwen2-VL-7B"));
+        assert!(model_name_suggests_vision("deepseek-vl"));
+
+        assert!(model_name_suggests_vision("gemini-2.0-flash"));
+        assert!(model_name_suggests_vision("pixtral-12b"));
+        assert!(model_name_suggests_vision("llava-1.6"));
+        assert!(model_name_suggests_vision("qvq-72b-preview"));
+    }
+
+    #[test]
+    fn vision_false_for_text_only_models() {
+        assert!(!model_name_suggests_vision("GLM-5.1"));
+        assert!(!model_name_suggests_vision("glm-5.1"));
+        assert!(!model_name_suggests_vision("deepseek-v4-flash"));
+        assert!(!model_name_suggests_vision("Qwen/Qwen3.6-35B-A3B"));
+        assert!(!model_name_suggests_vision("gpt-4-turbo"));
+        assert!(!model_name_suggests_vision("kimi-k2-thinking"));
+        assert!(!model_name_suggests_vision("o1-preview"));
+        assert!(!model_name_suggests_vision(""));
+    }
+
+    #[test]
+    fn vision_true_for_ocr_models() {
+        assert!(model_name_suggests_vision("PaddleOCR-VL-0.9B"));
+        assert!(model_name_suggests_vision("Qwen2-VL-OCR-7B"));
+        assert!(model_name_suggests_vision("GOT-OCR-2.0"));
+        assert!(model_name_suggests_vision("PaddleOCR-2.0"));
+        assert!(model_name_suggests_vision("MinerU-OCR"));
+        assert!(model_name_suggests_vision("MonkeyOCR-1.2B"));
+        assert!(model_name_suggests_vision("got-ocr-1.0")); // lowercase
+    }
+
+    #[test]
+    fn vision_false_for_lookalike_ocr_text_model() {
+        assert!(!model_name_suggests_vision("focar-text-7b"));
     }
 }
