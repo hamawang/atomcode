@@ -1346,9 +1346,9 @@ impl<W: Write + Send> RetainedRenderer<W> {
         // to the i18n text (e.g. "[Vision]" / "[视觉]").
         let vision_str: Option<String> = if status.vision && !model_str.is_empty() {
             Some(if self.caps.unicode_symbols {
-                "\u{f06e} ".into()
+                "\u{f06e}".into()
             } else {
-                t(Msg::StatusVisionIndicator).into_owned() + " "
+                t(Msg::StatusVisionIndicator).into_owned()
             })
         } else {
             None

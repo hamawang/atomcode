@@ -230,6 +230,10 @@ mod tests {
         assert!(model_name_suggests_vision("pixtral-12b"));
         assert!(model_name_suggests_vision("llava-1.6"));
         assert!(model_name_suggests_vision("qvq-72b-preview"));
+
+        // Kimi K2 series — 2.5 / 2.6 support vision.
+        assert!(model_name_suggests_vision("kimi-k2.5"));
+        assert!(model_name_suggests_vision("kimi-k2.6-instruct"));
     }
 
     #[test]

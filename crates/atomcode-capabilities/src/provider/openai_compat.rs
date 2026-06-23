@@ -305,13 +305,14 @@ async fn open_stream(
 /// Map kernel `Message`s onto OpenAI-compatible wire `messages[]`.
 fn format_messages(messages: &[Message], policy: ReasoningPolicy, model: &str) -> Vec<Value> {
     let mut out = Vec::with_capacity(messages.len());
+    let is_vision_model = model_name_suggests_vision(model);
     for m in messages {
         match m.role {
             // Coalesce consecutive system messages into ONE wire entry — many
             // OpenAI-compatible models accept only a single system message.
             Role::System => super::push_system_coalesced(&mut out, &m.text),
             Role::User => {
-                if m.images.is_empty() || !model_name_suggests_vision(model) {
+                if m.images.is_empty() || !is_vision_model {
                     // Text-only or model doesn't support vision — byte-identical to the prior
                     // path, so a no-image conversation's prefix cache is unperturbed.
                     out.push(json!({ "role": "user", "content": m.text }));
