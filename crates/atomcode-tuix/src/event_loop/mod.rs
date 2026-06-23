@@ -182,6 +182,12 @@ fn resolve_macos_file_ref_url(raw: &str) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn unescape_shell_escapes(raw: &str) -> String {
+    // macOS shells / iTerm2 escape certain punctuation in drag-and-drop
+    // paths with backslashes (e.g. \( → ().  We strip the backslash for
+    // non-alphanumeric chars so `/path/with\(paren\)` becomes the real
+    // filesystem path `/path/with(paren)`.  Backslash + alphanumeric
+    // (e.g. \a) is NOT a shell escape on macOS — we keep both chars
+    // intact to avoid corrupting legitimate paths.
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
@@ -204,6 +210,11 @@ fn unescape_shell_escapes(raw: &str) -> String {
 
 #[cfg(not(target_os = "macos"))]
 fn unescape_shell_escapes(raw: &str) -> String {
+    // Non-macOS platforms only handle the universal shell escape `\ `
+    // (backslash-space).  Other backslash sequences (e.g. \( or \a)
+    // are left verbatim — this is intentional: unlike macOS/iTerm2,
+    // Linux/WSL terminal emulators and Windows conhost do not produce
+    // backslash-escaped punctuation in paste/drag-and-drop paths.
     raw.replace("\\ ", " ")
 }
 
@@ -479,12 +490,14 @@ fn try_attach_image_from_path(text: &str) -> Option<(ImagePart, u64)> {
     let bytes: Vec<u8>;
     if candidate.starts_with("/.file/id=") {
         // File-reference paths carry no extension — detect type from
-        // magic bytes. Read once and reuse the same bytes for the
-        // fingerprint so we open the file exactly once (no TOCTOU).
-        bytes = std::fs::read(path).ok()?;
-        if bytes.len() as u64 > MAX_PATH_IMAGE_BYTES {
+        // magic bytes.  Check size via metadata first (defense against
+        // unexpectedly huge files), then read once and reuse the same
+        // bytes for the fingerprint.
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() > MAX_PATH_IMAGE_BYTES {
             return None;
         }
+        bytes = std::fs::read(path).ok()?;
         media_type = detect_image_type_from_bytes(&bytes)?;
     } else {
         media_type = match path
@@ -4357,8 +4370,7 @@ fn attach_typed_image_paths(
         let Some((img, _hash)) = try_attach_image_from_path(&tok) else {
             continue;
         };
-        app.state.session_image_count += 1;
-        let n = app.state.session_image_count;
+        let n = app.state.session_image_count + 1;
         *text = text.replacen(&tok, &format!("[Image #{}]", n), 1);
         // The token is unquoted. Retry with quoted forms so the marker
         // replaces the original text including wrapping quotes.
@@ -4369,11 +4381,16 @@ fn attach_typed_image_paths(
                 if text.contains(&format!("[Image #{}]", n)) { break; }
             }
         }
-        // No render here: the caller groups the collected `kept_markers` into a
-        // single `UiLine::UserWithAttachments` echo (the viewport-overflow fix),
-        // so this helper only collects.
-        images.push(img);
-        kept_markers.push(n);
+        // Only commit the counter increment and collect the image +
+        // marker when the replacement succeeded.  A failed replacen
+        // (theoretical on a token/text mismatch) skips the image
+        // entirely rather than creating a counting hole, an orphaned
+        // image payload, or a duplicate marker number.
+        if text.contains(&format!("[Image #{}]", n)) {
+            app.state.session_image_count += 1;
+            images.push(img);
+            kept_markers.push(n);
+        }
     }
 }
 
