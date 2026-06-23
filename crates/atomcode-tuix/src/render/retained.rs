@@ -1336,42 +1336,54 @@ impl<W: Write + Send> RetainedRenderer<W> {
                 use std::fmt::Write;
                 let _ = write!(s, " [{}]", effort);
             }
-            // Vision indicator: prepend before the model name so the user
-            // sees at a glance that pasted images will be accepted. Nerd Font
-            // terminals get the  glyph; non-Nerd-Font terminals fall back
-            // to the i18n text (e.g. "[Vision]" / "[视觉]").
-            if status.vision {
-                let indicator: String = if self.caps.unicode_symbols {
-                    "\u{f06e} ".into()
-                } else {
-                    t(Msg::StatusVisionIndicator).into_owned() + " "
-                };
-                s.insert_str(0, &indicator);
-            }
             s
         } else {
             String::new()
         };
+        // Vision indicator: sits after the model name (as its own " · "-separated
+        // part) so the user sees at a glance that pasted images will be accepted.
+        // Nerd Font terminals get the  glyph; non-Nerd-Font terminals fall back
+        // to the i18n text (e.g. "[Vision]" / "[视觉]").
+        let vision_str: Option<String> = if status.vision && !model_str.is_empty() {
+            Some(if self.caps.unicode_symbols {
+                "\u{f06e} ".into()
+            } else {
+                t(Msg::StatusVisionIndicator).into_owned() + " "
+            })
+        } else {
+            None
+        };
+        let vision_w = vision_str
+            .as_ref()
+            .map(|v| crate::width::display_width(v))
+            .unwrap_or(0);
         let ctx_str = if status.ctx_used > 0 {
             format_ctx_usage(status.ctx_used, status.ctx_window)
         } else {
             String::new()
         };
         // Widths of the static " · " separators between visible parts.
-        let sep_w = if !model_str.is_empty() { 3 } else { 0 }
-            + if !ctx_str.is_empty() && (!model_str.is_empty() || !status.cwd.is_empty()) {
-                3
-            } else {
-                0
-            };
+        // parts are [model, vision?, cwd, ctx?]; " · " is 3 chars each.
+        let cwd_present = !status.cwd.is_empty();
+        let sep_w = 3 * {
+            let mut n: usize = if !model_str.is_empty() { 1 } else { 0 };
+            if vision_str.is_some() { n += 1; }
+            if cwd_present { n += 1; }
+            if !ctx_str.is_empty() { n += 1; }
+            n.saturating_sub(1)
+        };
         let cwd_budget = left_max
             .saturating_sub(crate::width::display_width(&model_str))
+            .saturating_sub(vision_w)
             .saturating_sub(crate::width::display_width(&ctx_str))
             .saturating_sub(sep_w);
 
-        let mut parts: Vec<String> = Vec::with_capacity(4);
+        let mut parts: Vec<String> = Vec::with_capacity(5);
         if !model_str.is_empty() {
             parts.push(model_str);
+        }
+        if let Some(v) = vision_str {
+            parts.push(v);
         }
         if !status.cwd.is_empty() {
             let cwd_full = scrub_controls(&status.cwd);
