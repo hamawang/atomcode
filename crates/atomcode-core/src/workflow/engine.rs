@@ -2,12 +2,16 @@
 //!
 //! 负责按序执行 [`WorkflowDef`] 里的 steps，将 inputs/outputs 插值到命令字符串中，
 //! 并把 command/agent step 委托给 `tool_registry` 里的 `bash`/`dispatch_agent` 工具。
-//! `StepKind::Prompt` 和 `StepKind::Skill` 暂为占位（Task 8）。
+//! Prompt/Skill step 委托给 `sub_agent_runner::run_one`（Task 8 实现）。
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+use tokio_util::sync::CancellationToken;
+
+use crate::agent::sub_agent_runner::{run_one, SubAgentSpec};
 use crate::config::Config;
+use crate::provider::{create_provider, unavailable_provider, LlmProvider};
 use crate::skill::SkillRegistry;
 use crate::tool::ToolContext;
 use crate::workflow::{
@@ -15,11 +19,14 @@ use crate::workflow::{
 };
 use crate::workflow::interp::interpolate;
 
+/// prompt/skill step 只允许只读工具，防止 workflow 隐式改写文件。
+const PROMPT_STEP_ALLOWED_TOOLS: &[&str] = &["read_file", "grep", "glob", "list_directory"];
+/// 单步 prompt 用于查询/摘要，4 轮足够；上限避免死循环。
+const PROMPT_STEP_MAX_TURNS: usize = 4;
+
 /// Workflow 执行引擎。
 pub struct WorkflowEngine {
-    #[allow(dead_code)]
     config: Config,
-    #[allow(dead_code)]
     skills: Option<Arc<RwLock<SkillRegistry>>>,
 }
 
@@ -137,9 +144,20 @@ impl WorkflowEngine {
                 self.call_tool(tool_ctx, "dispatch_agent", args).await
             }
 
-            // prompt/skill step 在 Task 8 实现
-            StepKind::Prompt { .. } | StepKind::Skill { .. } => {
-                StepStatus::Failed("prompt/skill step 尚未实现（见 Task 8）".into())
+            StepKind::Prompt { text } => {
+                let text = match interpolate(text, ctx) {
+                    Ok(s) => s,
+                    Err(e) => return StepStatus::Failed(format!("插值错误: {e}")),
+                };
+                self.run_inline(&text, tool_ctx).await
+            }
+
+            StepKind::Skill { name, args } => {
+                let expanded = match self.expand_skill(name, args, ctx) {
+                    Ok(s) => s,
+                    Err(e) => return StepStatus::Failed(e),
+                };
+                self.run_inline(&expanded, tool_ctx).await
             }
         }
     }
@@ -167,6 +185,83 @@ impl WorkflowEngine {
             Ok(r) => StepStatus::Failed(r.output),
             Err(e) => StepStatus::Failed(format!("{name} 执行错误: {e}")),
         }
+    }
+
+    /// 用一次受限子 agent 执行内联指令（prompt/skill 共用）。
+    async fn run_inline(&self, message: &str, tool_ctx: &ToolContext) -> StepStatus {
+        let Some(parent_tools) = tool_ctx.tool_registry.clone() else {
+            return StepStatus::Failed(
+                "tool_registry 未接线，无法执行 prompt/skill step".to_string(),
+            );
+        };
+        let provider = self.build_provider();
+        if let Some(err) = provider.availability_error() {
+            return StepStatus::Failed(format!("provider 不可用: {err}"));
+        }
+        let working_dir = tool_ctx.working_dir.read().await.clone();
+
+        let spec = SubAgentSpec {
+            system_prompt: "You are executing one step of a workflow. Complete the instruction \
+                concisely and report the result. You are read-only unless explicitly told otherwise."
+                .to_string(),
+            user_message: message.to_string(),
+            allowed_tools: PROMPT_STEP_ALLOWED_TOOLS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            max_turns: PROMPT_STEP_MAX_TURNS,
+        };
+        let outcome = run_one(
+            spec,
+            provider,
+            parent_tools,
+            &self.config,
+            &working_dir,
+            None,
+            CancellationToken::new(),
+        )
+        .await;
+
+        if outcome.success {
+            StepStatus::Ok(outcome.text.trim().to_string())
+        } else {
+            StepStatus::Failed(outcome.error.unwrap_or_else(|| "step 执行失败".into()))
+        }
+    }
+
+    // TODO: 与 tool/dispatch_agent.rs::build_provider 逻辑重复，后续可抽到
+    // provider::build_default_provider(config) 统一三处调用。
+    fn build_provider(&self) -> Arc<dyn LlmProvider> {
+        match self.config.providers.get(&self.config.default_provider) {
+            Some(pc) => match create_provider(pc) {
+                Ok(p) => Arc::from(p),
+                Err(e) => Arc::from(unavailable_provider(format!("provider init failed: {e:#}"))),
+            },
+            None => Arc::from(unavailable_provider("no provider configured".to_string())),
+        }
+    }
+
+    fn expand_skill(
+        &self,
+        name: &str,
+        args: &[String],
+        ctx: &WorkflowContext,
+    ) -> Result<String, String> {
+        let skills = self
+            .skills
+            .as_ref()
+            .ok_or_else(|| "skill registry 未接线".to_string())?;
+        let reg = skills.read().map_err(|_| "skill registry 锁中毒".to_string())?;
+        let skill = reg
+            .get(name)
+            // skill registry 命名空间约定：松散加载的 skill 带 "skills:" 前缀
+            .or_else(|| reg.get(&format!("skills:{name}")))
+            .ok_or_else(|| format!("未找到 skill: {name}"))?;
+        let mut joined = Vec::with_capacity(args.len());
+        for a in args {
+            joined.push(interpolate(a, ctx).map_err(|e| format!("插值错误: {e}"))?);
+        }
+        Ok(skill.expand(&joined.join(" "), ""))
     }
 }
 
@@ -262,5 +357,23 @@ command = "echo hi"
         let engine = WorkflowEngine::new_for_test();
         let res = engine.run(&wf, Default::default(), &ctx, None).await;
         assert!(!res.success);
+    }
+
+    #[tokio::test]
+    async fn prompt_step_without_provider_fails_gracefully() {
+        let src = r#"
+name = "demo"
+[[steps]]
+id = "think"
+prompt = "say hello"
+"#;
+        let wf = crate::workflow::parser::parse_workflow(src).unwrap();
+        let ctx = ctx_with_bash().await; // 无可用 provider 配置
+        let engine = WorkflowEngine::new_for_test();
+        let res = engine.run(&wf, Default::default(), &ctx, None).await;
+        // 不 panic；prompt step 因 provider 不可用而 Failed，整体 success=false。
+        assert!(!res.success);
+        assert_eq!(res.steps.len(), 1);
+        assert!(res.steps[0].1.is_failed());
     }
 }
