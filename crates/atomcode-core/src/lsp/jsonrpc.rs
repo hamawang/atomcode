@@ -48,6 +48,14 @@ pub async fn read_message<R: tokio::io::AsyncRead + Unpin>(
     if content_length == 0 {
         anyhow::bail!("No Content-Length in LSP message");
     }
+    const MAX_LSP_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
+    if content_length > MAX_LSP_MESSAGE_SIZE {
+        anyhow::bail!(
+            "LSP message Content-Length {} exceeds maximum allowed size {}",
+            content_length,
+            MAX_LSP_MESSAGE_SIZE
+        );
+    }
     let mut body = vec![0u8; content_length];
     reader.read_exact(&mut body).await?;
     Ok(serde_json::from_slice(&body)?)
