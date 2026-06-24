@@ -1113,7 +1113,7 @@ fn build_codingplan_provider(entry: &ModelEntry) -> ProviderConfig {
             entry
                 .base_url
                 .clone()
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && super::is_atomgit_gateway(s))
                 .unwrap_or_else(codingplan_llm_base_url),
         ),
         system_prompt: None,
