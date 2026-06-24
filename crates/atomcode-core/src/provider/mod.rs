@@ -191,12 +191,26 @@ pub(super) fn format_http_error(
 /// stay retryable. Matching is substring-based so it works on the raw JSON
 /// body, the extracted message, and the `[429] …` formatted string alike.
 pub(crate) fn is_non_retryable_rate_limit(msg: &str) -> bool {
-    msg.contains("额度已用完")
+    if msg.contains("额度已用完")
         || msg.contains("额度已耗尽")
         || msg.contains("额度耗尽")
         || msg.contains("配额已用完")
         || msg.contains("配额已耗尽")
         || msg.contains("配额耗尽")
+    {
+        return true;
+    }
+    // 英文 / 结构化的永久额度耗尽信号(大小写不敏感)。网关返回英文时,
+    // 这些同样表示"额度耗尽、需到固定时间才恢复",重试无益,应快速失败。
+    // 注意:刻意不匹配泛化的 "rate limit exceeded"——那是瞬时限流(滚动窗口
+    // / 负载),会自行恢复,仍应重试。
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("insufficient_quota")
+        || lower.contains("insufficient quota")
+        || lower.contains("exceeded your current quota")
+        || lower.contains("quota exceeded")
+        || lower.contains("quota exhausted")
+        || lower.contains("out of quota")
 }
 
 pub(super) fn extract_error_message(body: &str) -> String {
@@ -247,6 +261,24 @@ mod non_retryable_rate_limit_tests {
     fn quota_exhausted_variants_are_non_retryable() {
         assert!(is_non_retryable_rate_limit("额度已耗尽"));
         assert!(is_non_retryable_rate_limit("配额已用完"));
+    }
+
+    #[test]
+    fn english_quota_exhausted_is_non_retryable() {
+        // 网关返回英文 / 结构化 quota 信号时同样应快速失败(大小写不敏感)。
+        assert!(is_non_retryable_rate_limit(
+            r#"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota"}}"#
+        ));
+        assert!(is_non_retryable_rate_limit("Error code: insufficient_quota"));
+        assert!(is_non_retryable_rate_limit("[429] Quota exceeded for this month"));
+        assert!(is_non_retryable_rate_limit("You are OUT OF QUOTA"));
+    }
+
+    #[test]
+    fn transient_english_rate_limit_stays_retryable() {
+        // 泛化 "rate limit exceeded" 是瞬时限流,不能误判为永久额度耗尽。
+        assert!(!is_non_retryable_rate_limit("Rate limit exceeded, please retry"));
+        assert!(!is_non_retryable_rate_limit("429 Too Many Requests"));
     }
 
     #[test]
