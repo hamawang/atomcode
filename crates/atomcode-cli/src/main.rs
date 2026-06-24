@@ -1857,11 +1857,14 @@ async fn run_headless(
                     // (e.g. a race), honor the flag.
                     eprintln!("[headless] auto-approved {}: {}", tool_name, reason);
                     cmd_tx.send(AgentCommand::ApproveTool)?;
-                } else if tool_name == "bash" {
-                    // -p / headless cannot prompt; user opts in by using non-interactive mode.
-                    eprintln!("[headless] auto-approved bash: {}", reason);
-                    cmd_tx.send(AgentCommand::ApproveTool)?;
                 } else {
+                    // Headless cannot prompt. A command only reaches here when it
+                    // was classified RequireApprovalAlways — for bash that means a
+                    // DESTRUCTIVE command; auto-approving it would let `atomcode -p`
+                    // run destructive shell unattended (e.g. in CI). Deny by default;
+                    // opt in explicitly with --dangerously-skip-permissions.
+                    // (Non-destructive bash is AutoApprove and never raises this
+                    // event, so normal headless runs are unaffected.)
                     // Always shown — security signal must not be silent.
                     eprintln!("[approval-denied] tool={} reason={}", tool_name, reason);
                     cmd_tx.send(AgentCommand::DenyTool)?;
