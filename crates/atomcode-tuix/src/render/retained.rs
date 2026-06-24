@@ -1367,7 +1367,13 @@ impl<W: Write + Send> RetainedRenderer<W> {
         };
         let vision_w = vision_str
             .as_ref()
-            .map(|v| crate::width::display_width(v))
+            .map(|v| {
+                if self.caps.unicode_symbols {
+                    2 // Nerd Font icon \u{f06e} occupies ~2 terminal columns
+                } else {
+                    crate::width::display_width(v)
+                }
+            })
             .unwrap_or(0);
         let ctx_str = if status.ctx_used > 0 {
             format_ctx_usage(status.ctx_used, status.ctx_window)
@@ -1377,13 +1383,13 @@ impl<W: Write + Send> RetainedRenderer<W> {
         // Width of the " · " separators between visible parts.
         // The vision glyph (U+F06E, nf-fa-eye) visually occupies ~2 terminal
         // columns in Nerd Font terminals but `display_width` reports 1.
-        // To keep the icon visually centred between neighbouring separators
-        // we shrink the separator gaps on either side by one space each:
-        //   before vision:  " ·"  (space+dot, no trailing space)
-        //   after vision:   "· "  (dot+space, no leading space)
-        // All other separators remain the full " · " (3 cols).
-        // This is accounted for in `sep_w` below and in the `left`
-        // construction further down.
+        // `vision_w` above accounts for the full 2-column visual width,
+        // so `sep_w` stays as the plain 3 × n_gaps without any per-glyph
+        // adjustments. The actual rendered separators flanking the icon are
+        // still narrowed (" ·" / "· ") for visual centring, but that is a
+        // rendering detail handled in the `left` construction below — the
+        // BUDGET deliberately reserves the full 3 columns per gap so it
+        // never underestimates space consumed.
         let cwd_present = !status.cwd.is_empty();
         let vision_present = vision_str.is_some();
         // Number of parts and gaps.
@@ -1393,15 +1399,7 @@ impl<W: Write + Send> RetainedRenderer<W> {
             + (if !ctx_str.is_empty() { 1 } else { 0 });
         let n_gaps = n_parts.saturating_sub(1);
         // Start from all 3-col gaps, then subtract for vision-adjacent ones.
-        let mut sep_w = 3 * n_gaps;
-        if vision_present {
-            sep_w -= 1; // gap before vision: " ·" is 2 cols
-            if !cwd_present && ctx_str.is_empty() {
-                // vision is the last element — no gap after it
-            } else {
-                sep_w -= 1; // gap after vision: "· " is 2 cols
-            }
-        }
+        let sep_w = 3 * n_gaps;
         let cwd_budget = left_max
             .saturating_sub(crate::width::display_width(&model_str))
             .saturating_sub(vision_w)

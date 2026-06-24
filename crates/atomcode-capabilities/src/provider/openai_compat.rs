@@ -910,6 +910,26 @@ mod tests {
     }
 
     #[test]
+    fn user_with_images_and_non_vision_model_falls_back_to_string() {
+        // When the model does NOT support vision, images must be silently
+        // discarded — sending an image_url to a text-only model would 400.
+        // The message degrades to a plain content string, byte-identical to
+        // the pre-multimodal path so a no-image conversation's prefix cache
+        // is unperturbed.
+        use atomcode_kernel::message::ImageContent;
+        let m = Message::user_with_images(
+            "look at this",
+            vec![ImageContent { media_type: "image/png".into(), data: "QUJD".into() }],
+        );
+        let out = format_messages(&[m], ReasoningPolicy::Exclude, "test-model");
+        assert_eq!(
+            out[0],
+            json!({"role":"user","content":"look at this"}),
+            "non-vision model must degrade to plain string, not multimodal array"
+        );
+    }
+
+    #[test]
     fn user_with_image_and_empty_text_omits_text_part() {
         use atomcode_kernel::message::ImageContent;
         let m = Message::user_with_images(

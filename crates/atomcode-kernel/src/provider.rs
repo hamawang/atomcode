@@ -134,7 +134,7 @@ pub fn model_name_suggests_vision(name: &str) -> bool {
     n.contains("vision")
         || n.contains("-vl")
         || n.contains("vl-")
-        || n.contains("ocr")
+        || n.starts_with("got-ocr") || n.starts_with("paddleocr") || n.starts_with("monkeyocr") || n.contains("-ocr")
         || n.contains("-4v")
         || n.contains("-4.1v")
         || n.starts_with("gpt-4o")
@@ -261,6 +261,13 @@ mod tests {
 
     #[test]
     fn vision_false_for_lookalike_ocr_text_model() {
+        // Names that happen to contain "ocr" as a substring of a larger word
+        // must NOT match — only explicit OCR prefixes/suffixes should trigger.
         assert!(!model_name_suggests_vision("focar-text-7b"));
+        assert!(!model_name_suggests_vision("mediocre-oss-7b"));
+        // Names with "ocr" only as a substring of a longer token (not on a
+        // dash boundary) must remain false.
+        assert!(!model_name_suggests_vision("socrate-7b"));
+        assert!(!model_name_suggests_vision("mydocreader"));
     }
 }
