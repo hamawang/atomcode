@@ -618,7 +618,24 @@ impl Config {
         content.push_str(&render_telemetry_section(&self.telemetry));
         content.push_str(&render_instructions_section());
         content.push_str(&render_hooks_json_section());
-        std::fs::write(path, content)?;
+        // Restrict file permissions to 0o600 — config.toml contains API keys
+        // and should not be readable by other users. Mirrors the 0o600 used
+        // by auth/mod.rs for credential files.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(path)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, content.as_bytes()))?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(path, content)?;
+        }
         Ok(())
     }
 
