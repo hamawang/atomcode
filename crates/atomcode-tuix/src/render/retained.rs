@@ -73,7 +73,16 @@ fn format_ctx_usage(used: usize, window: usize) -> String {
         format!("{} tok", used_label)
     } else {
         let window_label = format_tok_count(window, /*round_clean=*/ true);
-        format!("{}/{} tok", used_label, window_label)
+        // Surface the utilization percentage once the prompt approaches (>=90%)
+        // or exceeds the window, so an over-window request (e.g. a 339k prompt
+        // into a 200k window) is visible instead of silent. Below the near-limit
+        // threshold the counter stays terse, keeping the common case clean.
+        if used * 10 >= window * 9 {
+            let pct = (used as f64 / window as f64 * 100.0).round() as u64;
+            format!("{}/{} tok ({}%)", used_label, window_label, pct)
+        } else {
+            format!("{}/{} tok", used_label, window_label)
+        }
     }
 }
 
@@ -541,10 +550,13 @@ pub struct RetainedRenderer<W: Write + Send> {
     /// `body_log` — suppresses re-logging so replay never grows the log.
     replaying: bool,
     /// Set once `body_log` evicts its oldest entry (session exceeded
-    /// `MAX_SCROLLBACK_ROWS` logged events). When true the oldest
-    /// transcript prefix can no longer be reconstructed, so `on_resize`
-    /// must NOT clear the host scrollback (`\x1b[3J`) — wiping it would
-    /// lose history the replay can't repaint.
+    /// `MAX_SCROLLBACK_ROWS` logged events): the oldest transcript prefix
+    /// can no longer be reconstructed by the reflow replay. DIAGNOSTIC ONLY
+    /// — `on_resize` clears the host scrollback (`\x1b[3J`) unconditionally;
+    /// this flag merely annotates the resize trace to record that the
+    /// un-reflowable prefix was dropped. (It used to GATE the wipe, but
+    /// skipping it let the reflow stack a duplicate transcript on every
+    /// resize — the "一直重复输出" bug — so the wipe now always fires.)
     body_log_truncated: bool,
 }
 
@@ -3214,9 +3226,10 @@ impl<W: Write + Send> RetainedRenderer<W> {
             _ => {}
         }
         self.body_log.push(line.clone());
-        // Bound memory on very long sessions. Once we drop the oldest
-        // entry the transcript prefix is unrecoverable, so flag it to
-        // disable the resize scrollback wipe (see `body_log_truncated`).
+        // Bound memory on very long sessions. Once we drop the oldest entry the
+        // transcript prefix is unrecoverable by the reflow replay; flag it purely so
+        // the resize trace can note the dropped prefix (see `body_log_truncated` —
+        // it no longer gates the scrollback wipe).
         if self.body_log.len() > MAX_SCROLLBACK_ROWS {
             self.body_log.remove(0);
             self.body_log_truncated = true;
@@ -4818,13 +4831,22 @@ impl<W: Write + Send> Renderer for RetainedRenderer<W> {
         // #709: "向上滚动多出 2 条"). `\x1b[3J` is the only sequence that
         // clears scrollback; the reflow replay below then re-promotes the
         // CORRECT overflow at the new width via its append-only LFs, so
-        // the transcript is rebuilt rather than lost. Skipped when the
-        // log has been truncated (oldest entries evicted) — then the
-        // prefix is unrecoverable and wiping it would drop real history.
-        if !self.body_log_truncated {
-            let _ = self.out.write_all(b"\x1b[3J");
-            crate::tuix_trace!("RSZ", "scrollback cleared (3J)");
-        }
+        // the transcript is rebuilt rather than lost.
+        //
+        // We clear EVEN when `body_log` was truncated. The alternative —
+        // skipping 3J to preserve the evicted prefix — is worse: the reflow
+        // re-appends the whole RETAINED transcript on top of the un-cleared
+        // old copy, so every resize stacks a duplicate (the reported
+        // "一直重复输出" on long sessions). The pre-truncation prefix is
+        // already gone from `body_log` and can't be reflowed anyway, so
+        // clearing it loses only un-repaintable history — an acceptable
+        // trade for not duplicating the visible transcript.
+        let _ = self.out.write_all(b"\x1b[3J");
+        crate::tuix_trace!(
+            "RSZ",
+            "scrollback cleared (3J){}",
+            if self.body_log_truncated { " [log truncated: pre-eviction prefix dropped]" } else { "" }
+        );
         self.screen.resize(cols, rows);
         // `screen.resize` rebuilds the Screen (resetting `sync_suppressed`) —
         // re-assert suppression so the `flush_frame` render_diff below paints
@@ -5093,8 +5115,28 @@ mod tests {
     fn ctx_usage_used_above_one_million_uses_m_unit() {
         // Long-running sessions on a 1m window can park `used` above 1M;
         // keep one decimal so the counter still moves visibly turn-to-turn.
-        assert_eq!(format_ctx_usage(1_200_000, 1_000_000), "1.2m/1m tok");
+        // 1.2m of a 1m window is 120% — over the limit, so the percentage shows.
+        assert_eq!(format_ctx_usage(1_200_000, 1_000_000), "1.2m/1m tok (120%)");
         assert_eq!(format_ctx_usage(2_500_000, 0), "2.5m tok");
+    }
+
+    #[test]
+    fn ctx_usage_surfaces_pct_at_and_over_window() {
+        // The over-window case (e.g. a 339k prompt into a 200k window) must be
+        // visible, not silent — the percentage is the "near/over limit" signal.
+        assert_eq!(format_ctx_usage(339_380, 200_000), "339.4k/200k tok (170%)");
+    }
+
+    #[test]
+    fn ctx_usage_pct_appears_at_ninety_percent_threshold() {
+        // 90% is the inclusive near-limit threshold.
+        assert_eq!(format_ctx_usage(180_000, 200_000), "180.0k/200k tok (90%)");
+    }
+
+    #[test]
+    fn ctx_usage_terse_below_near_limit() {
+        // Just under 90% stays terse (no percentage) — common case unchanged.
+        assert_eq!(format_ctx_usage(179_000, 200_000), "179.0k/200k tok");
     }
 
     fn caps_with_color() -> TerminalCaps {
@@ -12170,6 +12212,41 @@ mod tests {
         assert!(
             out.ends_with("\x1b[?2026l"),
             "resize must close with ESU after the final paint: {:?}",
+            out
+        );
+    }
+
+    /// Regression (long-session resize duplication): once `body_log` evicts its
+    /// oldest entries (`body_log_truncated`), on_resize MUST still clear native
+    /// scrollback (`\x1b[3J`). The reflow below re-appends the whole RETAINED
+    /// transcript; if the wipe is skipped, the previous copy stays stranded and every
+    /// font-zoom step stacks another duplicate (the reported "一直重复输出" on big
+    /// sessions). We trade the already-evicted, un-reflowable prefix for no duplication.
+    #[test]
+    fn on_resize_clears_scrollback_even_after_truncation() {
+        let (mut r, buf) = new_capturing(40, 10);
+        for i in 0..6 {
+            r.render(UiLine::AssistantText(format!("line {i}\n")));
+        }
+        r.render(UiLine::InputPrompt {
+            buf: String::new(),
+            cursor_byte: 0,
+            menu: None,
+            status: status_basic(),
+            attachments: Vec::new(),
+        });
+        r.flush_deferred();
+        // Simulate a long session whose oldest body_log entries were evicted.
+        r.body_log_truncated = true;
+        buf.lock().unwrap().clear();
+
+        r.on_resize(40, 8); // real height change → resize work
+
+        let out = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+        assert!(
+            out.contains("\x1b[3J"),
+            "a truncated session must STILL clear scrollback (3J) to avoid stacking \
+             duplicate transcripts on resize: {:?}",
             out
         );
     }
