@@ -637,6 +637,67 @@ fn background_log_path() -> Result<std::path::PathBuf> {
 /// wrapped in `PgroupChild` and uses `kill_on_drop(false)`, so it survives this
 /// tool call — and, being session-detached (no controlling tty), it gets no
 /// SIGHUP and is reparented to init if atomcode exits.
+/// macOS Phase-1 执行沙箱:当环境变量 `ATOMCODE_BASH_SANDBOX` 为真时,返回一段
+/// seatbelt profile——拒绝读/写凭证与密钥目录(~/.ssh、~/.aws、~/.gnupg、
+/// ~/.config/inscode、~/.config/gcloud、~/.kube、~/.netrc、~/.git-credentials),
+/// 其余一律放行(低破坏)。默认关闭,不影响 CLI;inscode host 通过设置该环境
+/// 变量启用。返回 None 表示不套沙箱。
+#[cfg(target_os = "macos")]
+fn macos_bash_sandbox_profile() -> Option<String> {
+    let enabled = std::env::var("ATOMCODE_BASH_SANDBOX")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if !enabled {
+        return None;
+    }
+    let Some(home) = super::real_home_dir() else {
+        // 安全敏感:沙箱已显式启用却拿不到 home,记一条告警而非静默 fail-open,
+        // 否则会悄悄退化为不套 seatbelt 直接起 shell。
+        eprintln!(
+            "[atomcode] ATOMCODE_BASH_SANDBOX 已启用,但无法解析 home 目录,本次 bash 未套 seatbelt 沙箱"
+        );
+        return None;
+    };
+    Some(seatbelt_deny_profile(&home.to_string_lossy()))
+}
+
+/// 纯函数:给定 home 路径,生成 Phase-1 seatbelt profile 文本。
+/// `(allow default)` 放行一切,再对凭证/密钥目录 `deny file-read*/file-write*`。
+#[cfg(target_os = "macos")]
+fn seatbelt_deny_profile(home: &str) -> String {
+    // 转义 seatbelt 字符串字面量里的 \ 和 "。
+    let h = home.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        "(version 1)(allow default)(deny file-read* file-write* \
+         (subpath \"{h}/.ssh\") (subpath \"{h}/.aws\") (subpath \"{h}/.gnupg\") \
+         (subpath \"{h}/.config/inscode\") (subpath \"{h}/.config/gcloud\") \
+         (subpath \"{h}/.kube\") (literal \"{h}/.netrc\") \
+         (literal \"{h}/.git-credentials\"))"
+    )
+}
+
+/// 构造执行 `bash -c <command>`(ohos 上为 `sh -c`)的 Command。macOS 且沙箱
+/// 启用时,前置 `sandbox-exec -p <profile>` 把子进程关进 seatbelt;其余情况
+/// 退化为直接起 shell,行为不变。
+#[cfg(not(target_os = "windows"))]
+fn new_shell_command(command: &str) -> Command {
+    #[cfg(not(target_env = "ohos"))]
+    let shell = "bash";
+    #[cfg(target_env = "ohos")]
+    let shell = "sh"; // bash is absent on ohos; use sh (mksh)
+
+    #[cfg(target_os = "macos")]
+    if let Some(profile) = macos_bash_sandbox_profile() {
+        let mut cmd = Command::new("sandbox-exec");
+        cmd.arg("-p").arg(profile).arg(shell).arg("-c").arg(command);
+        return cmd;
+    }
+
+    let mut cmd = Command::new(shell);
+    cmd.arg("-c").arg(command);
+    cmd
+}
+
 async fn bash_execute_background(
     command: &str,
     wd: &std::path::Path,
@@ -668,13 +729,8 @@ async fn bash_execute_background(
 
     #[cfg(not(target_os = "windows"))]
     let mut child = {
-        #[cfg(not(target_env = "ohos"))]
-        let mut cmd = Command::new("bash");
-        #[cfg(target_env = "ohos")]
-        let mut cmd = Command::new("sh"); // bash is absent on ohos; use sh (mksh)
-        cmd.arg("-c")
-            .arg(command)
-            .current_dir(wd)
+        let mut cmd = new_shell_command(command);
+        cmd.current_dir(wd)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::from(log_file))
             .stderr(std::process::Stdio::from(err_file))
@@ -782,14 +838,8 @@ pub(crate) async fn run_shell(
 
     #[cfg(not(target_os = "windows"))]
     let mut child = {
-        #[cfg(not(target_env = "ohos"))]
-        let mut cmd = Command::new("bash");
-        #[cfg(target_env = "ohos")]
-        let mut cmd = Command::new("sh");
-
-        cmd.arg("-c")
-            .arg(command)
-            .current_dir(wd)
+        let mut cmd = new_shell_command(command);
+        cmd.current_dir(wd)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -3817,6 +3867,41 @@ mod detect_cd_target_tests {
             detect_cd_target("cd '/tmp/a b'"),
             Some("/tmp/a b".to_string())
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_profile_denies_credential_dirs() {
+        let p = super::seatbelt_deny_profile("/Users/alice");
+        assert!(p.starts_with("(version 1)(allow default)(deny file-read* file-write*"));
+        // 凭证/密钥目录被 deny。
+        // 断言覆盖全部 8 个 deny 路径,任一从 profile 中误删都会被测试捕获。
+        for s in [
+            "(subpath \"/Users/alice/.ssh\")",
+            "(subpath \"/Users/alice/.aws\")",
+            "(subpath \"/Users/alice/.gnupg\")",
+            "(subpath \"/Users/alice/.config/inscode\")",
+            "(subpath \"/Users/alice/.config/gcloud\")",
+            "(subpath \"/Users/alice/.kube\")",
+            "(literal \"/Users/alice/.netrc\")",
+            "(literal \"/Users/alice/.git-credentials\")",
+        ] {
+            assert!(p.contains(s), "profile 缺少 {s}");
+        }
+    }
+
+    /// 串行化所有读写 `ATOMCODE_BASH_SANDBOX` 的测试:进程级 env 改动在多线程
+    /// 默认并行的测试下是数据竞争,且会污染其它测试。
+    #[cfg(target_os = "macos")]
+    static SANDBOX_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sandbox_off_by_default() {
+        let _guard = SANDBOX_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // 未设环境变量时不套沙箱(默认关、不影响 CLI)。
+        std::env::remove_var("ATOMCODE_BASH_SANDBOX");
+        assert!(super::macos_bash_sandbox_profile().is_none());
     }
 
     #[test]
