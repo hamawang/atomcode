@@ -1617,7 +1617,13 @@ fn check_destructive_command(command: &str) -> Option<String> {
     // This catches shell redirects to sensitive system files
     let critical_files = ["/etc/passwd", "/etc/shadow", "/etc/hosts", "/etc/sudoers"];
     for critical in critical_files {
-        if cmd.contains(&format!("> {}", critical)) || cmd.contains(&format!(">> {}", critical)) {
+        let patterns = [
+            format!("> {}", critical),
+            format!(">> {}", critical),
+            format!(">{}", critical),
+            format!(">>{}", critical),
+        ];
+        if patterns.iter().any(|p| cmd.contains(p)) {
             return Some(format!(
                 "Destructive command detected: Critical system file overwrite. Command: {}",
                 command
