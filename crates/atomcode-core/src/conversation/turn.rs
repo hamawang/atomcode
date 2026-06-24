@@ -121,7 +121,7 @@ impl TurnTracker {
     pub fn on_message_added(&mut self, msg_idx: usize) {
         if let Some(current) = self.turns.last_mut() {
             if current.status == TurnStatus::Active {
-                current.msg_count = msg_idx - current.start_idx + 1;
+                current.msg_count = msg_idx.saturating_sub(current.start_idx) + 1;
             }
         }
     }
