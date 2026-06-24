@@ -136,11 +136,7 @@ fn find_file_recursive(
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.')
-                || name == "node_modules"
-                || name == "target"
-                || name == ".git"
-            {
+            if name.starts_with('.') || super::should_skip_dir(&name) {
                 continue;
             }
             let p = entry.path();
