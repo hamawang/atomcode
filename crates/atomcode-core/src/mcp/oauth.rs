@@ -148,7 +148,7 @@ impl McpTokenStore {
                 .with_context(|| format!("Failed to create {}", parent.display()))?;
         }
         let text = toml::to_string_pretty(file).context("Failed to serialize MCP auth")?;
-        std::fs::write(&self.path, text)
+        crate::setup::fs_atomic::atomic_write(&self.path, text.as_bytes(), 0o600)
             .with_context(|| format!("Failed to write {}", self.path.display()))
     }
 }
