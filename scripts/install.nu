@@ -9,7 +9,7 @@
 #   $env.ATOMCODE_PREFIX    install dir (default: see per-OS logic below)
 # IMPORTANT: when changing install paths, registry edits, or filenames here,
 # also update scripts/uninstall.nu AND
-# crates/atomcode-core/src/uninstall/paths.rs. The CI parity test guards
+# crates/atomcode-cli/src/uninstall/paths.rs. The CI parity test guards
 # the manifest, but binary path / PATH edit are not checked.
 
 # --- constants ---
@@ -80,7 +80,7 @@ def main [
   } else if ($platform == "darwin" or $platform == "linux") {
     # Check if /usr/local/bin is writable
     let test_path = "/usr/local/bin"
-    let test_file = $"(pwd)/.atomcode-writable-probe"
+    let test_file = $"($test_path)/.atomcode-writable-probe"
     let writable = (try {
       touch $test_file
       rm $test_file
@@ -93,7 +93,17 @@ def main [
     $"($env.HOME)/.local/bin"
   })
 
-  mkdir $prefix
+  if not ($prefix | path exists) {
+    if ($platform == "windows") {
+      mkdir $prefix
+    } else {
+      try {
+        mkdir $prefix
+      } catch {
+        ^sudo mkdir -p $prefix
+      }
+    }
+  }
 
   # --- referral invite code handling ---
   if ($invite_code | is-not-empty) {
@@ -170,10 +180,9 @@ def main [
     mv $tmp_file $dest
   } else {
     chmod +x $tmp_file
-    if ($prefix | path exists) {
+    try {
       mv $tmp_file $dest
-    } else {
-      # Directory doesn't exist, need sudo
+    } catch {
       print $"==> Installing to ($dest) (sudo required)"
       ^sudo mv $tmp_file $dest
     }
@@ -197,8 +206,7 @@ def main [
     # Check if prefix is already in PATH
     let paths = ($env.PATH | split row (char esep))
     if ($prefix not-in $paths) {
-      let rc_path = $"($env.HOME)/.config/nushell/env.nu"
-      mkdir $"($env.HOME)/.config/nushell"
+      let rc_path = ($nu.env-path | default $"($env.HOME)/.config/nushell/env.nu")
       let line = $"$env.PATH = ($prefix) + ':' + ($env.PATH)"
       if ($rc_path | path exists) {
         let has_line = (open $rc_path | lines | any { |it| ($it | str trim) == ($line | str trim) })
@@ -212,6 +220,8 @@ def main [
           print ""
         }
       } else {
+        let rc_dir = ($rc_path | path dirname)
+        if not ($rc_dir | path exists) { mkdir $rc_dir }
         $"\n# Added by AtomCode installer\n($line)\n" | save $rc_path
         print $"Created ($rc_path) and added ($prefix) to PATH"
         print ""

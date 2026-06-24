@@ -3,7 +3,7 @@
 #   curl -fsSL https://atomgit.com/atomgit_atomcode/atomcode/raw/main/scripts/uninstall.nu | nu
 #
 # Flags:
-#   --yes          skip prompts (use defaults: G1=yes, G2=no, G3=yes)
+#   --yes          skip prompts (use defaults: G2=no, G3=yes)
 #   --purge        delete everything including $ATOMCODE_HOME config/data
 #   --keep-data    only delete binary + PATH entry
 #   --dry-run      print plan, do nothing
@@ -80,7 +80,7 @@ def main [
 
   # Check for Nushell config PATH additions
   let home_dir = ($env.HOME? | default ($env.USERPROFILE? | default ''))
-  let nu_config = $"($home_dir)/.config/nushell/env.nu"
+  let nu_config = ($nu.env-path | default $"($home_dir)/.config/nushell/env.nu")
   if ($nu_config | path exists) {
     let has_atomcode = (open $nu_config | lines | any { |it| ($it | str trim | str starts-with "# Added by AtomCode installer") })
     if $has_atomcode { print $"  ($nu_config) (PATH line)" }
@@ -129,11 +129,11 @@ def main [
   if $do_g3 {
     for f in $GROUP3_FILES {
       let p = $"($data_dir)/($f)"
-      rm --force $p 2>/dev/null
+      rm --force $p
     }
     for d in $GROUP3_DIRS {
       let p = $"($data_dir)/($d)"
-      rm --recursive --force $p 2>/dev/null
+      rm --recursive --force $p
     }
     for pre in $GROUP3_PREFIXES {
       let pattern = ($data_dir | path join $"($pre)*" | str replace --all '\' '/')
@@ -145,11 +145,11 @@ def main [
   if $do_g2 {
     for f in $GROUP2_FILES {
       let p = $"($data_dir)/($f)"
-      rm --force $p 2>/dev/null
+      rm --force $p
     }
   }
   # Try to remove data dir if empty
-  rm $data_dir 2>/dev/null
+  try { rm $data_dir } catch {}
 
   # rc cleanup (Nushell config)
   if ($nu_config | path exists) {
@@ -185,14 +185,14 @@ def main [
       rm --force $bin
       for f in ["atomcode.bak", ".atomcode.rolling", ".atomcode.download", ".atomcode.writable-probe"] {
         let p = $"($bin_dir)/($f)"
-        rm --force $p 2>/dev/null
+        rm --force $p
       }
     } catch {
       # If we can't delete, try sudo (Unix)
       if ($nu.os-info.name != "windows") {
         ^sudo rm -f $bin
         for f in ["atomcode.bak", ".atomcode.rolling", ".atomcode.download", ".atomcode.writable-probe"] {
-          ^sudo rm -f $"($bin_dir)/($f)" 2>/dev/null
+          ^sudo rm -f $"($bin_dir)/($f)"
         }
       } else {
         print -e $"could not remove ($bin) — close any running atomcode.exe and re-run."
@@ -207,10 +207,6 @@ def main [
 # --- interactive prompts ---
 def interactive_prompt [group: string] {
   match $group {
-    "g1" => {
-      let ans = (input "[Group 1] Remove binary and PATH edit? [Y/n]: ")
-      not ($ans | str downcase | str starts-with "n")
-    }
     "g2" => {
       let ans = (input "[Group 2] Remove credentials and global config? [y/N]: ")
       ($ans | str downcase | str starts-with "y")

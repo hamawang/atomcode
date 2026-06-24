@@ -133,11 +133,13 @@ def main [
   step "Building atomcode (debug)"
   cd $project_root
   ^cargo build | last 5
+  if ($env.LAST_EXIT_CODE != 0) { error "Debug build failed" }
   success "Debug build OK"
 
   if $release {
     step "Building atomcode (release)"
     ^cargo build --release | last 5
+    if ($env.LAST_EXIT_CODE != 0) { error "Release build failed" }
     success "Release build OK: target/release/atomcode"
   }
 
@@ -166,7 +168,8 @@ def main [
   let cargo_bin = $"($env.HOME)/.cargo/bin"
   if not ($env.PATH | split row (char esep) | any { |p| $p == $cargo_bin }) {
     warn "Add Cargo to your PATH permanently:"
-    print "    Add this to ~/.config/nushell/env.nu:"
+    let nu_env_path = ($nu.env-path | default $"($env.HOME)/.config/nushell/env.nu")
+    print $"    Add this to ($nu_env_path):"
     print "      $env.PATH = ($cargo_bin) + ':' + ($env.PATH)"
   }
 }
