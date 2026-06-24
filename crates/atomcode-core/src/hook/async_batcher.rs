@@ -272,8 +272,11 @@ impl AsyncWebhookBatcher {
                 }
                 Err(e) => {
                     last_error = Some(format!("Request failed at attempt {}: {}", attempt + 1, e));
-                    // 指数退避重试
-                    tokio::time::sleep(Duration::from_millis(100 * 2u64.pow(attempt))).await;
+                    // 指数退避重试 (saturating to avoid overflow on large retry counts)
+                    let backoff_ms = 100u64
+                        .saturating_mul(2u64.saturating_pow(attempt))
+                        .min(60_000);
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 }
             }
         }
