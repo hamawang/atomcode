@@ -3885,6 +3885,12 @@ mod detect_cd_target_tests {
                 .any(|(k, _)| k == "npm_config_ignore_scripts"),
             "开启时应注入 npm_config_ignore_scripts"
         );
+        assert!(
+            on.as_std()
+                .get_envs()
+                .any(|(k, _)| k == "YARN_ENABLE_SCRIPTS"),
+            "开启时应注入 YARN_ENABLE_SCRIPTS(yarn berry 路径)"
+        );
         std::env::remove_var("ATOMCODE_BASH_SANDBOX");
     }
 
