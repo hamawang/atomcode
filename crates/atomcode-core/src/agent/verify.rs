@@ -209,15 +209,24 @@ impl AgentLoop {
                 Err(_) => continue,
             };
             let new_content = if old_size == 0 {
-                &content
+                content.as_str()
             } else {
-                // Approximate: skip old_size bytes (may split a UTF-8 char, but log lines are mostly ASCII)
                 let skip = old_size as usize;
-                if skip < content.len() {
-                    &content[skip..]
-                } else {
+                if skip >= content.len() {
                     continue;
                 }
+                // Advance to the nearest char boundary at or after `skip`:
+                // old_size is a byte offset that may split a multi-byte
+                // UTF-8 sequence (e.g. CJK text in log files), and slicing
+                // at a non-boundary panics.
+                let mut boundary = skip;
+                while boundary < content.len() && !content.is_char_boundary(boundary) {
+                    boundary += 1;
+                }
+                if boundary >= content.len() {
+                    continue;
+                }
+                &content[boundary..]
             };
 
             // Look for error patterns in the new content only
