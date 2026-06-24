@@ -1058,24 +1058,31 @@ fn format_exit_marker(elapsed_secs: f64, code: Option<i32>) -> String {
 fn has_background_ampersand(cmd: &str) -> bool {
     let bytes = cmd.as_bytes();
     let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
     while i < bytes.len() {
-        if bytes[i] == b'&' {
-            let next = bytes.get(i + 1).copied();
-            // `&&` is logical AND — skip both bytes, not a background marker.
-            if next == Some(b'&') {
-                i += 2;
-                continue;
+        match bytes[i] {
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b'&' if !in_single && !in_double => {
+                let next = bytes.get(i + 1).copied();
+                // `&&` is logical AND — skip both bytes, not a background marker.
+                if next == Some(b'&') {
+                    i += 2;
+                    continue;
+                }
+                // Accept `&` followed by whitespace, end-of-string, `;`, or `|`
+                // (but reject `&|` which isn't a valid shell token anyway).
+                let prev_ok = i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b')');
+                let next_ok = matches!(
+                    next,
+                    None | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b';') | Some(b'|')
+                );
+                if prev_ok && next_ok {
+                    return true;
+                }
             }
-            // Accept `&` followed by whitespace, end-of-string, `;`, or `|`
-            // (but reject `&|` which isn't a valid shell token anyway).
-            let prev_ok = i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b')' | b'\'' | b'"');
-            let next_ok = matches!(
-                next,
-                None | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b';') | Some(b'|')
-            );
-            if prev_ok && next_ok {
-                return true;
-            }
+            _ => {}
         }
         i += 1;
     }
