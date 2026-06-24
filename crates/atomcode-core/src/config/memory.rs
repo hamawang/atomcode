@@ -75,7 +75,8 @@ impl MemoryStore {
         if needs_newline {
             writeln!(file)?;
         }
-        writeln!(file, "- {}", content.trim())
+        let sanitized = content.trim().replace(['\n', '\r'], " ");
+        writeln!(file, "- {}", sanitized)
     }
 
     pub fn remove_matching(&self, keyword: &str) -> io::Result<Vec<String>> {
