@@ -3904,6 +3904,21 @@ mod detect_cd_target_tests {
         assert!(super::macos_bash_sandbox_profile().is_none());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sandbox_on_when_env_set() {
+        let _guard = SANDBOX_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // 覆盖启用路径:env=1 → 走 real_home_dir() → seatbelt_deny_profile()
+        // 整链返回 Some(profile)。否则环境变量解析被改错时沙箱会被静默禁用、
+        // 而只有关闭路径的测试仍全过(CI 不报警)。
+        std::env::set_var("ATOMCODE_BASH_SANDBOX", "1");
+        let p = super::macos_bash_sandbox_profile();
+        std::env::remove_var("ATOMCODE_BASH_SANDBOX");
+        let p = p.expect("ATOMCODE_BASH_SANDBOX=1 时应返回 Some(profile)");
+        assert!(p.contains("(deny file-read* file-write*"));
+        assert!(p.contains("/.ssh"));
+    }
+
     #[test]
     fn non_cd_returns_none() {
         assert_eq!(detect_cd_target("ls /tmp"), None);
