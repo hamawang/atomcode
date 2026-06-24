@@ -271,6 +271,13 @@ fn sr_scan(
                 continue;
             }
         }
+        // Skip files larger than 10 MiB to avoid OOM on huge files
+        // (minified bundles, large logs, etc.)
+        if let Ok(meta) = std::fs::metadata(file_path) {
+            if meta.len() > 10 * 1024 * 1024 {
+                continue;
+            }
+        }
         let content = match std::fs::read_to_string(file_path) {
             Ok(c) => c,
             Err(_) => continue, // skip binary/unreadable files
