@@ -409,6 +409,13 @@ impl LlmProvider for ClaudeProvider {
 
                 buffer.push_str(&text);
 
+                if buffer.len() > 10 * 1024 * 1024 {
+                    let _ = tx.send(Ok(StreamEvent::Error(
+                        "Stream error: line exceeded 10 MiB without newline".to_string(),
+                    )));
+                    return;
+                }
+
                 while let Some(pos) = buffer.find('\n') {
                     let line = buffer[..pos].trim().to_string();
                     buffer = buffer[pos + 1..].to_string();
