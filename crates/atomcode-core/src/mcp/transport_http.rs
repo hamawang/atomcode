@@ -309,10 +309,22 @@ impl McpClient for HttpClient {
             }
         });
 
-        let result = self.send_request("initialize", Some(params)).await?;
+        let result = match self.send_request("initialize", Some(params)).await {
+            Ok(r) => r,
+            Err(e) => {
+                *self.status.lock().await = ServerStatus::Failed(e.to_string());
+                return Err(e);
+            }
+        };
 
-        let init_result: InitializeResult =
-            serde_json::from_value(result).context("Failed to parse initialize result")?;
+        let init_result: InitializeResult = match serde_json::from_value(result) {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("Failed to parse initialize result: {}", e);
+                *self.status.lock().await = ServerStatus::Failed(msg.clone());
+                return Err(anyhow::anyhow!(msg));
+            }
+        };
 
         // Send initialized notification (MCP spec requirement — fire and forget)
         let _ = self.send_notification("notifications/initialized").await;
