@@ -202,12 +202,30 @@ fn compute_dir_hash(dir: &std::path::Path) -> String {
 }
 
 fn collect_file_paths(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    collect_file_paths_inner(dir, out, 0);
+}
+
+const MAX_COLLECT_DEPTH: usize = 64;
+
+fn collect_file_paths_inner(
+    dir: &std::path::Path,
+    out: &mut Vec<std::path::PathBuf>,
+    depth: usize,
+) {
+    if depth > MAX_COLLECT_DEPTH {
+        tracing::warn!("collect_file_paths: max depth exceeded at {}, skipping", dir.display());
+        return;
+    }
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            // Use symlink_metadata to avoid following symlinks (prevents loops).
+            let is_dir = std::fs::symlink_metadata(&path)
+                .map(|m| m.is_dir())
+                .unwrap_or(false);
+            if is_dir {
                 // Skip .seed-hash from hash computation to avoid self-reference.
-                collect_file_paths(&path, out);
+                collect_file_paths_inner(&path, out, depth + 1);
             } else if path.file_name().and_then(|n| n.to_str()) != Some(SEED_HASH_FILE) {
                 out.push(path);
             }
