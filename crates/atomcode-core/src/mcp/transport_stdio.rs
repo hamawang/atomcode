@@ -73,6 +73,17 @@ impl StdioClient {
 
     /// Start the subprocess and set up communication.
     async fn start(&self) -> Result<()> {
+        // 纵深防御:拒绝把 shell 解释器当 stdio MCP 启动命令。`sh -c <payload>`
+        // 这种是命令注入而非 MCP server。host(inscode)在配置写入侧也拦,但绕过
+        // host(直接改 mcp.json / 走 CLI)时,这里在真正起进程前仍能挡住。
+        if is_shell_interpreter(&self.command) {
+            bail!(
+                "拒绝启动:MCP server 命令不能是 shell 解释器(如 sh/bash/zsh);\
+                 请直接填写 MCP server 可执行文件(npx、node、python 等),当前为 {:?}",
+                self.command
+            );
+        }
+
         // On Windows, commands like `npx`, `npm` are .cmd/.bat scripts
         // that cannot be spawned directly via Command::new(). Wrap them
         // through `cmd.exe /C` so the OS can locate and execute them.
@@ -442,6 +453,27 @@ fn windows_wrap_command(command: &str, args: &[String]) -> (String, Vec<String>)
     wrap_cmd_script(command, args, "cmd.exe")
 }
 
+/// 判断 stdio MCP 启动命令是否为 shell 解释器(取 basename,去 `.exe` 后缀,
+/// 大小写不敏感)。合法 stdio MCP server 是用 stdio 说协议的可执行文件
+/// (npx/node/python 等),绝不是裸 shell;`sh -c <payload>` 是命令注入形态。
+///
+/// 刻意**不**含 `cmd`:Windows 下 `cmd /C npx` 是合法自包裹模式(见
+/// `wrap_cmd_script` 文档),且 npx/.cmd 由 `windows_wrap_command` 自动包裹,
+/// 用户无需手动用 cmd。其余 unix shell 与 powershell 没有合法用途,一律拒绝。
+fn is_shell_interpreter(command: &str) -> bool {
+    const SHELLS: &[&str] = &[
+        "sh", "bash", "zsh", "dash", "ash", "fish", "ksh", "csh", "tcsh", "pwsh",
+        "powershell",
+    ];
+    let base = command
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(command)
+        .trim_end_matches(".exe");
+    SHELLS.iter().any(|s| s.eq_ignore_ascii_case(base))
+}
+
 impl Drop for StdioClient {
     fn drop(&mut self) {
         // Try to kill the subprocess gracefully
@@ -460,6 +492,18 @@ mod tests {
     // --- Platform-independent tests for wrap_cmd_script logic ---
     // These run on ALL platforms (macOS, Linux, Windows) so we can
     // verify the wrapping logic locally without a Windows machine.
+
+    #[test]
+    fn shell_interpreters_are_rejected_but_real_servers_allowed() {
+        // 各种 shell 形态(绝对路径 / 大小写 / .exe)一律识别为解释器。
+        for c in ["sh", "/bin/sh", "bash", "/usr/bin/zsh", "BASH", "powershell", "pwsh.exe"] {
+            assert!(is_shell_interpreter(c), "应识别为 shell: {c}");
+        }
+        // 合法 MCP server 可执行文件不误伤;cmd 因 Windows 自包裹模式放过。
+        for c in ["npx", "node", "python", "uvx", "/usr/local/bin/node", "deno", "cmd", "cmd.exe"] {
+            assert!(!is_shell_interpreter(c), "不应误伤: {c}");
+        }
+    }
 
     #[test]
     fn wrap_npx() {
