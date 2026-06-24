@@ -1362,16 +1362,34 @@ impl<W: Write + Send> RetainedRenderer<W> {
         } else {
             String::new()
         };
-        // Widths of the static " · " separators between visible parts.
-        // parts are [model, vision?, cwd, ctx?]; " · " is 3 chars each.
+        // Width of the " · " separators between visible parts.
+        // The vision glyph (U+F06E, nf-fa-eye) visually occupies ~2 terminal
+        // columns in Nerd Font terminals but `display_width` reports 1.
+        // To keep the icon visually centred between neighbouring separators
+        // we shrink the separator gaps on either side by one space each:
+        //   before vision:  " ·"  (space+dot, no trailing space)
+        //   after vision:   "· "  (dot+space, no leading space)
+        // All other separators remain the full " · " (3 cols).
+        // This is accounted for in `sep_w` below and in the `left`
+        // construction further down.
         let cwd_present = !status.cwd.is_empty();
-        let sep_w = 3 * {
-            let mut n: usize = if !model_str.is_empty() { 1 } else { 0 };
-            if vision_str.is_some() { n += 1; }
-            if cwd_present { n += 1; }
-            if !ctx_str.is_empty() { n += 1; }
-            n.saturating_sub(1)
-        };
+        let vision_present = vision_str.is_some();
+        // Number of parts and gaps.
+        let n_parts: usize = (if !model_str.is_empty() { 1 } else { 0 })
+            + (if vision_present { 1 } else { 0 })
+            + (if cwd_present { 1 } else { 0 })
+            + (if !ctx_str.is_empty() { 1 } else { 0 });
+        let n_gaps = n_parts.saturating_sub(1);
+        // Start from all 3-col gaps, then subtract for vision-adjacent ones.
+        let mut sep_w = 3 * n_gaps;
+        if vision_present {
+            sep_w -= 1; // gap before vision: " ·" is 2 cols
+            if !cwd_present && ctx_str.is_empty() {
+                // vision is the last element — no gap after it
+            } else {
+                sep_w -= 1; // gap after vision: "· " is 2 cols
+            }
+        }
         let cwd_budget = left_max
             .saturating_sub(crate::width::display_width(&model_str))
             .saturating_sub(vision_w)
@@ -1382,6 +1400,9 @@ impl<W: Write + Send> RetainedRenderer<W> {
         if !model_str.is_empty() {
             parts.push(model_str);
         }
+        // Record where the vision indicator will land so we can shrink
+        // the separators on either side of it (see sep_w comment above).
+        let vision_idx: Option<usize> = if vision_present { Some(parts.len()) } else { None };
         if let Some(v) = vision_str {
             parts.push(v);
         }
@@ -1402,7 +1423,23 @@ impl<W: Write + Send> RetainedRenderer<W> {
         // NOTE: the goal indicator is NOT appended here any more — it lives on
         // its own dedicated footer row (`build_goal_row`) so it can't be the
         // first thing truncated off this line under a hint / narrow terminal.
-        let left = parts.join(" · ");
+        let mut left = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                // Shrink separators adjacent to the vision glyph: the
+                // glyph visually occupies ~2 columns in Nerd Font
+                // terminals (though display_width reports 1), so we
+                // drop one space from the neighbouring gap on each side
+                // to keep the icon visually centred.
+                let sep: &str = match vision_idx {
+                    Some(vi) if i == vi => " ·",
+                    Some(vi) if i == vi + 1 => "· ",
+                    _ => " · ",
+                };
+                left.push_str(sep);
+            }
+            left.push_str(part);
+        }
 
         // Helper: emit the badge (with trailing space) then the rest, so
         // the mode indicator is always at column 0 (after PAD_COL) and
