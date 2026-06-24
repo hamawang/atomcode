@@ -865,6 +865,13 @@ impl AgentLoop {
             ));
         }
 
+        if internal_enabled("run_workflow") {
+            tool_registry.register_sync(Box::new(crate::tool::run_workflow::RunWorkflowTool {
+                config: config.clone(),
+                skills: skill_registry.clone(),
+            }));
+        }
+
         let shared_tools = std::sync::Arc::new(tool_registry);
         Self::new_from_shared_bootstrap(
             config,

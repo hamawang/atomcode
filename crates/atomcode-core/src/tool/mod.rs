@@ -22,6 +22,7 @@ pub mod todo;
 pub mod trace_callees;
 pub mod trace_callers;
 pub mod trace_chain;
+pub mod run_workflow;
 pub mod use_skill;
 pub mod web_fetch;
 pub mod web_search;
