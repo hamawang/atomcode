@@ -2185,11 +2185,12 @@ async fn run_headless(
                     // (e.g. a race), honor the flag.
                     eprintln!("[headless] auto-approved {}: {}", tool_name, reason);
                     cmd_tx.send(AgentCommand::ApproveTool)?;
-                } else if tool_name == "bash" {
-                    // -p / headless cannot prompt; user opts in by using non-interactive mode.
-                    eprintln!("[headless] auto-approved bash: {}", reason);
-                    cmd_tx.send(AgentCommand::ApproveTool)?;
                 } else {
+                    // 不再对 bash 默认放行:headless/-p 下触发 ApprovalNeeded 的只会是
+                    // RequireApprovalAlways(破坏性)bash——自动放行等于在 CI/无人值守里
+                    // 静默执行破坏性命令。要在 headless 放行须显式传
+                    // --dangerously-skip-permissions(走上面 skip_permissions 分支)。
+                    // 非破坏性 bash 由 will_auto_approve 直接放行、根本不会到这里。
                     // Always shown — security signal must not be silent.
                     eprintln!("[approval-denied] tool={} reason={}", tool_name, reason);
                     cmd_tx.send(AgentCommand::DenyTool)?;
