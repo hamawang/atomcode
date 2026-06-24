@@ -186,6 +186,7 @@ impl Tool for ParallelEditTool {
                 parsed.files.len()
             ));
         }
+        let mut seen_paths = std::collections::HashSet::new();
         for (i, f) in parsed.files.iter().enumerate() {
             if f.path.trim().is_empty() {
                 return Err(format!("files[{}].path is empty", i));
@@ -195,6 +196,12 @@ impl Tool for ParallelEditTool {
                     "files[{}].instruction is empty. Each file needs a concrete edit description; \
                      a sub-agent with no instruction will either fake an edit or burn its budget.",
                     i
+                ));
+            }
+            if !seen_paths.insert(f.path.trim().to_string()) {
+                return Err(format!(
+                    "files[{}].path '{}' is duplicated — parallel edits to the same file cause data loss (last write wins). Use a single edit with combined instructions instead.",
+                    i, f.path
                 ));
             }
         }
