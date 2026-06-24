@@ -307,6 +307,16 @@ impl AgentLoop {
                             {
                                 continue;
                             }
+                            // Skip files larger than 1 MB to avoid memory
+                            // exhaustion when error output references a huge
+                            // file (e.g. a minified bundle or generated file).
+                            const MAX_INJECT_BYTES: u64 = 1_048_576;
+                            let too_large = std::fs::metadata(&path)
+                                .map(|m| m.len() > MAX_INJECT_BYTES)
+                                .unwrap_or(false);
+                            if too_large {
+                                continue;
+                            }
                             if let Ok(content) = std::fs::read_to_string(&path) {
                                 let lines: Vec<&str> = content.lines().collect();
                                 let preview = if lines.len() > 50 {
