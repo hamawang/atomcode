@@ -123,8 +123,10 @@ fn list_dir_scan(dir: &std::path::Path, depth: usize) -> std::result::Result<Vec
     Ok(lines)
 }
 
+const MAX_DIR_ENTRIES: usize = 200;
+
 fn scan_dir(lines: &mut Vec<String>, dir: &std::path::Path, depth: usize, max_depth: usize) {
-    if depth > max_depth {
+    if depth > max_depth || lines.len() >= MAX_DIR_ENTRIES {
         return;
     }
 
@@ -140,6 +142,9 @@ fn scan_dir(lines: &mut Vec<String>, dir: &std::path::Path, depth: usize, max_de
     items.sort_by_key(|e| e.file_name());
 
     for entry in &items {
+        if lines.len() >= MAX_DIR_ENTRIES {
+            return;
+        }
         let name = entry.file_name().to_string_lossy().to_string();
         let indent = "  ".repeat(depth);
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
