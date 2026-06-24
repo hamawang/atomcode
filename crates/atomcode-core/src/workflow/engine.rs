@@ -45,9 +45,12 @@ impl WorkflowEngine {
 
     /// 执行一个 workflow 定义。
     ///
-    /// - 先校验必填 inputs，缺失则立即返回失败。
-    /// - 按顺序执行每个 step，按 `on_fail` 决定 stop/continue。
-    /// - `event_tx` 预留给 Task 8 的 TurnEvent 流式输出，目前忽略。
+    /// - 先绑定 inputs（补默认值、校验必填，缺失则立即返回失败）。
+    /// - 按声明顺序分组执行 steps（parallel 组并发 / when 跳过 / on_fail 决定 stop/continue/retry）。
+    /// - `_event_tx`：本期不使用；workflow 进度由 `run_workflow` 工具的结构化 output 体现，
+    ///   实时 step 事件（spec §7）列为后续迭代。
+    /// - TODO(workflow §8)：`def.allowed_tools` 目前仅由 parser 解析、引擎尚未消费；后续应在
+    ///   command/agent step 委托前用它收窄可用工具（prompt/skill 已有 `PROMPT_STEP_ALLOWED_TOOLS` 只读白名单）。
     pub async fn run(
         &self,
         def: &WorkflowDef,
