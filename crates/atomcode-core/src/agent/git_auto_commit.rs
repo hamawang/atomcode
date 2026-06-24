@@ -153,10 +153,17 @@ fn command_output_message(output: &std::process::Output) -> String {
 fn generate_commit_message(files: &[String]) -> String {
     let file_count = files.len();
 
-    // Extract short file names for the message
-    let short_names: Vec<&str> = files
+    // Extract short file names for the message, sanitizing newlines
+    // to prevent commit trailer injection via filenames containing 
+.
+    let short_names: Vec<String> = files
         .iter()
-        .map(|f| f.rsplit('/').next().unwrap_or(f))
+        .map(|f| {
+            f.rsplit('/')
+                .next()
+                .unwrap_or(f)
+                .replace(['\n', '\r'], " ")
+        })
         .collect();
 
     if file_count == 1 {
