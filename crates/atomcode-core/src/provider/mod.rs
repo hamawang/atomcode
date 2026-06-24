@@ -853,17 +853,20 @@ mod tests {
         assert!(model_name_suggests_vision("got-ocr-1.0")); // lowercase
     }
 
-    /// Documented false-positive risk on the new `ocr` clause: any model
-    /// name containing the substring `ocr` would match. None of today's
-    /// well-known text-only models trigger this. If a future text-only
-    /// model name does, this test will fail and a maintainer will know
-    /// to tighten the heuristic.
+    /// Documented false-positive risk on the `ocr`-substring clause: any model
+    /// name that happens to contain the letters "ocr" inside a larger word
+    /// (e.g. `mediocre`, `socrate`, `mydocreader`) must NOT match — only
+    /// explicit OCR prefixes/suffixes on a dash boundary should trigger.
+    /// If a future text-only model name triggers a false positive, this test
+    /// will fail and a maintainer will know to tighten the heuristic.
     #[test]
     fn vision_heuristic_documented_false_positives() {
-        // Contrived placeholder — `focar` contains `ocar`, not `ocr`,
-        // so this is actually safe. Kept here so the comment lives in
-        // a real test and a future false-positive case can be added.
+        // Names that happen to contain "ocr" as a substring of a larger word
+        // must NOT match — only explicit OCR prefixes/suffixes should trigger.
         assert!(!model_name_suggests_vision("focar-text-7b"));
+        assert!(!model_name_suggests_vision("mediocre-oss-7b"));
+        assert!(!model_name_suggests_vision("socrate-7b"));
+        assert!(!model_name_suggests_vision("mydocreader"));
     }
 
     // ── Security: OAuth token exfiltration guard ──────────────────

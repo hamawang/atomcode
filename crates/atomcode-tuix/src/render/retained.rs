@@ -1398,7 +1398,9 @@ impl<W: Write + Send> RetainedRenderer<W> {
             + (if cwd_present { 1 } else { 0 })
             + (if !ctx_str.is_empty() { 1 } else { 0 });
         let n_gaps = n_parts.saturating_sub(1);
-        // Start from all 3-col gaps, then subtract for vision-adjacent ones.
+        // BUDGET uses a flat 3 columns per gap (conservative — actual
+        // rendering may shrink separators adjacent to the Nerd Font
+        // vision glyph when unicode_symbols is true).
         let sep_w = 3 * n_gaps;
         let cwd_budget = left_max
             .saturating_sub(crate::width::display_width(&model_str))
@@ -1436,14 +1438,17 @@ impl<W: Write + Send> RetainedRenderer<W> {
         let mut left = String::new();
         for (i, part) in parts.iter().enumerate() {
             if i > 0 {
-                // Shrink separators adjacent to the vision glyph: the
-                // glyph visually occupies ~2 columns in Nerd Font
-                // terminals (though display_width reports 1), so we
-                // drop one space from the neighbouring gap on each side
-                // to keep the icon visually centred.
+                // Shrink separators adjacent to the vision glyph when
+                // using Nerd Font: the glyph visually occupies ~2
+                // columns in Nerd Font terminals (though display_width
+                // reports 1), so we drop one space from the neighbouring
+                // gap on each side to keep the icon visually centred.
+                // With i18n text fallback the glyph is replaced by e.g.
+                // "[Vision]", which uses standard-width characters —
+                // keep the standard " · " spacing there.
                 let sep: &str = match vision_idx {
-                    Some(vi) if i == vi => " ·",
-                    Some(vi) if i == vi + 1 => "· ",
+                    Some(vi) if i == vi && self.caps.unicode_symbols => " ·",
+                    Some(vi) if i == vi + 1 && self.caps.unicode_symbols => "· ",
                     _ => " · ",
                 };
                 left.push_str(sep);

@@ -500,23 +500,32 @@ fn try_attach_image_from_path(text: &str) -> Option<(ImagePart, u64)> {
         bytes = std::fs::read(path).ok()?;
         media_type = detect_image_type_from_bytes(&bytes)?;
     } else {
-        media_type = match path
+        let ext_media_type = match path
             .extension()
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase())
             .as_deref()
         {
-            Some("png") => "image/png",
-            Some("jpg") | Some("jpeg") => "image/jpeg",
-            Some("gif") => "image/gif",
-            Some("webp") => "image/webp",
-            _ => return None,
+            Some("png") => Some("image/png"),
+            Some("jpg") | Some("jpeg") => Some("image/jpeg"),
+            Some("gif") => Some("image/gif"),
+            Some("webp") => Some("image/webp"),
+            _ => None,
         };
         let meta = std::fs::metadata(path).ok()?;
         if !meta.is_file() || meta.len() > MAX_PATH_IMAGE_BYTES {
             return None;
         }
         bytes = std::fs::read(path).ok()?;
+        media_type = if let Some(mt) = ext_media_type {
+            mt
+        } else {
+            // Extension not recognised — fall back to magic-byte
+            // detection.  Handles files resolved from macOS
+            // file-reference URLs whose canonical path has no
+            // extension (e.g. /private/var/.../TemporaryItems/…).
+            detect_image_type_from_bytes(&bytes)?
+        };
     };
     let hash = rgba_fingerprint(0, 0, &bytes);
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -4432,17 +4441,46 @@ fn attach_typed_image_paths(
     // Quote-aware token extraction: iTerm2 wraps paths with spaces/parens/CJK
     // in single quotes. Plain split_whitespace shatters them. Extract quoted
     // segments whole, and process unquoted text between/around quotes.
+    //
+    // When a quote character is encountered, we only treat it as an iTerm2
+    // delimiter (vs a literal character in a filename like /Users/O'Brien)
+    // when a matching close-quote exists AND the enclosed text contains
+    // characters that actually need shell quoting — spaces, parens, or CJK.
+    // Otherwise we revert to plain split_whitespace for that region so
+    // literal-quote paths stay intact.
     let tokens: Vec<String> = {
         let mut v: Vec<String> = Vec::new();
         let mut remaining = text.as_str();
         while let Some(start) = remaining.find(|c| c == '\'' || c == '"') {
+            let quote = remaining.as_bytes()[start];
+            // Check ahead: does a matching close-quote exist, and does the
+            // enclosed text contain characters that would actually need
+            // iTerm2-style quoting?
+            let needs_quoting = remaining[start + 1..]
+                .find(quote as char)
+                .map(|end| {
+                    let content = &remaining[start + 1..start + 1 + end];
+                    content.contains(' ')
+                        || content.contains('(')
+                        || content.contains(')')
+                        || content.chars().any(|c| c as u32 >= 0x2000)
+                })
+                .unwrap_or(false);
+            if !needs_quoting {
+                // Literal quote inside a filename — plain split_whitespace
+                // handles this region correctly. Drain everything from here
+                // with split_whitespace and stop the quote-aware loop.
+                for t in remaining.split_whitespace() {
+                    if t.contains('/') || t.contains('\\') { v.push(t.to_string()); }
+                }
+                remaining = "";
+                break;
+            }
+            // Real iTerm2 quote — existing behaviour.
             for t in remaining[..start].split_whitespace() {
                 if t.contains('/') || t.contains('\\') { v.push(t.to_string()); }
             }
-            let quote = remaining.as_bytes()[start];
-            let Some(end) = remaining[start + 1..].find(quote as char) else {
-                remaining = &remaining[start + 1..]; break;
-            };
+            let end = remaining[start + 1..].find(quote as char).unwrap();
             let quoted = &remaining[start + 1..start + 1 + end];
             if quoted.contains('/') || quoted.contains('\\') { v.push(quoted.to_string()); }
             remaining = &remaining[start + 2 + end..];

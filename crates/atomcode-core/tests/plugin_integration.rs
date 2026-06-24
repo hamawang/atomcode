@@ -1,7 +1,7 @@
 // crates/atomcode-core/tests/plugin_integration.rs
 //
 // End-to-end smoke test for the plugin marketplace pipeline:
-// add_marketplace → install → SkillRegistry::reload + CustomCommandRegistry::load.
+// add_marketplace → install → SkillRegistry::reload.
 // Verifies that newly-installed plugin assets are visible to the in-process
 // registries that the TUI consults on `/plugin` reload.
 //
@@ -29,19 +29,13 @@ fn add_install_reload_flow() {
     std::env::set_var("ATOMCODE_HOME", home.path());
     let _guard = Guard(home);
 
-    // Build a minimal plugin repo with a skill and a command.
+    // Build a minimal plugin repo with a skill.
     let workspace = tempfile::tempdir().unwrap();
     let repo = workspace.path().join("e2e");
     std::fs::create_dir_all(repo.join("skills/sk")).unwrap();
     std::fs::write(
         repo.join("skills/sk/SKILL.md"),
         "---\nname: sk\ndescription: e2e skill\n---\nbody",
-    )
-    .unwrap();
-    std::fs::create_dir_all(repo.join("commands")).unwrap();
-    std::fs::write(
-        repo.join("commands/c.md"),
-        "---\nname: c\ndescription: e2e cmd\n---\necho",
     )
     .unwrap();
     Command::new("git")
