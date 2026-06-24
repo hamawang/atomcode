@@ -305,10 +305,9 @@ fn refresh_installed_marketplaces() -> Vec<PluginJobEvent> {
 }
 
 fn short_commit(sha: &str) -> &str {
-    if sha.len() >= 7 {
-        &sha[..7]
-    } else {
-        sha
+    match sha.char_indices().nth(7) {
+        Some((i, _)) => &sha[..i],
+        None => sha,
     }
 }
 
