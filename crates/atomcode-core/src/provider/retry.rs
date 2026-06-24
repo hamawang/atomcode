@@ -83,7 +83,9 @@ fn chain_has_transient_io(err: &(dyn std::error::Error + 'static)) -> bool {
 fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
     let secs: u64 = value.trim().parse().ok()?;
-    Some(Duration::from_secs(secs))
+    // Cap at 300 seconds to prevent malicious servers from causing
+    // indefinite sleeps via extremely large Retry-After values.
+    Some(Duration::from_secs(secs.min(300)))
 }
 
 /// Compute exponential backoff with real ±25% jitter, capped at `max_delay`.
