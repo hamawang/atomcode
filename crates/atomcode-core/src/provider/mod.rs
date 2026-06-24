@@ -204,13 +204,32 @@ pub(crate) fn is_non_retryable_rate_limit(msg: &str) -> bool {
     // 这些同样表示"额度耗尽、需到固定时间才恢复",重试无益,应快速失败。
     // 注意:刻意不匹配泛化的 "rate limit exceeded"——那是瞬时限流(滚动窗口
     // / 负载),会自行恢复,仍应重试。
-    let lower = msg.to_ascii_lowercase();
-    lower.contains("insufficient_quota")
-        || lower.contains("insufficient quota")
-        || lower.contains("exceeded your current quota")
-        || lower.contains("quota exceeded")
-        || lower.contains("quota exhausted")
-        || lower.contains("out of quota")
+    // 用不分配的 ASCII 大小写不敏感匹配(本函数在错误/重试路径,避免每次为整个
+    // 错误体分配一份小写副本)。
+    const QUOTA_MARKERS: &[&str] = &[
+        "insufficient_quota",
+        "insufficient quota",
+        "exceeded your current quota",
+        "quota exceeded",
+        "quota exhausted",
+        "out of quota",
+    ];
+    QUOTA_MARKERS
+        .iter()
+        .any(|needle| contains_ascii_ci(msg, needle))
+}
+
+/// ASCII 大小写不敏感的子串匹配,不分配新 `String`。`needle` 必须已是小写
+/// (调用方传入字面量常量)。空 needle 视为命中。
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .any(|w| w.iter().zip(n).all(|(a, b)| a.eq_ignore_ascii_case(b)))
 }
 
 pub(super) fn extract_error_message(body: &str) -> String {
