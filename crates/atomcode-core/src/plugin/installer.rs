@@ -268,6 +268,14 @@ fn expand_local_path(path: &str) -> Result<PathBuf> {
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    let root = src.canonicalize()?;
+    copy_dir_recursive_inner(src, dst, &root, 0)
+}
+
+fn copy_dir_recursive_inner(src: &Path, dst: &Path, root: &Path, depth: usize) -> Result<()> {
+    if depth > 64 {
+        anyhow::bail!("directory tree too deep (possible symlink loop)");
+    }
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
@@ -275,7 +283,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
         let from = entry.path();
         let to = dst.join(entry.file_name());
         if ty.is_dir() {
-            copy_dir_recursive(&from, &to)?;
+            copy_dir_recursive_inner(&from, &to, root, depth + 1)?;
         } else if ty.is_symlink() {
             // Resolve symlinks by copying the target file. Avoids leaving
             // dangling links inside the install dir.
@@ -285,10 +293,16 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
             } else {
                 from.parent().unwrap_or(Path::new(".")).join(resolved)
             };
-            if abs.is_dir() {
-                copy_dir_recursive(&abs, &to)?;
+            let canon = abs.canonicalize()?;
+            // Reject symlinks pointing outside the source tree to prevent
+            // traversal attacks and infinite loops.
+            if !canon.starts_with(root) {
+                continue;
+            }
+            if canon.is_dir() {
+                copy_dir_recursive_inner(&canon, &to, root, depth + 1)?;
             } else {
-                std::fs::copy(&abs, &to)?;
+                std::fs::copy(&canon, &to)?;
             }
         } else {
             std::fs::copy(&from, &to)?;
