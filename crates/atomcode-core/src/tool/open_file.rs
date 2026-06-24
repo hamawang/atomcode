@@ -288,8 +288,13 @@ impl Tool for OpenFileTool {
                 c
             }
             OpenStrategy::WindowsStart => {
-                let mut c = Command::new("cmd");
-                c.args(["/c", "start", "", &target_str]);
+                // Avoid `cmd /c start` — cmd.exe interprets `&`, `|`, etc.
+                // in unquoted paths as metacharacters, enabling command
+                // injection via crafted filenames (e.g. "foo&calc.exe").
+                // explorer.exe opens files in their default handler without
+                // a shell interpreter.
+                let mut c = Command::new("explorer.exe");
+                c.arg(&target_str);
                 c
             }
             OpenStrategy::Wslview => {
