@@ -1063,6 +1063,11 @@ impl LlmProvider for OpenAiProvider {
                                 if let Some(delta_tcs) = &choice.delta.tool_calls {
                                     for tc in delta_tcs {
                                         let idx = tc.index.unwrap_or(0);
+                                        // Sanity-check the index to prevent OOM from
+                                        // a malicious or buggy server sending huge values.
+                                        if idx > 64 {
+                                            continue;
+                                        }
                                         // Grow the vec if this is a new tool call index
                                         while tool_calls.len() <= idx {
                                             tool_calls.push((
