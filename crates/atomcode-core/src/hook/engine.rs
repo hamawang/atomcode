@@ -654,9 +654,14 @@ impl PreToolExecutionHook for ShellCommandHook {
             Ok(stdout) => {
                 match serde_json::from_str::<PreHookResult>(&stdout) {
                     Ok(PreHookResult::Block { reason }) => HookResult::Denied(reason),
-                    Ok(PreHookResult::Modify { args }) => HookResult::Modified(
-                        serde_json::to_string(&args).unwrap_or_default(),
-                    ),
+                    Ok(PreHookResult::Modify { args }) => {
+                        match serde_json::to_string(&args) {
+                            Ok(s) => HookResult::Modified(s),
+                            Err(e) => HookResult::Warning(format!(
+                                "Hook returned Modify but args serialization failed: {}. Blocking execution for safety.", e
+                            )),
+                        }
+                    }
                     Ok(PreHookResult::Allow) => HookResult::Ok,
                     Err(_) => HookResult::Ok, // non-JSON → Allow
                 }
