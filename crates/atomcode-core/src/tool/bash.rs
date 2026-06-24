@@ -630,13 +630,6 @@ fn background_log_path() -> Result<std::path::PathBuf> {
     Ok(dir.join(format!("bg-{millis}-{n}.log")))
 }
 
-/// Background launch path for `run_in_background`. Detaches the command into its
-/// own session via the `setsid(2)` syscall (the syscall — NOT the `setsid`
-/// binary, which is missing on some systems incl. OpenHarmony PC), redirects
-/// output to a log file, and returns immediately. The child is deliberately NOT
-/// wrapped in `PgroupChild` and uses `kill_on_drop(false)`, so it survives this
-/// tool call — and, being session-detached (no controlling tty), it gets no
-/// SIGHUP and is reparented to init if atomcode exits.
 /// macOS Phase-1 执行沙箱:当环境变量 `ATOMCODE_BASH_SANDBOX` 为真时,返回一段
 /// seatbelt profile——拒绝读/写凭证与密钥目录(~/.ssh、~/.aws、~/.gnupg、
 /// ~/.config/inscode、~/.config/gcloud、~/.kube、~/.netrc、~/.git-credentials),
@@ -698,6 +691,13 @@ fn new_shell_command(command: &str) -> Command {
     cmd
 }
 
+/// Background launch path for `run_in_background`. Detaches the command into its
+/// own session via the `setsid(2)` syscall (the syscall — NOT the `setsid`
+/// binary, which is missing on some systems incl. OpenHarmony PC), redirects
+/// output to a log file, and returns immediately. The child is deliberately NOT
+/// wrapped in `PgroupChild` and uses `kill_on_drop(false)`, so it survives this
+/// tool call — and, being session-detached (no controlling tty), it gets no
+/// SIGHUP and is reparented to init if atomcode exits.
 async fn bash_execute_background(
     command: &str,
     wd: &std::path::Path,
