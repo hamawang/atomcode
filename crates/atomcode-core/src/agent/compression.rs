@@ -124,7 +124,14 @@ pub async fn run_llm_summary(
                             .replace("</think>", "")
                             .replace("<|im_start|>", "")
                             .replace("<|im_end|>", "");
-                        summary.push_str(&clean);
+                        // Cap summary to prevent OOM from runaway LLM output
+                        const MAX_SUMMARY_LEN: usize = 8192;
+                        if summary.len() < MAX_SUMMARY_LEN {
+                            summary.push_str(&clean);
+                            if summary.len() > MAX_SUMMARY_LEN {
+                                summary.truncate(MAX_SUMMARY_LEN);
+                            }
+                        }
                     }
                     Ok(Some(Ok(crate::stream::StreamEvent::Usage(u)))) => {
                         input_estimate = input_estimate.saturating_add(u.prompt_tokens as u32);
