@@ -4414,22 +4414,30 @@ fn attach_typed_image_paths(
             continue;
         };
         let n = app.state.session_image_count + 1;
-        *text = text.replacen(&tok, &format!("[Image #{}]", n), 1);
-        // The token is unquoted. Retry with quoted forms so the marker
-        // replaces the original text including wrapping quotes.
-        if !text.contains(&format!("[Image #{}]", n)) {
-            for q in ["'", "\""] {
-                let quoted = format!("{}{}{}", q, tok, q);
-                *text = text.replacen(&quoted, &format!("[Image #{}]", n), 1);
-                if text.contains(&format!("[Image #{}]", n)) { break; }
+        let marker = format!("[Image #{}]", n);
+        // Try quoted forms first: macOS iTerm2 wraps paths with spaces /
+        // parens / CJK characters in single quotes.  Replacen of the bare
+        // token would match the substring inside the quotes, leaving e.g.
+        // '[Image #1]' — the model wouldn't recognise the image reference.
+        // By matching the quoted form we consume the wrapping quotes too.
+        let mut replaced = false;
+        for q in ["'", "\""] {
+            let quoted = format!("{}{}{}", q, tok, q);
+            if text.contains(&quoted) {
+                *text = text.replacen(&quoted, &marker, 1);
+                replaced = true;
+                break;
             }
+        }
+        if !replaced {
+            *text = text.replacen(&tok, &marker, 1);
         }
         // Only commit the counter increment and collect the image +
         // marker when the replacement succeeded.  A failed replacen
         // (theoretical on a token/text mismatch) skips the image
         // entirely rather than creating a counting hole, an orphaned
         // image payload, or a duplicate marker number.
-        if text.contains(&format!("[Image #{}]", n)) {
+        if text.contains(&marker) {
             app.state.session_image_count += 1;
             images.push(img);
             kept_markers.push(n);

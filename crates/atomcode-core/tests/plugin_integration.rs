@@ -80,8 +80,4 @@ fn add_install_reload_flow() {
     reg.reload(working.path());
     assert!(reg.get("e2e:sk").is_some(), "missing skill e2e:sk");
 
-    // CustomCommandRegistry lives in atomcode-capabilities (L1), not
-    // atomcode-core (L0). Test covered by capabilities' own integration suite.
-    // let creg = atomcode_core::commands::CustomCommandRegistry::load(working.path());
-    // assert!(creg.get("e2e:c").is_some(), "missing command e2e:c");
 }
