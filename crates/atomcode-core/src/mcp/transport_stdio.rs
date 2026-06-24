@@ -390,6 +390,14 @@ async fn read_content_length_message(
     }
 
     let length = content_length.context("Missing Content-Length header")?;
+    const MAX_MCP_MESSAGE: usize = 10 * 1024 * 1024; // 10 MiB
+    if length > MAX_MCP_MESSAGE {
+        bail!(
+            "MCP message too large: {} bytes (max {})",
+            length,
+            MAX_MCP_MESSAGE
+        );
+    }
     let mut body = vec![0u8; length];
     reader.read_exact(&mut body).await?;
     serde_json::from_slice(&body).context("Failed to parse JSON-RPC response")
