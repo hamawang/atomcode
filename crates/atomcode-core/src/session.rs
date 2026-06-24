@@ -28,7 +28,21 @@ impl SessionId {
 
     /// Create from an existing string (for loading sessions).
     pub fn from_string(s: String) -> Self {
-        Self(s)
+        // Sanitize: reject path separators and traversal to prevent
+        // load/delete/save from escaping the sessions directory.
+        if s.contains('/') || s.contains('\\') || s.contains("..") {
+            let safe: String = s
+                .chars()
+                .map(|c| match c {
+                    '/' | '\\' => '_',
+                    _ => c,
+                })
+                .collect();
+            let safe = safe.replace("..", "__");
+            Self(safe)
+        } else {
+            Self(s)
+        }
     }
 }
 
