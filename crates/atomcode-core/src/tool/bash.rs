@@ -1595,7 +1595,7 @@ fn check_destructive_command(command: &str) -> Option<String> {
     // --- Robust dd detection (handle if=/of= variants) ---
     // dd if=... can be written with spaces: dd if =/dev/zero
     let dd_normalized: String = cmd.split_whitespace().collect();
-    if dd_normalized.starts_with("ddif=") || dd_normalized.contains("if=/dev/") || dd_normalized.contains("if=/dev/") {
+    if dd_normalized.starts_with("ddif=") || dd_normalized.starts_with("ddof=") || dd_normalized.contains("if=/dev/") || dd_normalized.contains("of=/dev/") {
         return Some(format!(
             "Destructive command detected: Raw disk write. Command: {}",
             command
