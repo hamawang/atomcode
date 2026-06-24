@@ -47,11 +47,11 @@ impl ReportFindingTool {
     }
     /// Snapshot of all findings recorded so far.
     pub fn findings(&self) -> Vec<Finding> {
-        self.findings.lock().unwrap().clone()
+        self.findings.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
     /// Drain the recorded findings (clears the internal buffer).
     pub fn take_findings(&self) -> Vec<Finding> {
-        std::mem::take(&mut *self.findings.lock().unwrap())
+        std::mem::take(&mut *self.findings.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -134,7 +134,7 @@ impl Tool for ReportFindingTool {
             suggestion: a.suggestion.unwrap_or_default(),
             suggested_code: a.suggested_code.unwrap_or_default(),
         };
-        let mut g = self.findings.lock().unwrap();
+        let mut g = self.findings.lock().unwrap_or_else(|e| e.into_inner());
         g.push(finding.clone());
         let total = g.len();
         let loc = if finding.line_start == finding.line_end {
