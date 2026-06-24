@@ -142,7 +142,7 @@ pub fn diagnose_args(
             (*m, miss)
         })
         .min_by_key(|(_, miss)| miss.len())
-        .expect("required_modes must be non-empty");
+        .ok_or_else(|| format!("{}: internal error — required_modes is empty", tool))?;
     Err(format!(
         "{tool}: provided keys [{}], missing required [{}] for mode [{}]. \
          Re-issue: {}",
