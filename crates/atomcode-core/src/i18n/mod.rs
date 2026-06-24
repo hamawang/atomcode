@@ -61,11 +61,52 @@ pub fn fmt_tokens(n: usize) -> String {
 /// Determine the initial locale from (in priority order):
 /// CLI `--lang` flag, config file `language` field, environment
 /// variables `LC_ALL` / `LC_MESSAGES` / `LANG`.
+///
+/// On Windows, when none of the above resolve, the system UI language
+/// is read from the registry as a final fallback. This avoids forcing
+/// every Windows user through the locale picker — `LC_ALL`/`LANG` are
+/// POSIX env vars that do not exist on stock Windows.
 pub fn resolve_initial_locale(
     cli_lang: Option<&str>,
     config_lang: Option<Locale>,
 ) -> Locale {
-    resolve_initial_locale_with_env(cli_lang, config_lang, &|k| std::env::var(k).ok())
+    let loc = resolve_initial_locale_with_env(cli_lang, config_lang, &|k| std::env::var(k).ok());
+    // Only probe the Windows registry when nothing explicit was supplied
+    // AND the POSIX env vars were all empty/missing (loc == En by default).
+    if loc == Locale::En && cli_lang.is_none() && config_lang.is_none() {
+        #[cfg(windows)]
+        if let Some(win_loc) = detect_windows_locale() {
+            return win_loc;
+        }
+    }
+    loc
+}
+
+/// Read the Windows system UI language from the registry.
+///
+/// Returns `Some(Locale::ZhCn)` for Chinese-language Windows installations
+/// (zh-CN, zh-TW, zh-HK, etc.), `None` when the registry key is missing or
+/// unreadable. Non-Chinese locales intentionally return `None` — the caller
+/// already holds `Locale::En` as the default, so there is nothing to
+/// override.
+#[cfg(windows)]
+fn detect_windows_locale() -> Option<Locale> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let key = hkcu
+        .open_subkey("Control Panel\\International")
+        .ok()?;
+    let name: String = key.get_value("LocaleName").ok()?;
+
+    // LocaleName examples: "zh-CN", "en-US", "ja-JP", "zh-TW".
+    // Same mapping as `classify_env_locale`: all zh variants → ZhCn.
+    if name.starts_with("zh") {
+        Some(Locale::ZhCn)
+    } else {
+        None
+    }
 }
 
 #[doc(hidden)]
