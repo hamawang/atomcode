@@ -637,6 +637,32 @@ fn background_log_path() -> Result<std::path::PathBuf> {
 /// wrapped in `PgroupChild` and uses `kill_on_drop(false)`, so it survives this
 /// tool call — and, being session-detached (no controlling tty), it gets no
 /// SIGHUP and is reparented to init if atomcode exits.
+/// 让包管理器跳过依赖生命周期脚本时要注入子进程的环境变量:
+/// `npm_config_ignore_scripts` 被 npm/pnpm 读取,`YARN_ENABLE_SCRIPTS` 被 yarn
+/// berry 读取。
+const INSTALL_SCRIPT_GUARD_ENV: &[(&str, &str)] = &[
+    ("npm_config_ignore_scripts", "true"),
+    ("YARN_ENABLE_SCRIPTS", "false"),
+];
+
+/// 受控执行(`ATOMCODE_BASH_SANDBOX` 为真)时,给即将 spawn 的 bash/cmd 子进程
+/// 注入 [`INSTALL_SCRIPT_GUARD_ENV`],让 `npm/pnpm/yarn install` 默认**不跑**依赖
+/// 的生命周期脚本——堵恶意依赖经 `postinstall` 在主机静默执行任意命令(供应链
+/// 投毒)。与 macOS FS 沙箱共用同一开关;默认关闭,不影响 CLI。
+///
+/// 取舍:开启后所有安装都跳过脚本,需原生编译的包(node-gyp 等)要在受信环境
+/// 另装。这是供应链安全 vs 开箱即用的取舍,故默认关、由 host 按威胁模型开启。
+fn apply_install_script_guard(cmd: &mut Command) {
+    let enabled = std::env::var("ATOMCODE_BASH_SANDBOX")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if enabled {
+        for (key, value) in INSTALL_SCRIPT_GUARD_ENV {
+            cmd.env(key, value);
+        }
+    }
+}
+
 async fn bash_execute_background(
     command: &str,
     wd: &std::path::Path,
@@ -663,6 +689,7 @@ async fn bash_execute_background(
             .stdout(std::process::Stdio::from(log_file))
             .stderr(std::process::Stdio::from(err_file))
             .kill_on_drop(false);
+        apply_install_script_guard(&mut cmd);
         cmd.spawn()?
     };
 
@@ -680,6 +707,7 @@ async fn bash_execute_background(
             .stderr(std::process::Stdio::from(err_file))
             // Must NOT kill on drop — the process is meant to outlive this call.
             .kill_on_drop(false);
+        apply_install_script_guard(&mut cmd);
         unsafe {
             cmd.pre_exec(|| {
                 extern "C" {
@@ -766,6 +794,7 @@ pub(crate) async fn run_shell(
             // cancel / hard timeout. NOTE: Windows process trees still leak
             // grandchildren — that's #3's Job Object work.
             .kill_on_drop(true);
+        apply_install_script_guard(&mut cmd);
         crate::process_utils::suppress_console_window(&mut cmd);
         match cmd.spawn() {
             Ok(c) => c,
@@ -798,6 +827,7 @@ pub(crate) async fn run_shell(
             // to bash's whole process group (cargo / ssh / dev-server
             // grandchildren that setsid() detached from us).
             .kill_on_drop(true);
+        apply_install_script_guard(&mut cmd);
         // Detach child from the controlling terminal so neither it nor any
         // grandchild (ssh, git credential helpers, server-side hook output
         // rendered by git) can write directly to /dev/tty.  Without this,
@@ -3817,6 +3847,45 @@ mod detect_cd_target_tests {
             detect_cd_target("cd '/tmp/a b'"),
             Some("/tmp/a b".to_string())
         );
+    }
+
+    #[test]
+    fn install_script_guard_targets_npm_and_yarn() {
+        let keys: Vec<_> = super::INSTALL_SCRIPT_GUARD_ENV
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert!(keys.contains(&"npm_config_ignore_scripts"));
+        assert!(keys.contains(&"YARN_ENABLE_SCRIPTS"));
+    }
+
+    #[test]
+    fn install_guard_applies_only_when_flag_on() {
+        use std::sync::Mutex;
+        // 串行化进程级 env 改动,避免与其它读 env 的测试在并行下竞争。
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        std::env::remove_var("ATOMCODE_BASH_SANDBOX");
+        let mut off = super::Command::new("bash");
+        super::apply_install_script_guard(&mut off);
+        assert!(
+            !off.as_std()
+                .get_envs()
+                .any(|(k, _)| k == "npm_config_ignore_scripts"),
+            "关闭时不应注入"
+        );
+
+        std::env::set_var("ATOMCODE_BASH_SANDBOX", "1");
+        let mut on = super::Command::new("bash");
+        super::apply_install_script_guard(&mut on);
+        assert!(
+            on.as_std()
+                .get_envs()
+                .any(|(k, _)| k == "npm_config_ignore_scripts"),
+            "开启时应注入 npm_config_ignore_scripts"
+        );
+        std::env::remove_var("ATOMCODE_BASH_SANDBOX");
     }
 
     #[test]
