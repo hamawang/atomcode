@@ -656,7 +656,7 @@ fn token_from_response(
         token_type: token.token_type.unwrap_or_else(default_token_type),
         access_token: token.access_token,
         refresh_token: token.refresh_token,
-        expires_at: token.expires_in.map(|seconds| now_unix() + seconds),
+        expires_at: token.expires_in.map(|seconds| now_unix().saturating_add(seconds)),
         scopes: token.scope.split_whitespace().map(str::to_string).collect(),
         resource,
         client_id,
