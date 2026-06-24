@@ -31,8 +31,17 @@ impl MemoryStore {
         let content = match fs::metadata(&self.path) {
             Ok(meta) => {
                 if meta.len() > MAX_MEMORY_FILE_SIZE {
-                    let bytes = fs::read(&self.path).unwrap_or_default();
-                    let start = bytes.len().saturating_sub(MAX_MEMORY_FILE_SIZE as usize);
+                    let read_size = MAX_MEMORY_FILE_SIZE as usize;
+                    let seek_pos = (meta.len() as usize).saturating_sub(read_size);
+                    use std::io::{Read, Seek, SeekFrom};
+                    let mut file = match fs::File::open(&self.path) {
+                        Ok(f) => f,
+                        Err(_) => return Vec::new(),
+                    };
+                    let _ = file.seek(SeekFrom::Start(seek_pos as u64));
+                    let mut bytes = Vec::with_capacity(read_size);
+                    let _ = file.take(read_size as u64).read_to_end(&mut bytes);
+                    let start = 0usize;
                     // Scan forward to the next newline to avoid splitting UTF-8 chars
                     let safe_start = bytes[start..].iter()
                         .position(|&b| b == b'\n')
