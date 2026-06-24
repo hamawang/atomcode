@@ -138,6 +138,7 @@ const BUILTIN_COMMANDS: &[Command] = &[
     // terminal-agnostic way to attach an image. Works on every OS.
     Command { name: "paste",   desc: "Attach an image from the clipboard (Windows fallback for Ctrl+V)", needs_args: false },
     Command { name: "view",    desc: "View file content in an overlay modal", needs_args: true },
+    Command { name: "workflow", desc: "Workflow management (run/list/view)", needs_args: true },
 ];
 
 /// Look up the i18n translation for a built-in command description.

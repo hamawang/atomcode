@@ -1681,6 +1681,9 @@ pub(super) fn execute_slash_command(
         "worktree" => {
             handle_worktree(arg, ctx, renderer)?;
         }
+        "workflow" => {
+            handle_workflow(arg, state, ctx, renderer);
+        }
         "think" => {
             let sub = arg.trim().to_ascii_lowercase();
             let provider_name = ctx.config.default_provider.clone();
@@ -2678,6 +2681,113 @@ fn handle_worktree(arg: &str, ctx: &mut LoopCtx, renderer: &mut dyn Renderer) ->
         }
     }
     Ok(())
+}
+
+/// Handle `/workflow` subcommands: list / view / run.
+fn handle_workflow(
+    arg: &str,
+    state: &mut UiState,
+    ctx: &mut LoopCtx,
+    renderer: &mut dyn Renderer,
+) {
+    let parts: Vec<&str> = arg.split_whitespace().collect();
+    let sub = parts.first().map(|s| s.to_ascii_lowercase());
+
+    let mut registry = atomcode_core::workflow::loader::WorkflowRegistry::new();
+    let warnings = registry.reload(&ctx.working_dir);
+
+    match sub.as_deref() {
+        Some("list") => {
+            let items = registry.list();
+            if items.is_empty() {
+                renderer.render(UiLine::CommandOutput(
+                    "未找到 workflow（放到 .atomcode/workflows/<name>.toml）".to_string(),
+                ));
+            } else {
+                let mut txt = String::from("可用 workflows:\n");
+                for w in items {
+                    txt.push_str(&format!("  {}  —  {}\n", w.name, w.description));
+                }
+                renderer.render(UiLine::CommandOutput(txt));
+            }
+            for w in &warnings {
+                renderer.render(UiLine::Warning(w.clone()));
+            }
+            renderer.flush();
+        }
+        Some("view") => {
+            let Some(name) = parts.get(1) else {
+                renderer.render(UiLine::CommandOutput(
+                    "用法: /workflow view <name>".to_string(),
+                ));
+                renderer.flush();
+                return;
+            };
+            match registry.source(name) {
+                Some(path) => match std::fs::read_to_string(path) {
+                    Ok(src) => renderer.render(UiLine::CommandOutput(format!(
+                        "# {} ({})\n{}",
+                        name,
+                        path.display(),
+                        src
+                    ))),
+                    Err(e) => renderer.render(UiLine::Error(format!("读取失败: {e}"))),
+                },
+                None => renderer.render(UiLine::Error(format!("未找到 workflow: {name}"))),
+            }
+            renderer.flush();
+        }
+        Some("run") => {
+            let Some(name) = parts.get(1) else {
+                renderer.render(UiLine::CommandOutput(
+                    "用法: /workflow run <name> [k=v ...]".to_string(),
+                ));
+                renderer.flush();
+                return;
+            };
+            if registry.get(name).is_none() {
+                renderer.render(UiLine::Error(format!("未找到 workflow: {name}")));
+                renderer.flush();
+                return;
+            }
+            // 构造 inputs JSON 对象
+            let mut inputs = serde_json::Map::new();
+            for p in &parts[2..] {
+                if let Some((k, v)) = p.split_once('=') {
+                    inputs.insert(k.to_string(), serde_json::Value::String(v.to_string()));
+                }
+            }
+            let args_json = serde_json::json!({ "name": name, "inputs": inputs });
+            let msg = format!(
+                "请调用 run_workflow 工具，参数为 {args_json}。严格按 workflow 定义执行，不要改写步骤。"
+            );
+            for w in &warnings {
+                renderer.render(UiLine::Warning(w.clone()));
+            }
+            renderer.render(UiLine::CommandOutput(format!(
+                "正在运行 workflow「{name}」…"
+            )));
+            renderer.flush();
+            ctx.agent
+                .cmd_tx
+                .send(AgentCommand::SendMessage {
+                    text: msg,
+                    images: vec![],
+                    image_markers: vec![],
+                })
+                .ok();
+            state.on_submit();
+        }
+        _ => {
+            renderer.render(UiLine::CommandOutput(
+                "/workflow list         — 列出所有 workflow\n\
+                 /workflow view <name>  — 查看定义\n\
+                 /workflow run <name> [k=v ...] — 运行"
+                    .to_string(),
+            ));
+            renderer.flush();
+        }
+    }
 }
 
 /// Detect the current branch name in a directory.
