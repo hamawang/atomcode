@@ -48,7 +48,11 @@ impl Skill {
             result = replace_positional_short(&result, i, arg);
         }
 
-        // 3. $ARGUMENTS
+        // 3. !`command` → shell pre-injection (BEFORE argument substitution
+        //    to prevent command injection via user-supplied arguments)
+        result = expand_shell_injections(&result);
+
+        // 4. $ARGUMENTS
         // Check the ORIGINAL template, not `result`: $ARGUMENTS[N] starts with "$ARGUMENTS",
         // so this correctly treats positional-bracket templates as "handled" and avoids
         // the append fallback. Templates that use only $N shorthand (no $ARGUMENTS) still
@@ -59,14 +63,11 @@ impl Skill {
             result = format!("{}\n\nARGUMENTS: {}", result.trim_end(), arguments);
         }
 
-        // 4. ${CLAUDE_SESSION_ID}
+        // 5. ${CLAUDE_SESSION_ID}
         result = result.replace("${CLAUDE_SESSION_ID}", session_id);
 
-        // 5. ${CLAUDE_SKILL_DIR}
+        // 6. ${CLAUDE_SKILL_DIR}
         result = result.replace("${CLAUDE_SKILL_DIR}", &self.skill_dir.to_string_lossy());
-
-        // 6. !`command` → shell pre-injection
-        result = expand_shell_injections(&result);
 
         result
     }
