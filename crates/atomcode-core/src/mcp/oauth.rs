@@ -676,6 +676,9 @@ fn await_oauth_callback(listener: TcpListener) -> Result<(String, String)> {
     let (mut stream, _) = listener
         .accept()
         .context("Failed to accept OAuth callback")?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+        .context("Failed to set OAuth callback read timeout")?;
     let mut buf = [0_u8; 4096];
     let n = stream
         .read(&mut buf)
