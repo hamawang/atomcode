@@ -470,9 +470,16 @@ fn is_shell_interpreter(command: &str) -> bool {
         .rsplit(['/', '\\'])
         .next()
         // `rsplit` 对 &str 必产至少一项(无分隔符时即整串),故 next() 恒为 Some。
-        .expect("rsplit always yields at least one element")
-        .trim_end_matches(".exe");
-    SHELLS.iter().any(|s| s.eq_ignore_ascii_case(base))
+        .expect("rsplit always yields at least one element");
+    // 大小写不敏感比对,且 `.exe` 后缀也大小写不敏感(Windows 文件名大小写不敏感,
+    // `powershell.EXE` / `bash.Exe` 同样要命中,否则可绕过)。
+    SHELLS.iter().any(|s| {
+        base.eq_ignore_ascii_case(s)
+            || (base.len() == s.len() + 4
+                && base.is_char_boundary(s.len())
+                && base[..s.len()].eq_ignore_ascii_case(s)
+                && base[s.len()..].eq_ignore_ascii_case(".exe"))
+    })
 }
 
 impl Drop for StdioClient {
@@ -497,7 +504,11 @@ mod tests {
     #[test]
     fn shell_interpreters_are_rejected_but_real_servers_allowed() {
         // 各种 shell 形态(绝对路径 / 大小写 / .exe)一律识别为解释器。
-        for c in ["sh", "/bin/sh", "bash", "/usr/bin/zsh", "BASH", "powershell", "pwsh.exe"] {
+        for c in [
+            "sh", "/bin/sh", "bash", "/usr/bin/zsh", "BASH", "powershell", "pwsh.exe",
+            // 大写 / 混合大小写 `.exe` 后缀不能绕过(Windows 文件名大小写不敏感)。
+            "powershell.EXE", "BASH.Exe", "C:\\Windows\\System32\\bash.EXE",
+        ] {
             assert!(is_shell_interpreter(c), "应识别为 shell: {c}");
         }
         // 合法 MCP server 可执行文件不误伤;cmd 因 Windows 自包裹模式放过。
