@@ -198,10 +198,20 @@ impl HttpClient {
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
 
-        let body = response
-            .text()
+        // Cap response body to prevent OOM from malicious MCP servers
+        const MAX_MCP_RESPONSE: usize = 10 * 1024 * 1024; // 10 MiB
+        let body_bytes = response
+            .bytes()
             .await
             .with_context(|| format!("Failed to read MCP HTTP body from {}", self.server_name))?;
+        if body_bytes.len() > MAX_MCP_RESPONSE {
+            bail!(
+                "MCP response body too large: {} bytes (max {})",
+                body_bytes.len(),
+                MAX_MCP_RESPONSE
+            );
+        }
+        let body = String::from_utf8_lossy(&body_bytes).to_string();
 
         let result: super::types::JsonRpcResponse = if content_type.contains("text/event-stream") {
             parse_sse_jsonrpc(&body, id).with_context(|| {
