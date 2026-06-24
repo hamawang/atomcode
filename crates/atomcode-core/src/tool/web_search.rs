@@ -490,24 +490,24 @@ fn extract_ddg_url(raw: &str) -> String {
 
 /// Simple URL percent-decoding.
 fn url_decode(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
+    let mut bytes: Vec<u8> = Vec::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
         if c == '%' {
             let hex: String = chars.by_ref().take(2).collect();
             if let Ok(byte) = u8::from_str_radix(&hex, 16) {
-                result.push(byte as char);
+                bytes.push(byte);
             } else {
-                result.push('%');
-                result.push_str(&hex);
+                bytes.push(b'%');
+                bytes.extend(hex.bytes());
             }
         } else if c == '+' {
-            result.push(' ');
+            bytes.push(b' ');
         } else {
-            result.push(c);
+            bytes.extend(c.to_string().bytes());
         }
     }
-    result
+    String::from_utf8_lossy(&bytes).to_string()
 }
 
 /// Strip HTML tags from a string, decode basic entities.
