@@ -34,6 +34,7 @@ pub mod turn;
 pub mod uninstall;
 pub mod version_check;
 pub mod vision_preprocessor;
+pub mod workflow;
 
 /// User-Agent identifier for every outbound HTTP request the app makes.
 ///
