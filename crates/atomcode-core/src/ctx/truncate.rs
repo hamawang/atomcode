@@ -81,7 +81,9 @@ pub fn truncate_output(result: &mut ToolResult, tool_name: &str, context_window:
         // 1. auto_skeleton (file_tokens > budget/5)
         // 2. dynamic char_limit (budget-scaled, not hardcoded)
         // 3. truncate_read_file above (>2000 lines → outline)
-    } else if result.output.len() > hard_char_limit {
+    } else if result.output.len() > hard_char_limit
+        && result.output.chars().count() > hard_char_limit
+    {
         // Preserve head AND tail when cutting — tools often put errors/status at the end.
         let chars: Vec<char> = result.output.chars().collect();
         let head_chars = hard_char_limit * 2 / 3;
