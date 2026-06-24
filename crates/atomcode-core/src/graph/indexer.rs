@@ -179,7 +179,8 @@ impl GraphIndexer {
                 let caller_candidates = graph.find_by_name(&raw_call.caller_name);
                 let caller_id = caller_candidates.first().map(|s| s.id);
                 if let Some(caller_id) = caller_id {
-                    let caller_file = graph.node(caller_id).unwrap().file.clone();
+                    let Some(caller_node) = graph.node(caller_id) else { continue };
+                    let caller_file = caller_node.file.clone();
                     if let Some(callee_id) =
                         resolve_callee(&graph, &raw_call.callee_name, &caller_file, &[])
                     {
@@ -240,7 +241,8 @@ impl GraphIndexer {
             let caller_id = caller_candidates.first().map(|s| s.id);
 
             if let Some(caller_id) = caller_id {
-                let caller_file = graph.node(caller_id).unwrap().file.clone();
+                let Some(caller_node) = graph.node(caller_id) else { continue };
+                    let caller_file = caller_node.file.clone();
                 if let Some(callee_id) =
                     resolve_callee(&graph, &raw_call.callee_name, &caller_file, &[])
                 {
