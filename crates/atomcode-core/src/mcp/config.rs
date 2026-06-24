@@ -450,8 +450,9 @@ fn expand_env_vars(s: &str) -> String {
             });
             result.push_str(&value);
         } else {
-            result.push(bytes[i] as char);
-            i += 1;
+            let c = s[i..].chars().next().unwrap();
+            result.push(c);
+            i += c.len_utf8();
         }
     }
 
