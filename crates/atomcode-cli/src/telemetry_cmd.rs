@@ -57,7 +57,7 @@ pub fn status(atomcode_dir: &std::path::Path, cfg: &TelemetryConfig) -> Result<(
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as i64)
                     .unwrap_or(0);
-                let secs_ago = ((now_ms - h.last_post_unix_ms) / 1000).max(0);
+                let secs_ago = (now_ms.saturating_sub(h.last_post_unix_ms) / 1000).max(0);
                 if secs_ago < 60 {
                     format!("{}s ago", secs_ago)
                 } else if secs_ago < 3600 {
