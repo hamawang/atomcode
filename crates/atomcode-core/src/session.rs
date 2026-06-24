@@ -216,7 +216,7 @@ impl Session {
 
     /// Get a short display ID (first 8 chars of UUID).
     pub fn short_id(&self) -> &str {
-        &self.id.0[..8]
+        self.id.0.get(..8).unwrap_or(&self.id.0)
     }
 }
 
