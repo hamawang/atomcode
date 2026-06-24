@@ -689,6 +689,49 @@ mod image_path_tests {
             "files over MAX_PATH_IMAGE_BYTES must be rejected before read"
         );
     }
+
+    // ── detect_image_type_from_bytes 魔数检测单元测试 ──────────────
+    // 覆盖 /.file/id= (macOS 文件引用 URL) 路径中唯一确定图片类型
+    // 的手段：四种正向魔数识别 + 两种负向场景（数据不足 / 未知魔数）。
+
+    #[test]
+    fn detect_png_magic() {
+        let data = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00";
+        assert_eq!(detect_image_type_from_bytes(data), Some("image/png"));
+    }
+
+    #[test]
+    fn detect_jpeg_magic_ff_d8_ff() {
+        let data = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x00";
+        assert_eq!(detect_image_type_from_bytes(data), Some("image/jpeg"));
+    }
+
+    #[test]
+    fn detect_gif_magic_gif8() {
+        let data = b"GIF89a\x00\x00\x00\x00\x00\x00";
+        assert_eq!(detect_image_type_from_bytes(data), Some("image/gif"));
+    }
+
+    #[test]
+    fn detect_webp_magic_riff_webp() {
+        let data = b"RIFF\x00\x00\x00\x00WEBP";
+        assert_eq!(detect_image_type_from_bytes(data), Some("image/webp"));
+    }
+
+    #[test]
+    fn detect_too_short_returns_none() {
+        // 不足 12 字节的输入无法完成任何魔数匹配，必须返回 None。
+        assert_eq!(detect_image_type_from_bytes(b"\x89PNG\r\n"), None);
+        assert_eq!(detect_image_type_from_bytes(b""), None);
+        assert_eq!(detect_image_type_from_bytes(b"\xff\xd8\xff"), None);
+    }
+
+    #[test]
+    fn detect_unknown_magic_returns_none() {
+        // 前 12 字节与已知魔数均不匹配 → None。
+        assert_eq!(detect_image_type_from_bytes(b"Hello World!!"), None);
+        assert_eq!(detect_image_type_from_bytes(b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"), None);
+    }
 }
 
 #[cfg(test)]

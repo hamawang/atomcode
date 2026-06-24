@@ -5386,6 +5386,154 @@ mod tests {
         );
     }
 
+    /// Vision indicator with Nerd Font: when `unicode_symbols` is
+    /// true, the row renders the \u{f06e} (nf-fa-eye) glyph between
+    /// model and cwd so the user sees at a glance that pasted images
+    /// will be accepted.
+    #[test]
+    fn build_status_row_vision_nerd_font_glyph() {
+        let (mut r, _counter) = new_counting(80, 24);
+        r.caps.colors = true;
+        r.caps.unicode_symbols = true;
+        let status = StatusLine {
+            model: "glm-5".into(),
+            cwd: "~/proj".into(),
+            ctx_used: 0,
+            ctx_window: 0,
+            hint: None,
+            mode_indicator: None,
+            bypass_indicator: None,
+            session_name: None,
+            reasoning_effort: None,
+            goal: None,
+            vision: true,
+        };
+        let row = r.build_status_row(&status, 60);
+        let visible: String = row.iter().map(|c| c.ch).collect();
+        // Nerd Font eye glyph must appear.
+        assert!(
+            visible.contains('\u{f06e}'),
+            "vision row must contain U+F06E glyph; got: {:?}",
+            visible
+        );
+        // The separators adjacent to the glyph are narrowed: " ·"
+        // before the glyph and "· " after it (instead of the full
+        // " · " used between other parts).
+        assert!(
+            visible.contains(" ·\u{f06e}"),
+            "separator before vision glyph must be narrowed to ' ·'; got: {:?}",
+            visible
+        );
+        assert!(
+            visible.contains("\u{f06e}· "),
+            "separator after vision glyph must be narrowed to '· '; got: {:?}",
+            visible
+        );
+        // Model name still appears.
+        assert!(
+            visible.contains("glm-5"),
+            "model name must still appear; got: {:?}",
+            visible
+        );
+    }
+
+    /// Vision indicator without Nerd Font: when `unicode_symbols` is
+    /// false, the row renders the i18n text (e.g. "[Vision]" / "[视觉]")
+    /// instead of the U+F06E glyph. The i18n text length drives width
+    /// budget, and the separators revert to the standard " · " form.
+    #[test]
+    fn build_status_row_vision_i18n_fallback() {
+        let (mut r, _counter) = new_counting(80, 24);
+        r.caps.colors = true;
+        r.caps.unicode_symbols = false;
+        let status = StatusLine {
+            model: "glm-5".into(),
+            cwd: "~/proj".into(),
+            ctx_used: 0,
+            ctx_window: 0,
+            hint: None,
+            mode_indicator: None,
+            bypass_indicator: None,
+            session_name: None,
+            reasoning_effort: None,
+            goal: None,
+            vision: true,
+        };
+        let row = r.build_status_row(&status, 60);
+        let visible: String = row.iter().map(|c| c.ch).collect();
+        // The i18n fallback text must appear somewhere in the row.
+        // We don't assert the exact locale-dependent string; instead
+        // we verify the Nerd Font glyph is absent and some non-empty
+        // text sits between model and cwd.
+        assert!(
+            !visible.contains('\u{f06e}'),
+            "without Nerd Font the U+F06E glyph must be absent; got: {:?}",
+            visible
+        );
+        // Model name still appears.
+        assert!(
+            visible.contains("glm-5"),
+            "model name must still appear; got: {:?}",
+            visible
+        );
+        // CWD still appears.
+        assert!(
+            visible.contains("~/proj"),
+            "cwd must still appear; got: {:?}",
+            visible
+        );
+        // The i18n text sits between model and cwd with normal " · "
+        // separators (since the text is not a wide glyph, no narrowing).
+        // Verify at least that there is text between model and cwd that
+        // is NOT empty.
+        let model_pos = visible.find("glm-5").unwrap();
+        let cwd_pos = visible.find("~/proj").unwrap();
+        let between = &visible[model_pos + "glm-5".len()..cwd_pos];
+        let trimmed = between.trim();
+        assert!(
+            !trimmed.is_empty(),
+            "vision i18n text must appear between model and cwd; got: {:?}",
+            visible
+        );
+    }
+
+    /// Vision=false keeps the row unchanged — no U+F06E glyph, no
+    /// i18n fallback, no separator narrowing. Guards against the
+    /// vision indicator leaking into non-vision-capable models.
+    #[test]
+    fn build_status_row_vision_false_no_indicator() {
+        let (mut r, _counter) = new_counting(80, 24);
+        r.caps.colors = true;
+        r.caps.unicode_symbols = true;
+        let status = StatusLine {
+            model: "glm-5".into(),
+            cwd: "~/proj".into(),
+            ctx_used: 0,
+            ctx_window: 0,
+            hint: None,
+            mode_indicator: None,
+            bypass_indicator: None,
+            session_name: None,
+            reasoning_effort: None,
+            goal: None,
+            vision: false,
+        };
+        let row = r.build_status_row(&status, 60);
+        let visible: String = row.iter().map(|c| c.ch).collect();
+        assert!(
+            !visible.contains('\u{f06e}'),
+            "vision:false must not emit U+F06E; got: {:?}",
+            visible
+        );
+        // The separator between model and cwd should be the normal
+        // " · " (3 chars), not the narrowed forms.
+        assert!(
+            visible.contains(" · "),
+            "vision:false must use normal ' · ' separators; got: {:?}",
+            visible
+        );
+    }
+
     /// Session-name pill: the top rule must overlay ` {name} ` in
     /// reverse-cyan cells on the right side. Mirrors CC's per-
     /// conversation badge so the user sees which session they're
