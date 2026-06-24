@@ -19,6 +19,12 @@ pub fn deserialize(bytes: &[u8]) -> Result<CodeGraph> {
 /// Load a CodeGraph from a file path. Returns an empty graph if the file
 /// does not exist or cannot be parsed.
 pub fn load(path: &Path) -> CodeGraph {
+    // Refuse to read absurdly large cache files.
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() > 256 * 1024 * 1024 => return CodeGraph::new(),
+        Ok(_) => {}
+        Err(_) => return CodeGraph::new(),
+    }
     match std::fs::read(path) {
         Ok(bytes) => deserialize(&bytes).unwrap_or_else(|_| CodeGraph::new()),
         Err(_) => CodeGraph::new(),
