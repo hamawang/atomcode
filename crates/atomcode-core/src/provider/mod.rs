@@ -612,27 +612,30 @@ fn refresh_and_save(refresh_token: &str, auth_path: &std::path::Path) -> Result<
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let new_rt = token.refresh_token.as_deref().unwrap_or(refresh_token);
+    fn toml_esc(s: &str) -> String {
+        s.replace('\\', "\\\\").replace('"', '\\"')
+    }
     let mut content = format!(
         "access_token = \"{}\"\ncreated_at = {}\nrefresh_token = \"{}\"\n",
-        token.access_token, now, new_rt,
+        toml_esc(&token.access_token), now, toml_esc(new_rt),
     );
     if let Some(e) = token.expires_in {
         content.push_str(&format!("expires_in = {}\n", e));
     }
-    content.push_str(&format!("token_type = \"{}\"\n", token_type));
+    content.push_str(&format!("token_type = \"{}\"\n", toml_esc(token_type)));
     if let Some(user) = token.user {
         content.push_str(&format!(
             "\n[user]\nid = \"{}\"\nusername = \"{}\"\n",
-            user.id, user.username,
+            toml_esc(&user.id), toml_esc(&user.username),
         ));
         if let Some(name) = user.name {
-            content.push_str(&format!("name = \"{}\"\n", name));
+            content.push_str(&format!("name = \"{}\"\n", toml_esc(&name)));
         }
         if let Some(email) = user.email {
-            content.push_str(&format!("email = \"{}\"\n", email));
+            content.push_str(&format!("email = \"{}\"\n", toml_esc(&email)));
         }
         if let Some(avatar_url) = user.avatar_url {
-            content.push_str(&format!("avatar_url = \"{}\"\n", avatar_url));
+            content.push_str(&format!("avatar_url = \"{}\"\n", toml_esc(&avatar_url)));
         }
     }
     let _ = crate::auth::write_auth_file_secure(auth_path, &content);
