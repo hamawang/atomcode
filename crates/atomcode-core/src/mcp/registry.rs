@@ -480,10 +480,13 @@ impl McpRegistry {
         tool_name: &str,
         arguments: serde_json::Value,
     ) -> Result<String> {
-        let servers = self.servers.read().await;
-        let client = servers
-            .get(server_name)
-            .ok_or_else(|| anyhow::anyhow!("MCP server '{}' not found", server_name))?;
+        let client = {
+            let servers = self.servers.read().await;
+            servers
+                .get(server_name)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("MCP server '{}' not found", server_name))?
+        };
 
         let result = client.call_tool(tool_name, arguments).await?;
 
