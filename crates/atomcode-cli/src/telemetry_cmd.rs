@@ -115,18 +115,24 @@ pub fn dump(atomcode_dir: &std::path::Path, last: usize, pretty: bool) -> Result
         return Ok(());
     }
     let q = Queue::open(qdir)?;
-    let segs = q.ready_segments_sorted()?;
+    let mut segs = q.ready_segments_sorted()?;
+    segs.reverse();
     let mut all_lines: Vec<String> = Vec::new();
     for p in segs {
+        if all_lines.len() >= last {
+            break;
+        }
         let c = std::fs::read_to_string(&p)?;
-        for l in c.lines() {
-            if !l.is_empty() {
-                all_lines.push(l.to_string());
+        let lines: Vec<&str> = c.lines().filter(|l| !l.is_empty()).collect();
+        for l in lines.iter().rev() {
+            all_lines.push(l.to_string());
+            if all_lines.len() >= last {
+                break;
             }
         }
     }
-    let start = all_lines.len().saturating_sub(last);
-    for line in &all_lines[start..] {
+    all_lines.reverse();
+    for line in &all_lines {
         if pretty {
             let v: serde_json::Value = serde_json::from_str(line)?;
             println!("{}", serde_json::to_string_pretty(&v)?);
