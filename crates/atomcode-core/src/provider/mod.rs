@@ -173,12 +173,30 @@ pub(super) fn format_http_error(
 /// stay retryable. Matching is substring-based so it works on the raw JSON
 /// body, the extracted message, and the `[429] …` formatted string alike.
 pub(crate) fn is_non_retryable_rate_limit(msg: &str) -> bool {
-    msg.contains("额度已用完")
+    // Chinese quota-exhausted phrases.
+    if msg.contains("额度已用完")
         || msg.contains("额度已耗尽")
         || msg.contains("额度耗尽")
         || msg.contains("配额已用完")
         || msg.contains("配额已耗尽")
         || msg.contains("配额耗尽")
+    {
+        return true;
+    }
+    // English / structured quota-exhausted signals (case-insensitive). These are
+    // UNAMBIGUOUS "out of quota" markers (incl. the OpenAI-style `insufficient_quota`
+    // error type), distinct from a transient rolling-window rate limit which must
+    // stay retryable. NB: a bare "rate limit exceeded" is deliberately NOT matched
+    // here — some gateways return that prose for an exhausted quota, but matching it
+    // would also fail-fast genuine transient limits; distinguishing those needs a
+    // structured quota code from the gateway, not prose.
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("insufficient_quota")
+        || lower.contains("insufficient quota")
+        || lower.contains("exceeded your current quota")
+        || lower.contains("quota exceeded")
+        || lower.contains("quota exhausted")
+        || lower.contains("out of quota")
 }
 
 pub(super) fn extract_error_message(body: &str) -> String {
@@ -229,6 +247,30 @@ mod non_retryable_rate_limit_tests {
     fn quota_exhausted_variants_are_non_retryable() {
         assert!(is_non_retryable_rate_limit("额度已耗尽"));
         assert!(is_non_retryable_rate_limit("配额已用完"));
+    }
+
+    #[test]
+    fn english_quota_exhausted_is_non_retryable() {
+        assert!(is_non_retryable_rate_limit(
+            "You exceeded your current quota, please check your plan and billing details."
+        ));
+        assert!(is_non_retryable_rate_limit(
+            r#"{"error":{"type":"insufficient_quota","message":"You have insufficient quota."}}"#
+        ));
+        assert!(is_non_retryable_rate_limit("Insufficient quota"));
+        assert!(is_non_retryable_rate_limit("quota exhausted"));
+        assert!(is_non_retryable_rate_limit("You are out of quota"));
+    }
+
+    #[test]
+    fn transient_english_rate_limit_stays_retryable() {
+        // A generic transient "rate limit exceeded" without a quota marker
+        // recovers on its own — keep retrying. (Some gateways return this prose
+        // for an EXHAUSTED quota; distinguishing that needs a structured quota
+        // code from the gateway. Do NOT blanket-match "rate limit exceeded" or
+        // genuine transient limits would wrongly fail fast.)
+        assert!(!is_non_retryable_rate_limit("Rate limit exceeded, please try again later."));
+        assert!(!is_non_retryable_rate_limit("429 Too Many Requests"));
     }
 
     #[test]
