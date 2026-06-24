@@ -320,7 +320,7 @@ fn git_clone_with_pin(git: &Path, url: &str, target: &Path, pin: &GitPin) -> Res
         .or(pin.git_ref.as_deref());
     if let Some(rev) = pin_ref {
         let out = Command::new(git)
-            .args(["checkout", "--detach", rev])
+            .args(["checkout", "--detach", "--", rev])
             .current_dir(target)
             .output()
             .context("spawn git checkout")?;
