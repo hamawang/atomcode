@@ -319,6 +319,14 @@ async fn download_and_verify(
             .await
             .context("writing download to disk")?;
         written += chunk.len() as u64;
+        if written > expected_size {
+            let _ = std::fs::remove_file(dest);
+            return Err(anyhow!(
+                "download exceeded expected size: got {} bytes, expected {}",
+                written,
+                expected_size
+            ));
+        }
         // Ignore send errors — receiver may have been dropped.
         let _ = progress.send(UpgradeEvent::Downloading {
             bytes: written,
