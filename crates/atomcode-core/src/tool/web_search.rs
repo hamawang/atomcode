@@ -264,6 +264,7 @@ impl WebSearchTool {
             "-A", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko)",
             "--max-time", "15",
             "-L", // follow redirects
+            "--proto", "=http,https", // block file://, ftp://, gopher://, dict:// redirects
         ]);
         // SIGKILL the curl child when this tool future is dropped (e.g.
         // because the outer select! picked its `cancel.cancelled()`
