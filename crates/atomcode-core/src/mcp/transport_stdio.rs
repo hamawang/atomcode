@@ -469,7 +469,8 @@ fn is_shell_interpreter(command: &str) -> bool {
         .trim()
         .rsplit(['/', '\\'])
         .next()
-        .unwrap_or(command)
+        // `rsplit` 对 &str 必产至少一项(无分隔符时即整串),故 next() 恒为 Some。
+        .expect("rsplit always yields at least one element")
         .trim_end_matches(".exe");
     SHELLS.iter().any(|s| s.eq_ignore_ascii_case(base))
 }
