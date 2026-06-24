@@ -2186,11 +2186,13 @@ async fn run_headless(
                     eprintln!("[headless] auto-approved {}: {}", tool_name, reason);
                     cmd_tx.send(AgentCommand::ApproveTool)?;
                 } else {
-                    // 不再对 bash 默认放行:headless/-p 下触发 ApprovalNeeded 的只会是
-                    // RequireApprovalAlways(破坏性)bash——自动放行等于在 CI/无人值守里
-                    // 静默执行破坏性命令。要在 headless 放行须显式传
+                    // 不再对 bash 默认放行。headless/-p 下会触发 ApprovalNeeded 的是
+                    // **任何需审批的工具**——既包括 RequireApprovalAlways(破坏性)bash,
+                    // 也包括 approval_for_command_paths 判定的 RequireApproval(路径敏感)
+                    // bash(无 session grant 时 will_auto_approve 返回 false)。自动放行
+                    // 等于在 CI/无人值守里静默执行需审批的命令;要放行须显式传
                     // --dangerously-skip-permissions(走上面 skip_permissions 分支)。
-                    // 非破坏性 bash 由 will_auto_approve 直接放行、根本不会到这里。
+                    // 只有 AutoApprove 的非破坏性 bash 不会到这里。
                     // Always shown — security signal must not be silent.
                     eprintln!("[approval-denied] tool={} reason={}", tool_name, reason);
                     cmd_tx.send(AgentCommand::DenyTool)?;
