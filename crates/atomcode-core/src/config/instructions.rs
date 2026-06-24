@@ -78,6 +78,10 @@ impl LayeredInstructions {
     }
 
     fn try_load(path: &Path, level: InstructionLevel) -> Option<InstructionFile> {
+        let metadata = std::fs::metadata(path).ok()?;
+        if metadata.len() > MAX_INSTRUCTION_SIZE as u64 * 4 {
+            return None;
+        }
         let content = std::fs::read_to_string(path).ok()?;
         if content.trim().is_empty() {
             return None;
