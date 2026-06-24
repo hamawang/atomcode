@@ -102,8 +102,14 @@ fn replace_positional_short(s: &str, n: usize, replacement: &str) -> String {
 /// their trimmed stdout in-place. Stops on unclosed backtick.
 fn expand_shell_injections(template: &str) -> String {
     let mut result = template.to_string();
+    let mut iterations = 0;
+    const MAX_SHELL_EXPANSIONS: usize = 32;
 
     loop {
+        if iterations >= MAX_SHELL_EXPANSIONS {
+            break;
+        }
+        iterations += 1;
         let Some(start) = result.find("!`") else {
             break;
         };
