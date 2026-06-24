@@ -7,6 +7,8 @@ pub mod git_auto_commit;
 pub mod git_checkpoint;
 pub mod compression;
 pub mod parallel_edit;
+pub mod roles;
+pub mod sub_agent_runner;
 pub mod subtask_driver;
 
 mod diagnose;
@@ -851,6 +853,16 @@ impl AgentLoop {
             if internal_enabled("blast_radius") {
                 tool_registry.register_sync(Box::new(crate::tool::blast_radius::BlastRadiusTool));
             }
+        }
+
+        // Register dispatch_agent so the model can spawn role-specialized
+        // sub-agents (explorer/reviewer/planner/coder + .atomcode/agents).
+        // Depth=1 enforced inside the tool. Parent tool set comes from
+        // ctx.tool_registry at call time (back-filled below).
+        if internal_enabled("dispatch_agent") {
+            tool_registry.register_sync(Box::new(
+                crate::tool::dispatch_agent::DispatchAgentTool { config: config.clone() },
+            ));
         }
 
         let shared_tools = std::sync::Arc::new(tool_registry);

@@ -198,7 +198,7 @@ fn is_stream_timeout(err: &str) -> bool {
 /// many retries fired (so the caller can bump `tracker.timeouts`). On
 /// retry, partial conversation state from the failed attempt is rolled
 /// back so the second attempt sends a clean prompt.
-async fn run_turn_with_retry(
+pub(crate) async fn run_turn_with_retry(
     runner: &mut TurnRunner,
     conversation: &mut Conversation,
     system_prompt: &str,

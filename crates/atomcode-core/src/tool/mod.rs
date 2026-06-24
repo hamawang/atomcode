@@ -3,6 +3,7 @@ pub mod bash;
 pub mod blast_radius;
 pub mod cd;
 pub mod diagnostics;
+pub mod dispatch_agent;
 pub mod edit;
 pub mod file_deps;
 pub mod file_history;
