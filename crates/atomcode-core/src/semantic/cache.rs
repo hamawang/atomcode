@@ -49,6 +49,18 @@ impl ASTCache {
         let source = std::fs::read_to_string(path).ok()?;
         let tree = self.parser.parse(&source, None)?;
 
+        // Evict oldest entries when the cache exceeds a bounded size to
+        // prevent unbounded memory growth on large projects / long sessions.
+        const MAX_CACHE_ENTRIES: usize = 256;
+        if self.entries.len() >= MAX_CACHE_ENTRIES {
+            if let Some((&oldest_key, _)) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.modified)
+            {
+                self.entries.remove(&oldest_key);
+            }
+        }
         self.entries.insert(
             abs,
             CacheEntry {
