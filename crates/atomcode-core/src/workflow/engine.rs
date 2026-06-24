@@ -79,35 +79,91 @@ impl WorkflowEngine {
             }
         }
 
-        // ── 3. 顺序执行 steps ──────────────────────────────────────────────
+        // ── 3. 分组执行 steps（支持 parallel / when / retry）──────────────
         let mut results: Vec<(String, StepStatus)> = Vec::new();
         let mut workflow_success = true;
+        let mut i = 0;
 
-        for step in &def.steps {
-            let status = self.execute_step(step, &ctx, tool_ctx).await;
-            let failed = status.is_failed();
+        while i < def.steps.len() {
+            // 收集相邻同 parallel 组
+            let tag = def.steps[i].parallel.clone();
+            let mut end = i + 1;
+            if tag.is_some() {
+                while end < def.steps.len() && def.steps[end].parallel == tag {
+                    end += 1;
+                }
+            }
+            let group = &def.steps[i..end];
 
-            ctx.outputs.insert(step.id.clone(), status.clone());
-            results.push((step.id.clone(), status));
+            let group_results: Vec<(String, StepStatus)> = if group.len() > 1 {
+                // 并发执行：同组共享执行前的 ctx 快照（组内不得互相引用）
+                let futs: Vec<_> = group
+                    .iter()
+                    .map(|s| self.exec_guarded(s, &ctx, tool_ctx))
+                    .collect();
+                let done = futures::future::join_all(futs).await;
+                group.iter().map(|s| s.id.clone()).zip(done).collect()
+            } else {
+                let s = &group[0];
+                vec![(s.id.clone(), self.exec_guarded(s, &ctx, tool_ctx).await)]
+            };
 
-            if failed {
-                match step.on_fail {
-                    OnFail::Stop | OnFail::Retry(_) => {
-                        workflow_success = false;
-                        break;
-                    }
-                    OnFail::Continue => {
-                        workflow_success = false;
-                        // 继续执行剩余 steps
+            // 先记录组内全部结果，再决定是否停止：并发组已 join_all 执行完，
+            // 失败 step 之后的同组结果也必须记入 results，否则 Task 10 output 汇总会漏显。
+            let mut stop = false;
+            for (offset, (id, status)) in group_results.into_iter().enumerate() {
+                let failed = status.is_failed();
+                ctx.outputs.insert(id.clone(), status.clone());
+                results.push((id, status));
+                if failed {
+                    workflow_success = false;
+                    if !matches!(group[offset.min(group.len() - 1)].on_fail, OnFail::Continue) {
+                        stop = true; // 不立即 return，继续把组内剩余结果记完
                     }
                 }
             }
+            if stop {
+                return WorkflowResult { steps: results, success: false };
+            }
+            i = end;
         }
 
         WorkflowResult {
             steps: results,
             success: workflow_success,
         }
+    }
+
+    /// when 条件求值 → 跳过 / 执行（含 retry）。
+    // retry 由 on_fail::Retry 驱动；stop/continue 的整体停止由调用方 run() 处理。
+    async fn exec_guarded(
+        &self,
+        step: &crate::workflow::StepDef,
+        ctx: &WorkflowContext,
+        tool_ctx: &ToolContext,
+    ) -> StepStatus {
+        // when 条件检查
+        if let Some(expr) = &step.when {
+            match crate::workflow::expr::eval_when(expr, ctx) {
+                Ok(false) => return StepStatus::Skipped,
+                Ok(true) => {}
+                Err(e) => return StepStatus::Failed(format!("when 求值失败: {e}")),
+            }
+        }
+        // retry 包装
+        let attempts = match step.on_fail {
+            OnFail::Retry(n) => n.saturating_add(1),
+            _ => 1,
+        };
+        // 占位：attempts>=1 保证循环至少执行一次必被覆盖
+        let mut last = StepStatus::Failed("未执行".into());
+        for _ in 0..attempts {
+            last = self.execute_step(step, ctx, tool_ctx).await;
+            if !last.is_failed() {
+                break;
+            }
+        }
+        last
     }
 
     /// 执行单个 step，返回 [`StepStatus`]。
@@ -375,5 +431,131 @@ prompt = "say hello"
         assert!(!res.success);
         assert_eq!(res.steps.len(), 1);
         assert!(res.steps[0].1.is_failed());
+    }
+
+    #[tokio::test]
+    async fn when_false_skips_step() {
+        let src = r#"
+name = "demo"
+[[steps]]
+id = "a"
+command = "echo a"
+[[steps]]
+id = "b"
+command = "echo b"
+when = "${a.success} == false"
+"#;
+        let wf = crate::workflow::parser::parse_workflow(src).unwrap();
+        let ctx = ctx_with_bash().await;
+        let engine = WorkflowEngine::new_for_test();
+        let res = engine.run(&wf, Default::default(), &ctx, None).await;
+        assert!(res.success);
+        assert!(matches!(res.steps[1].1, StepStatus::Skipped));
+    }
+
+    #[tokio::test]
+    async fn retry_exhausts_then_stops() {
+        struct AlwaysFail;
+        #[async_trait]
+        impl crate::tool::Tool for AlwaysFail {
+            fn definition(&self) -> crate::tool::ToolDef {
+                crate::tool::ToolDef { name: "bash", description: String::new(), parameters: serde_json::json!({}) }
+            }
+            fn approval(&self, _a: &str) -> crate::tool::ApprovalRequirement { crate::tool::ApprovalRequirement::AutoApprove }
+            async fn execute(&self, _args: &str, _c: &crate::tool::ToolContext) -> anyhow::Result<crate::tool::ToolResult> {
+                Ok(crate::tool::ToolResult { call_id: String::new(), output: "fail".into(), success: false })
+            }
+        }
+        let reg = crate::tool::ToolRegistry::new();
+        reg.register(Box::new(AlwaysFail)).await;
+        let mut ctx = crate::tool::ToolContext::new(std::env::temp_dir());
+        ctx.tool_registry = Some(std::sync::Arc::new(reg));
+
+        let src = r#"
+name = "demo"
+[[steps]]
+id = "a"
+command = "x"
+on_fail = "retry(2)"
+"#;
+        let wf = crate::workflow::parser::parse_workflow(src).unwrap();
+        let engine = WorkflowEngine::new_for_test();
+        let res = engine.run(&wf, Default::default(), &ctx, None).await;
+        assert!(!res.success);
+        assert!(res.steps[0].1.is_failed());
+    }
+
+    #[tokio::test]
+    async fn parallel_group_runs_and_records_all() {
+        let src = r#"
+name = "demo"
+[[steps]]
+id = "p1"
+command = "echo 1"
+parallel = "g"
+[[steps]]
+id = "p2"
+command = "echo 2"
+parallel = "g"
+[[steps]]
+id = "after"
+command = "echo done"
+"#;
+        let wf = crate::workflow::parser::parse_workflow(src).unwrap();
+        let ctx = ctx_with_bash().await;
+        let engine = WorkflowEngine::new_for_test();
+        let res = engine.run(&wf, Default::default(), &ctx, None).await;
+        assert!(res.success);
+        assert_eq!(res.steps.len(), 3);
+        let ids: Vec<&str> = res.steps.iter().map(|(id, _)| id.as_str()).collect();
+        assert!(ids.contains(&"p1") && ids.contains(&"p2") && ids.contains(&"after"));
+    }
+
+    #[tokio::test]
+    async fn parallel_group_records_all_even_when_one_fails() {
+        /// command 含 "boom" 时失败，否则成功（output 回显 command）。
+        struct BoomBash;
+        #[async_trait]
+        impl Tool for BoomBash {
+            fn definition(&self) -> ToolDef {
+                ToolDef { name: "bash", description: String::new(), parameters: serde_json::json!({}) }
+            }
+            fn approval(&self, _a: &str) -> ApprovalRequirement { ApprovalRequirement::AutoApprove }
+            async fn execute(&self, args: &str, _c: &ToolContext) -> anyhow::Result<ToolResult> {
+                let v: serde_json::Value = serde_json::from_str(args)?;
+                let cmd = v["command"].as_str().unwrap_or("").to_string();
+                let success = !cmd.contains("boom");
+                Ok(ToolResult { call_id: String::new(), output: format!("ran: {cmd}"), success })
+            }
+        }
+        let reg = ToolRegistry::new();
+        reg.register(Box::new(BoomBash)).await;
+        let mut ctx = ToolContext::new(std::env::temp_dir());
+        ctx.tool_registry = Some(Arc::new(reg));
+
+        let src = r#"
+name = "demo"
+[[steps]]
+id = "p1"
+command = "ok1"
+parallel = "g"
+[[steps]]
+id = "p2"
+command = "boom"
+parallel = "g"
+[[steps]]
+id = "p3"
+command = "ok3"
+parallel = "g"
+"#;
+        let wf = crate::workflow::parser::parse_workflow(src).unwrap();
+        let engine = WorkflowEngine::new_for_test();
+        let res = engine.run(&wf, Default::default(), &ctx, None).await;
+        assert!(!res.success);
+        // 失败 step 之后的同组结果仍被记录：p1、p2、p3 三个 id 都在。
+        let ids: Vec<&str> = res.steps.iter().map(|(id, _)| id.as_str()).collect();
+        assert!(ids.contains(&"p1") && ids.contains(&"p2") && ids.contains(&"p3"));
+        let p2 = res.steps.iter().find(|(id, _)| id == "p2").unwrap();
+        assert!(p2.1.is_failed());
     }
 }
