@@ -1616,6 +1616,9 @@ async fn run_local_shell(cmd: &str, cwd: &std::path::Path) -> (String, String, b
         c
     };
     c.current_dir(cwd);
+    // Without kill_on_drop, the timeout drops the c.output() future but
+    // the child process keeps running detached (resource exhaustion).
+    c.kill_on_drop(true);
 
     let out = match tokio::time::timeout(Duration::from_secs(300), c.output()).await {
         Ok(Ok(o)) => o,
