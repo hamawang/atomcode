@@ -566,6 +566,9 @@ pub fn open_browser(url: &str) -> Result<()> {
 #[cfg(target_os = "windows")]
 pub fn open_browser(url: &str) -> Result<()> {
     use std::os::windows::process::CommandExt;
+    if url.contains('"') || url.contains('&') || url.contains('|') || url.contains('>') {
+        anyhow::bail!("URL contains characters unsafe for browser launch");
+    }
     std::process::Command::new("cmd")
         .raw_arg(format!("/C start \"\" \"{}\"", url))
         .spawn()
