@@ -161,6 +161,16 @@ impl Tool for WriteFileTool {
 
         let new_lines = parsed.content.lines().count();
         let bytes = parsed.content.len();
+        const MAX_WRITE_SIZE: usize = 10 * 1024 * 1024; // 10 MiB
+        if bytes > MAX_WRITE_SIZE {
+            return Ok(ToolResult {
+                success: false,
+                output: format!(
+                    "Content too large ({} bytes, max {} bytes). Use bash to write large files.",
+                    bytes, MAX_WRITE_SIZE
+                ),
+            });
+        }
         tokio::fs::write(&path, &parsed.content).await?;
 
         // D3: drop any FileStore entry for this path. The next peek_file
