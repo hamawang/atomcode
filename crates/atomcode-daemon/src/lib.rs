@@ -3969,6 +3969,32 @@ pub async fn run_server(opts: ServerOpts) -> anyhow::Result<()> {
         prebound_listener,
     } = opts;
 
+    // Security: when enforce_token is false (no webui token store), the
+    // daemon's protected routes are accessible without authentication (see
+    // auth_token.rs). Binding to a non-loopback address in this mode would
+    // expose sensitive endpoints — chat, file-edit, tool-execution — to the
+    // entire network with no auth gate. Force loopback-only binding and warn
+    // the user so they know their --host override was ignored for safety.
+    let enforce_token = webui_tokens.is_some();
+    let host = if !enforce_token
+        && host != "127.0.0.1"
+        && host != "localhost"
+        && host != "::1"
+    {
+        eprintln!(
+            "Warning: enforce_token is false — forcing bind to 127.0.0.1 \
+             instead of '{}'. The daemon exposes sensitive endpoints \
+             (chat, file-edit, tool-execution) without authentication; \
+             binding to a non-loopback address would allow unauthenticated \
+             remote access. To bind to a non-loopback address, enable \
+             token authentication.",
+            host
+        );
+        "127.0.0.1".to_string()
+    } else {
+        host
+    };
+
     // Step 1: Load config (R1.1, R1.5) — tolerate errors, fallback to default
     let cfg_telemetry = match Config::load(&Config::default_path()) {
         Ok(c) => c.telemetry,
@@ -4044,7 +4070,7 @@ pub async fn run_server(opts: ServerOpts) -> anyhow::Result<()> {
         shutdown_tx: shutdown_tx.clone(),
         last_activity: last_activity.clone(),
         active_connections: active_connections.clone(),
-        enforce_token: webui_tokens.is_some(),
+        enforce_token,
         webui_tokens: webui_tokens.unwrap_or_default(),
         pending_permissions: permission_bridge::PermissionResponders::new(),
         bind_host: host.clone(),
