@@ -536,7 +536,7 @@ fn load_auth_token() -> Result<String> {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(i64::MAX);
-        if now >= auth.created_at + expires_in - 300 {
+        if now >= auth.created_at.saturating_add(expires_in).saturating_sub(300) {
             // Token expired — try refresh
             if let Some(ref rt) = auth.refresh_token {
                 return refresh_and_save(rt, &auth_path);
