@@ -59,12 +59,15 @@ impl Tool for SearchReplaceTool {
     }
 
     fn validate_args(&self, args: &str) -> std::result::Result<(), String> {
-        serde_json::from_str::<SearchReplaceArgs>(args)
-            .map(|_| ())
+        let parsed: SearchReplaceArgs = serde_json::from_str(args)
             .map_err(|e| format!(
                 "{} (could not parse search_replace arguments; check `search` and `replace` are present)",
                 e
-            ))
+            ))?;
+        if parsed.search.trim().is_empty() {
+            return Err("search must not be empty — an empty pattern matches every position and corrupts files".to_string());
+        }
+        Ok(())
     }
 
     fn approval(&self, args: &str) -> ApprovalRequirement {
