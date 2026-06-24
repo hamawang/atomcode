@@ -56,15 +56,25 @@ impl HooksConfig {
                 continue;
             }
 
-            // 解析脚本路径（相对或绝对）
-            let script_path = if config.script.is_absolute() {
-                config.script.clone()
-            } else {
-                base_dir.join(&config.script)
-            };
+            // 解析脚本路径（相对或绝对），并验证路径不逃逸出 base_dir。
+            let script_path = base_dir.join(&config.script);
 
-            if !script_path.exists() {
-                tracing::warn!("[Hook] Warning: Script not found: {}", script_path.display());
+            let canonical_base = match base_dir.canonicalize() {
+                Ok(p) => p,
+                Err(_) => {
+                    tracing::warn!("[Hook] Warning: Cannot canonicalize base dir: {}", base_dir.display());
+                    continue;
+                }
+            };
+            let canonical_script = match script_path.canonicalize() {
+                Ok(p) => p,
+                Err(_) => {
+                    tracing::warn!("[Hook] Warning: Script not found or inaccessible: {}", script_path.display());
+                    continue;
+                }
+            };
+            if !canonical_script.starts_with(&canonical_base) {
+                tracing::warn!("[Hook] Warning: Script path escapes base directory: {}", script_path.display());
                 continue;
             }
 
