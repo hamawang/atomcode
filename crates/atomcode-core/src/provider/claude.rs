@@ -244,7 +244,7 @@ impl ClaudeProvider {
                 "budget_tokens": thinking_budget
             });
             // Anthropic requires max_tokens >= budget when thinking enabled
-            let min_max = thinking_budget as usize + 4096;
+            let min_max = (thinking_budget as usize).saturating_add(4096);
             if max_tokens < min_max {
                 body["max_tokens"] = json!(min_max);
             }
