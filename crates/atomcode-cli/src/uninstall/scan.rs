@@ -111,12 +111,15 @@ fn dir_size(p: &Path) -> Result<u64> {
     let mut total = 0u64;
     for entry in fs::read_dir(p)? {
         let entry = entry?;
-        let md = entry.metadata()?;
-        if md.is_dir() {
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
             total = total.saturating_add(dir_size(&entry.path()).unwrap_or(0));
-        } else {
-            total = total.saturating_add(md.len());
+        } else if ft.is_file() {
+            total = total.saturating_add(entry.metadata()?.len());
         }
+        // Symlinks and other special files are skipped to prevent
+        // infinite recursion via symlink loops and scanning of
+        // arbitrary large directories outside the data root.
     }
     Ok(total)
 }
