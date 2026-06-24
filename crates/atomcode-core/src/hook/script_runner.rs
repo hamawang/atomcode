@@ -113,20 +113,34 @@ impl ScriptHook {
         // Read raw bytes (not read_to_string, which hard-errors on non-UTF-8):
         // a Chinese-Windows script's stderr arrives as CP936/GBK, so decode
         // via the OEM-aware helper instead of assuming UTF-8.
+        //
+        // Read stdout and stderr concurrently to avoid deadlock when the
+        // child fills the stderr pipe buffer while waiting for stdout to
+        // be drained.
         let mut stdout_buf = Vec::new();
         let mut stderr_buf = Vec::new();
 
-        if let Some(ref mut out) = child.stdout {
-            out.read_to_end(&mut stdout_buf)
-                .await
-                .map_err(|e| format!("Failed to read stdout: {}", e))?;
-        }
-
-        if let Some(ref mut err) = child.stderr {
-            err.read_to_end(&mut stderr_buf)
-                .await
-                .map_err(|e| format!("Failed to read stderr: {}", e))?;
-        }
+        let stdout_fut = async {
+            if let Some(ref mut out) = child.stdout {
+                out.read_to_end(&mut stdout_buf)
+                    .await
+                    .map_err(|e| format!("Failed to read stdout: {}", e))
+            } else {
+                Ok(())
+            }
+        };
+        let stderr_fut = async {
+            if let Some(ref mut err) = child.stderr {
+                err.read_to_end(&mut stderr_buf)
+                    .await
+                    .map_err(|e| format!("Failed to read stderr: {}", e))
+            } else {
+                Ok(())
+            }
+        };
+        let (stdout_res, stderr_res) = tokio::join!(stdout_fut, stderr_fut);
+        stdout_res?;
+        stderr_res?;
 
         let stdout = crate::process_utils::decode_subprocess_output(&stdout_buf);
         let stderr = crate::process_utils::decode_subprocess_output(&stderr_buf);
