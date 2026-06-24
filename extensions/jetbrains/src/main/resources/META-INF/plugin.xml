@@ -22,6 +22,7 @@
   ]]></change-notes>
 
   <depends>com.intellij.modules.platform</depends>
+  <depends>com.intellij.modules.jcef</depends>
 
   <extensions defaultExtensionNs="com.intellij">
     <toolWindow
@@ -71,6 +72,14 @@
       class="com.atomcode.jetbrains.actions.OpenChatAction"
       text="AtomCode: Open Chat"
       description="Open the AtomCode chat tool window">
+      <add-to-group group-id="ToolsMenu" anchor="last" />
+    </action>
+
+    <action
+      id="atomcode.openWelcome"
+      class="com.atomcode.jetbrains.actions.OpenWelcomeAction"
+      text="AtomCode: Welcome"
+      description="Open the AtomCode welcome and quick start page">
       <add-to-group group-id="ToolsMenu" anchor="last" />
     </action>
 
