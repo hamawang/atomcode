@@ -96,9 +96,17 @@ impl InstalledTxn {
         for w in std::mem::take(&mut self.writes).into_iter().rev() {
             match w {
                 FileWrite::AppendGitignore { path, backup_path } => {
-                    match std::fs::copy(&backup_path, &path) {
-                        Ok(_) => restored.push(path),
-                        Err(e) => failed.push((path, e.to_string())),
+                    if backup_path.exists() {
+                        match std::fs::copy(&backup_path, &path) {
+                            Ok(_) => restored.push(path),
+                            Err(e) => failed.push((path, e.to_string())),
+                        }
+                    } else {
+                        // No backup means the file was created by us — remove it.
+                        match std::fs::remove_file(&path) {
+                            Ok(_) => restored.push(path),
+                            Err(e) => failed.push((path, e.to_string())),
+                        }
                     }
                 }
             }
