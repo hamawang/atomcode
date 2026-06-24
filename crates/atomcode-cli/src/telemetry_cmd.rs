@@ -156,7 +156,12 @@ pub fn clear(atomcode_dir: &std::path::Path) -> Result<()> {
 fn write_flag(cfg_path: &std::path::Path, enabled: bool) -> Result<()> {
     let mut doc = if cfg_path.exists() {
         let s = std::fs::read_to_string(cfg_path)?;
-        s.parse::<toml_edit::DocumentMut>().unwrap_or_default()
+        s.parse::<toml_edit::DocumentMut>().with_context(|| {
+            format!(
+                "Config file at {} is corrupted and could not be parsed.                  Refusing to overwrite to prevent data loss.",
+                cfg_path.display()
+            )
+        })?
     } else {
         toml_edit::DocumentMut::new()
     };
