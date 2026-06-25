@@ -1303,6 +1303,45 @@ pub(crate) enum LiveWireEvent {
     WorkingDir { working_dir: String },
 }
 
+/// Replace a leading home directory in `path` with `~`, matching the TUI's
+/// `collapse_home` behaviour so the webui path display stays consistent.
+/// Handles Windows verbatim prefixes (`\\?\`) and case-insensitive matching.
+fn collapse_home_for_wire(path: &std::path::Path) -> String {
+    let path_str = path.to_string_lossy();
+
+    // Strip Windows verbatim/UNC-verbatim prefixes first.
+    let stripped: std::borrow::Cow<'_, str> = if let Some(rest) = path_str.strip_prefix(r"\\?\UNC\") {
+        std::borrow::Cow::Owned(format!(r"\\{}", rest))
+    } else if let Some(rest) = path_str.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        std::borrow::Cow::Borrowed(&path_str)
+    };
+
+    if let Some(home) = atomcode_core::tool::real_home_dir() {
+        let home_str = home.to_string_lossy();
+        if !home_str.is_empty() {
+            let rest = if cfg!(windows) {
+                if stripped.to_lowercase().starts_with(&home_str.to_lowercase()) {
+                    Some(stripped[home_str.len()..].to_string())
+                } else {
+                    None
+                }
+            } else {
+                stripped.strip_prefix(&*home_str).map(|s| s.to_string())
+            };
+            if let Some(rest) = rest {
+                if rest.is_empty() {
+                    return "~".to_string();
+                }
+                // Normalise to forward slashes after `~` for cross-platform consistency.
+                return format!("~{}", rest.replace('\\', "/"));
+            }
+        }
+    }
+    stripped.into_owned()
+}
+
 /// Map one LiveEvent → 0/1 wire events (variants the frontend doesn't need → None).
 fn to_wire(ev: LiveEvent) -> Option<LiveWireEvent> {
     use atomcode_core::turn::event::TurnEvent as TE;
@@ -1324,8 +1363,10 @@ fn to_wire(ev: LiveEvent) -> Option<LiveWireEvent> {
         // Carry a cwd switch (TUI `/cd`, webui `/cd`, worktree command) to every
         // webui tab so its path display + session-list filter follow. The
         // sync-mode TUI follows the same LiveEvent in-process via live_sync.
+        // Collapse the home directory prefix to `~` so the webui display matches
+        // the TUI's status row (fix #825).
         LiveEvent::WorkingDirChanged(p) => LiveWireEvent::WorkingDir {
-            working_dir: p.to_string_lossy().to_string(),
+            working_dir: collapse_home_for_wire(&p),
         },
         // 会话切换：通知所有 webui tab 跟随切换到新会话。
         LiveEvent::SessionSwitched(session_id) => LiveWireEvent::SessionSwitched { session_id },
@@ -1813,5 +1854,35 @@ mod tests {
             json,
             r#"{"type":"warning","message":"conversation compacted"}"#
         );
+    }
+
+    // 回归 #825：WorkingDirChanged 事件中的路径必须将 home 前缀折叠为 `~`，
+    // 与 TUI 的 status row / welcome banner 保持一致，避免 webui 显示完整绝对路径。
+    #[test]
+    fn working_dir_event_collapses_home_prefix() {
+        // 构造一个以真实 home 目录开头的路径。
+        let home = atomcode_core::tool::real_home_dir();
+        let path_under_home = home.as_ref().map(|h| h.join("projects/atomcode"));
+        if let Some(path) = path_under_home {
+            let wire = to_wire(LiveEvent::WorkingDirChanged(path.clone()))
+                .expect("WorkingDirChanged must produce a wire event");
+            let json = serde_json::to_string(&wire).unwrap();
+            assert!(
+                json.contains(r#""working_dir":"~/projects/atomcode""#),
+                "home prefix must be collapsed to ~: {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn working_dir_event_passes_through_non_home_path() {
+        let path = std::path::PathBuf::from("/usr/local/src/atomcode");
+        let wire = to_wire(LiveEvent::WorkingDirChanged(path.clone()))
+            .expect("WorkingDirChanged must produce a wire event");
+        if let LiveWireEvent::WorkingDir { working_dir } = wire {
+            assert_eq!(working_dir, "/usr/local/src/atomcode");
+        } else {
+            panic!("expected WorkingDir wire event, got: {wire:?}");
+        }
     }
 }
