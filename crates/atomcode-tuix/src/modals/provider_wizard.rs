@@ -340,6 +340,7 @@ fn handle_key(
                     ctx.config.default_provider = chosen.clone();
                     if let Some(p) = ctx.config.providers.get(&chosen) {
                         ctx.model_name = p.model.clone();
+                        ctx.vision_cached = p.accepts_images();
                     }
                     save_and_reload(ctx, renderer);
                     push(renderer, &crate::i18n::t(crate::i18n::Msg::ProviderDefaultSet { name: &chosen }));
@@ -497,6 +498,12 @@ fn handle_key(
                             ctx.config.providers.insert(name.clone(), cfg);
                             ctx.config.default_provider = name.clone();
                             ctx.model_name = model.clone();
+                            ctx.vision_cached = ctx
+                                .config
+                                .providers
+                                .get(&name)
+                                .map(|p| p.accepts_images())
+                                .unwrap_or(false);
                             save_and_reload(ctx, renderer);
                             push(
                                 renderer,

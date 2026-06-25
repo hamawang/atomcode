@@ -617,6 +617,11 @@ pub async fn run(
     );
 
     let file_index_root = working_dir.clone();
+    let vision_cached = config
+        .providers
+        .get(&config.default_provider)
+        .map(|p| p.accepts_images())
+        .unwrap_or(false);
     let ctx = LoopCtx {
         config,
         model_name,
@@ -680,6 +685,7 @@ pub async fn run(
         sync_session: None,
         sync_forwarder: None,
         reasoning_effort: None,
+        vision_cached,
         transient_hint: std::sync::Arc::new(std::sync::Mutex::new(None)),
     };
 

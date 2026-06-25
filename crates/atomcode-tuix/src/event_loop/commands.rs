@@ -626,6 +626,12 @@ pub(super) fn execute_slash_command(
                     ctx.config = new_cfg.clone();
                     ctx.runtime_factory.set_config(new_cfg.clone());
                     ctx.model_name = new_model.clone();
+                    ctx.vision_cached = ctx
+                        .config
+                        .providers
+                        .get(&ctx.config.default_provider)
+                        .map(|p| p.accepts_images())
+                        .unwrap_or(false);
                     // Refresh the footer context window now (see model_picker
                     // Enter handler) — no turn fires here either, so the cached
                     // snapshot's denominator would otherwise stay on the old model.
@@ -3984,6 +3990,7 @@ pub(crate) fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> 
         // which also updates `ctx.model_name` optimistically.
         if let Some(p) = ctx.config.providers.get(&ctx.config.default_provider) {
             ctx.model_name = p.model.clone();
+            ctx.vision_cached = p.accepts_images();
         }
         // NOTE: the footer context window is NOT refreshed here — `run_login_flow`
         // has no `UiState` handle. The post-login window self-corrects on the

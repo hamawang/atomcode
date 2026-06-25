@@ -1045,6 +1045,11 @@ pub struct LoopCtx {
     /// Current reasoning_effort for the active provider's model.
     /// None = not set (API uses its own default). Cycled via Ctrl+T.
     pub reasoning_effort: Option<String>,
+    /// Cached vision capability for the active model. Updated on every
+    /// model switch (model picker Enter, /reload, login flow); read
+    /// directly by `build_status` each frame instead of repeating the
+    /// HashMap lookup + `accepts_images()` call on the hot path.
+    pub vision_cached: bool,
     /// Transient status-line hint with auto-dismiss.
     pub transient_hint: std::sync::Arc<std::sync::Mutex<Option<TransientHint>>>,
 }
@@ -4316,6 +4321,7 @@ fn refresh_after_cross_process_codingplan_sync(ctx: &mut LoopCtx) {
         ctx.runtime_factory.set_config(ctx.config.clone());
         if let Some(p) = ctx.config.providers.get(&ctx.config.default_provider) {
             ctx.model_name = p.model.clone();
+            ctx.vision_cached = p.accepts_images();
         }
         let _ = ctx
             .agent
@@ -4460,10 +4466,25 @@ fn attach_typed_image_paths(
                 .find(quote as char)
                 .map(|end| {
                     let content = &remaining[start + 1..start + 1 + end];
-                    content.contains(' ')
+                    let content_needs_quoting = content.contains(' ')
                         || content.contains('(')
                         || content.contains(')')
-                        || content.chars().any(|c| c as u32 >= 0x2000)
+                        || content.chars().any(|c| c as u32 >= 0x2000);
+                    // Even when the enclosed content looks like it needs
+                    // iTerm2-style quoting, reject the match when the
+                    // opening quote is NOT preceded by ASCII whitespace
+                    // (or start-of-string): a literal single quote
+                    // inside a filename (e.g. /Users/O'Brien/file.png)
+                    // must not be mistaken for an iTerm2 delimiter just
+                    // because another path in the same input happens to
+                    // be legitimately quoted.
+                    if content_needs_quoting && start > 0 {
+                        let byte_before = remaining.as_bytes()[start - 1];
+                        if !byte_before.is_ascii_whitespace() {
+                            return false;
+                        }
+                    }
+                    content_needs_quoting
                 })
                 .unwrap_or(false);
             if !needs_quoting {
@@ -8618,7 +8639,13 @@ fn handle_agent_event(
                     .providers
                     .get(&provider)
                     .map(|p| p.model.clone())
-                    .unwrap_or(provider);
+                    .unwrap_or_else(|| provider.clone());
+                ctx.vision_cached = ctx
+                    .config
+                    .providers
+                    .get(&ctx.config.default_provider)
+                    .map(|p| p.accepts_images())
+                    .unwrap_or(false);
                 // Footer context window follows the mirrored switch too (see
                 // model_picker) — otherwise the denominator lags a turn behind
                 // a webui-driven model change.
@@ -9065,10 +9092,7 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
             None
         },
         session_name,
-        vision: ctx.config.providers
-            .get(&ctx.config.default_provider)
-            .map(|p| p.accepts_images())
-            .unwrap_or(false),
+        vision: ctx.vision_cached,
         goal,
     }
 }

@@ -150,6 +150,12 @@ impl Modal for ModelPicker {
                     .unwrap_or_else(|| chosen.clone());
                 ctx.config.default_provider = chosen.clone();
                 ctx.model_name = display.clone();
+                ctx.vision_cached = ctx
+                    .config
+                    .providers
+                    .get(&chosen)
+                    .map(|p| p.accepts_images())
+                    .unwrap_or(false);
                 // Refresh the footer's context window NOW. The `used/window`
                 // pair comes from the cached ContextStats snapshot, which is
                 // only updated during a turn — switching models fires none, so
