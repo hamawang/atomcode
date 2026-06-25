@@ -371,6 +371,12 @@ fn handle_key(
                             .cloned()
                             .unwrap_or_default();
                     }
+                    ctx.vision_cached = ctx
+                        .config
+                        .providers
+                        .get(&ctx.config.default_provider)
+                        .map(|p| p.accepts_images())
+                        .unwrap_or(false);
                     save_and_reload(ctx, renderer);
                     push(renderer, &crate::i18n::t(crate::i18n::Msg::ProviderDeleted { name: &target }));
                 }

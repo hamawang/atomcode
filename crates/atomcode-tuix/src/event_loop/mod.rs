@@ -4488,14 +4488,30 @@ fn attach_typed_image_paths(
                 })
                 .unwrap_or(false);
             if !needs_quoting {
-                // Literal quote inside a filename — plain split_whitespace
-                // handles this region correctly. Drain everything from here
-                // with split_whitespace and stop the quote-aware loop.
-                for t in remaining.split_whitespace() {
+                // Literal quote inside a filename (e.g. /Users/O'Brien/file.png).
+                // Find the full whitespace-delimited token that contains this
+                // quote — since the token has no internal whitespace (otherwise
+                // the quote would be an iTerm2 delimiter), we can push it whole
+                // and then continue the quote-aware loop for any subsequent
+                // iTerm2-quoted paths.
+                let token_start = remaining[..start]
+                    .rfind(|c: char| c.is_ascii_whitespace())
+                    .map(|p| p + 1)
+                    .unwrap_or(0);
+                let token_end = remaining[start..]
+                    .find(|c: char| c.is_ascii_whitespace())
+                    .map(|p| start + p)
+                    .unwrap_or(remaining.len());
+                // Process any text before this token.
+                for t in remaining[..token_start].split_whitespace() {
                     if t.contains('/') || t.contains('\\') { v.push(t.to_string()); }
                 }
-                remaining = "";
-                break;
+                let token = &remaining[token_start..token_end];
+                if token.contains('/') || token.contains('\\') {
+                    v.push(token.to_string());
+                }
+                remaining = &remaining[token_end..];
+                continue;
             }
             // Real iTerm2 quote — existing behaviour.
             for t in remaining[..start].split_whitespace() {
@@ -4517,6 +4533,10 @@ fn attach_typed_image_paths(
         };
         let n = app.state.session_image_count + 1;
         let marker = format!("[Image #{}]", n);
+        // Save a copy so we can detect whether replacement actually
+        // changed the text — avoids false positives when the marker
+        // already existed in the input (e.g. user typed [Image #1]).
+        let old_text = text.clone();
         // Try quoted forms first: macOS iTerm2 wraps paths with spaces /
         // parens / CJK characters in single quotes.  Replacen of the bare
         // token would match the substring inside the quotes, leaving e.g.
@@ -4535,11 +4555,11 @@ fn attach_typed_image_paths(
             *text = text.replacen(&tok, &marker, 1);
         }
         // Only commit the counter increment and collect the image +
-        // marker when the replacement succeeded.  A failed replacen
-        // (theoretical on a token/text mismatch) skips the image
-        // entirely rather than creating a counting hole, an orphaned
-        // image payload, or a duplicate marker number.
-        if text.contains(&marker) {
+        // marker when the replacement actually changed the text.
+        // Comparing against the pre-replacement snapshot avoids
+        // falsely incrementing session_image_count when the marker
+        // already appears in the input for an unrelated reason.
+        if *text != old_text {
             app.state.session_image_count += 1;
             images.push(img);
             kept_markers.push(n);

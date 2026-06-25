@@ -1356,6 +1356,13 @@ impl<W: Write + Send> RetainedRenderer<W> {
         // part) so the user sees at a glance that pasted images will be accepted.
         // Nerd Font terminals get the  glyph; non-Nerd-Font terminals fall back
         // to the i18n text (e.g. "[Vision]" / "[视觉]").
+        //
+        // When model_str is empty (e.g. no provider configured), vision_str is
+        // deliberately None even if status.vision is true — without a model name
+        // we cannot know whether the eventual provider supports images, so the
+        // indicator is suppressed.  Callers that construct a StatusLine with
+        // vision=true should ensure model is also non-empty for the indicator
+        // to appear.
         let vision_str: Option<String> = if status.vision && !model_str.is_empty() {
             Some(if self.caps.unicode_symbols {
                 "\u{f06e}".into()
