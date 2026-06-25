@@ -188,6 +188,14 @@ fn unescape_shell_escapes(raw: &str) -> String {
     // filesystem path `/path/with(paren)`.  Backslash + alphanumeric
     // (e.g. \a) is NOT a shell escape on macOS — we keep both chars
     // intact to avoid corrupting legitimate paths.
+    // Note: is_alphanumeric() covers both ASCII alphanumeric and CJK
+    // characters; both are never shell-escaped on macOS, so the check
+    // works correctly even though the comment originally only mentioned
+    // "alphanumeric".
+    // Fast path: most paths have no backslashes at all.
+    if !raw.contains('\\') {
+        return raw.to_string();
+    }
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
@@ -215,6 +223,10 @@ fn unescape_shell_escapes(raw: &str) -> String {
     // are left verbatim — this is intentional: unlike macOS/iTerm2,
     // Linux/WSL terminal emulators and Windows conhost do not produce
     // backslash-escaped punctuation in paste/drag-and-drop paths.
+    // Fast path: most paths have no backslashes at all.
+    if !raw.contains('\\') {
+        return raw.to_string();
+    }
     raw.replace("\\ ", " ")
 }
 
