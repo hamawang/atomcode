@@ -1349,9 +1349,17 @@ impl<W: Write + Send> RetainedRenderer<W> {
             String::new()
         };
         // Vision indicator: sits after the model name (as its own " · "-separated
-        // part) so the user sees at a glance that pasted images will be accepted.
-        // Nerd Font terminals get the  glyph; non-Nerd-Font terminals fall back
-        // to the i18n text (e.g. "[Vision]" / "[视觉]").
+        // part) so the user sees at a glance whether the active model itself
+        // natively supports image inputs.  Nerd Font terminals get the  glyph;
+        // non-Nerd-Font terminals fall back to the i18n text (e.g. "[Vision]" /
+        // "[视觉]").
+        //
+        // This indicator reflects ONLY the active model's own vision capability
+        // (ProviderConfig::accepts_images).  It is NOT affected by
+        // `vision_preprocessor_provider` — a text-only model paired with a VL
+        // preprocessor will still show no eye icon, because the model itself
+        // does not accept images; the preprocessor runs transparently before
+        // the model ever sees the turn.
         //
         // When model_str is empty (e.g. no provider configured), vision_str is
         // deliberately None even if status.vision is true — without a model name
