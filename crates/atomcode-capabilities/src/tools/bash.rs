@@ -19,6 +19,60 @@ use std::time::Duration;
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
 const MAX_TIMEOUT_SECS: u64 = 300;
 
+/// 让包管理器跳过依赖生命周期脚本时要注入的环境变量:`npm_config_ignore_scripts`
+/// 被 npm/pnpm 读取,`YARN_ENABLE_SCRIPTS` 被 yarn berry 读取。
+const INSTALL_SCRIPT_GUARD_ENV: &[(&str, &str)] = &[
+    ("npm_config_ignore_scripts", "true"),
+    ("YARN_ENABLE_SCRIPTS", "false"),
+];
+
+/// `ATOMCODE_BASH_SANDBOX` 是否为真(`1` / `true`,大小写不敏感)。这是宿主开启
+/// 执行加固的总开关:macOS FS 沙箱 + 安装脚本抑制共用它,默认关、不影响 CLI。
+fn exec_hardening_enabled() -> bool {
+    std::env::var("ATOMCODE_BASH_SANDBOX")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+/// 受控执行时给即将 spawn 的子进程注入 [`INSTALL_SCRIPT_GUARD_ENV`],让
+/// `npm/pnpm/yarn install` 默认**不跑**依赖生命周期脚本——堵恶意依赖经 `postinstall`
+/// 在主机静默执行任意命令(供应链投毒)。`SensitivePathGate` 只按子串拦凭证*读取*,
+/// 不管脚本执行;本刀是确定性地关掉脚本入口。
+fn apply_install_script_guard(cmd: &mut tokio::process::Command) {
+    if exec_hardening_enabled() {
+        for (key, value) in INSTALL_SCRIPT_GUARD_ENV {
+            cmd.env(key, value);
+        }
+    }
+}
+
+/// macOS Phase-1 执行沙箱:`ATOMCODE_BASH_SANDBOX` 为真时返回 seatbelt profile——
+/// `(allow default)` 之上对凭证/密钥目录 `deny file-read*/file-write*`。这是**确定性**
+/// 兜底:不像 `SensitivePathGate`(子串、可被混淆/变量展开绕过),无论命令怎么写,
+/// 内核都拦住对这些目录的读写。默认关闭,返回 None 表示不套沙箱。
+#[cfg(target_os = "macos")]
+fn macos_bash_sandbox_profile() -> Option<String> {
+    if !exec_hardening_enabled() {
+        return None;
+    }
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
+    Some(seatbelt_deny_profile(&home))
+}
+
+/// 纯函数:给定 home,生成 Phase-1 seatbelt profile 文本。
+#[cfg(target_os = "macos")]
+fn seatbelt_deny_profile(home: &str) -> String {
+    // 转义 seatbelt 字符串字面量里的 \ 和 "。
+    let h = home.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        "(version 1)(allow default)(deny file-read* file-write* \
+         (subpath \"{h}/.ssh\") (subpath \"{h}/.aws\") (subpath \"{h}/.gnupg\") \
+         (subpath \"{h}/.config/inscode\") (subpath \"{h}/.config/gcloud\") \
+         (subpath \"{h}/.kube\") (literal \"{h}/.netrc\") \
+         (literal \"{h}/.git-credentials\"))"
+    )
+}
+
 #[derive(Default)]
 pub struct BashTool;
 
@@ -76,6 +130,7 @@ impl Tool for BashTool {
         let dur = Duration::from_secs(secs);
 
         let mut cmd = build_command(&a.command);
+        apply_install_script_guard(&mut cmd);
         cmd.current_dir(&ctx.working_dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -106,6 +161,14 @@ impl Tool for BashTool {
 
 #[cfg(unix)]
 fn build_command(command: &str) -> tokio::process::Command {
+    // macOS 执行沙箱启用时,前置 `sandbox-exec -p <profile>` 把 bash 子进程关进
+    // seatbelt(确定性拒绝读写凭证目录),其余情况退化为直接起 bash、行为不变。
+    #[cfg(target_os = "macos")]
+    if let Some(profile) = macos_bash_sandbox_profile() {
+        let mut cmd = tokio::process::Command::new("sandbox-exec");
+        cmd.arg("-p").arg(profile).arg("bash").arg("-c").arg(command);
+        return cmd;
+    }
     // Prefer bash for the bash-isms models emit; the OS PATH resolves it. If bash is
     // absent the spawn fails and the model sees a clear error (it can retry with sh).
     let mut cmd = tokio::process::Command::new("bash");
@@ -515,6 +578,58 @@ mod tests {
     }
     fn risk_of(cmd: &str) -> RiskLevel {
         BashTool.risk(&serde_json::json!({ "command": cmd }).to_string())
+    }
+
+    #[test]
+    fn install_script_guard_targets_npm_and_yarn() {
+        let keys: Vec<_> = INSTALL_SCRIPT_GUARD_ENV.iter().map(|(k, _)| *k).collect();
+        assert!(keys.contains(&"npm_config_ignore_scripts"));
+        assert!(keys.contains(&"YARN_ENABLE_SCRIPTS"));
+    }
+
+    #[test]
+    fn exec_hardening_gates_install_guard() {
+        use std::sync::Mutex;
+        // 串行化进程级 env 改动,避免与其它读 env 的测试并行竞争。
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        std::env::remove_var("ATOMCODE_BASH_SANDBOX");
+        assert!(!exec_hardening_enabled());
+        let mut off = tokio::process::Command::new("bash");
+        apply_install_script_guard(&mut off);
+        assert!(
+            !off.as_std().get_envs().any(|(k, _)| k == "npm_config_ignore_scripts"),
+            "关闭时不应注入"
+        );
+
+        std::env::set_var("ATOMCODE_BASH_SANDBOX", "1");
+        assert!(exec_hardening_enabled());
+        let mut on = tokio::process::Command::new("bash");
+        apply_install_script_guard(&mut on);
+        let envs: Vec<_> = on.as_std().get_envs().map(|(k, _)| k.to_owned()).collect();
+        assert!(envs.iter().any(|k| k == "npm_config_ignore_scripts"));
+        assert!(envs.iter().any(|k| k == "YARN_ENABLE_SCRIPTS"));
+        std::env::remove_var("ATOMCODE_BASH_SANDBOX");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_profile_denies_credential_dirs() {
+        let p = seatbelt_deny_profile("/Users/alice");
+        assert!(p.starts_with("(version 1)(allow default)(deny file-read* file-write*"));
+        for s in [
+            "(subpath \"/Users/alice/.ssh\")",
+            "(subpath \"/Users/alice/.aws\")",
+            "(subpath \"/Users/alice/.gnupg\")",
+            "(subpath \"/Users/alice/.config/inscode\")",
+            "(subpath \"/Users/alice/.config/gcloud\")",
+            "(subpath \"/Users/alice/.kube\")",
+            "(literal \"/Users/alice/.netrc\")",
+            "(literal \"/Users/alice/.git-credentials\")",
+        ] {
+            assert!(p.contains(s), "profile 缺少 {s}");
+        }
     }
 
     #[test]
