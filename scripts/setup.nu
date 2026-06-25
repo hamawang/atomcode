@@ -45,8 +45,23 @@ def main [
     if (which brew | is-empty) {
       warn "Homebrew not found. Installing..."
       ^/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+      # The Homebrew installer modifies PATH only inside the bash subprocess.
+      # On Apple Silicon brew lands in /opt/homebrew/bin, which may not be on
+      # PATH yet.  Probe the two standard locations explicitly.
+      for candidate in ["/opt/homebrew/bin" "/usr/local/bin"] {
+        if ($candidate | path join "brew" | path exists) {
+          $env.PATH = $"($candidate):($env.PATH)"
+          break
+        }
+      }
+      if (which brew | is-not-empty) {
+        success $"Homebrew install finished"
+      } else {
+        warn "Homebrew install script ran but brew is still not on PATH"
+      }
+    } else {
+      success $"Homebrew (^(brew --version | head -1 | str trim))"
     }
-    success $"Homebrew (^(brew --version | head -1 | str trim))"
 
     let brew_pkgs = []
     let brew_pkgs = (if (which git | is-empty) { $brew_pkgs | append "git" } else { $brew_pkgs })
@@ -148,7 +163,7 @@ def main [
     step "Site dependencies (npm)"
     cd $"($project_root)/site"
     ^npm install --silent
-    success "Site npm deps installed"
+    if ($env.LAST_EXIT_CODE != 0) { warn "npm install failed" } else { success "Site npm deps installed" }
   } else if ($project_root | path join "site" "package.json" | path exists) {
     warn "Node.js not found — skipping site setup. Install Node 18+ if you need to work on the site."
   }
@@ -168,7 +183,7 @@ def main [
   let cargo_bin = $"($env.HOME)/.cargo/bin"
   if not ($env.PATH | split row (char esep) | any { |p| $p == $cargo_bin }) {
     warn "Add Cargo to your PATH permanently:"
-    let nu_env_path = ($nu.env-path | default $"($env.HOME)/.config/nushell/env.nu")
+    let nu_env_path = ($nu.env-path | default (if ($nu.os-info.name == "windows") { $"($env.APPDATA)/nushell/env.nu" } else { $"($env.HOME)/.config/nushell/env.nu" }))
     print $"    Add this to ($nu_env_path):"
     print "      $env.PATH = ($cargo_bin) + ':' + ($env.PATH)"
   }

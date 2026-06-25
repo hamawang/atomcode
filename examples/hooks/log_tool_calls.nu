@@ -18,7 +18,7 @@ if ($result_ctx | is-not-empty) {
 
     # 记录到日志文件
     let log_dir = $"($env.HOME)/.atomcode/hooks-logs"
-    mkdir $log_dir
+    if not ($log_dir | path exists) { mkdir $log_dir }
     let log_file = $"($log_dir)/tool-calls.log"
 
     let timestamp = (date now | format date "%Y-%m-%d %H:%M:%S")

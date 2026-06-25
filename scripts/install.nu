@@ -111,10 +111,12 @@ def main [
     if ($invite_code =~ $code_pattern) {
       let atomcode_dir = (if ($env.ATOMCODE_HOME? | is-not-empty) {
         $env.ATOMCODE_HOME
+      } else if ($nu.os-info.name == "windows") {
+        $"($env.USERPROFILE)\\.atomcode"
       } else {
         $"($env.HOME)/.atomcode"
       })
-      mkdir $atomcode_dir
+      if not ($atomcode_dir | path exists) { mkdir $atomcode_dir }
 
       let install_uuid = (try {
         (^uuidgen | str trim)
@@ -206,8 +208,8 @@ def main [
     # Check if prefix is already in PATH
     let paths = ($env.PATH | split row (char esep))
     if ($prefix not-in $paths) {
-      let rc_path = ($nu.env-path | default $"($env.HOME)/.config/nushell/env.nu")
-      let line = $"$env.PATH = ($prefix) + ':' + ($env.PATH)"
+      let rc_path = ($nu.env-path | default (if ($nu.os-info.name == "windows") { $"($env.APPDATA)/nushell/env.nu" } else { $"($env.HOME)/.config/nushell/env.nu" }))
+      let line = "$env.PATH = ($env.PATH | prepend '" + $prefix + "')"
       if ($rc_path | path exists) {
         let has_line = (open $rc_path | lines | any { |it| ($it | str trim) == ($line | str trim) })
         if not $has_line {

@@ -80,7 +80,7 @@ def main [
 
   # Check for Nushell config PATH additions
   let home_dir = ($env.HOME? | default ($env.USERPROFILE? | default ''))
-  let nu_config = ($nu.env-path | default $"($home_dir)/.config/nushell/env.nu")
+  let nu_config = ($nu.env-path | default (if ($nu.os-info.name == "windows") { $"($env.APPDATA)/nushell/env.nu" } else { $"($home_dir)/.config/nushell/env.nu" }))
   if ($nu_config | path exists) {
     let has_atomcode = (open $nu_config | lines | any { |it| ($it | str trim | str starts-with "# Added by AtomCode installer") })
     if $has_atomcode { print $"  ($nu_config) (PATH line)" }
@@ -159,7 +159,7 @@ def main [
       # Backup
       cp $nu_config $"($nu_config).atomcode-uninstall.bak"
       # Remove lines added by installer (comment line + next PATH line)
-      let filtered = ($content | reduce --fold [] { |it, acc|
+      let filtered = ($content | reduce --fold [] { |acc, it|
         if ($it | str starts-with "# Added by AtomCode installer") {
           # Skip this line and the next non-empty line if it sets PATH
           $acc | append "SKIP_NEXT"
