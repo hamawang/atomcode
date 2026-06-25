@@ -51,25 +51,35 @@ fn apply_install_script_guard(cmd: &mut tokio::process::Command) {
 /// 兜底:不像 `SensitivePathGate`(子串、可被混淆/变量展开绕过),无论命令怎么写,
 /// 内核都拦住对这些目录的读写。默认关闭,返回 None 表示不套沙箱。
 #[cfg(target_os = "macos")]
-fn macos_bash_sandbox_profile() -> Option<String> {
+fn macos_bash_sandbox_profile(working_dir: &std::path::Path) -> Option<String> {
     if !exec_hardening_enabled() {
         return None;
     }
     let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
-    Some(seatbelt_deny_profile(&home))
+    Some(seatbelt_deny_profile(&home, working_dir))
 }
 
-/// 纯函数:给定 home,生成 Phase-1 seatbelt profile 文本。
+/// 纯函数:给定 home + workspace 根,生成 Phase-1 seatbelt profile 文本。
+///
+/// 规则顺序(seatbelt 末次匹配优先):`(allow default)` → deny 凭证目录 →
+/// **重新放行 workspace 根**。最后一条保证 agent 始终能读写自己的工作区,即使它
+/// 嵌套在某个被 deny 的目录里——典型如 inscode 通用会话的 scratch
+/// `~/.config/inscode/general-workspace`(在被 deny 的 `~/.config/inscode` 内)。
 #[cfg(target_os = "macos")]
-fn seatbelt_deny_profile(home: &str) -> String {
+fn seatbelt_deny_profile(home: &str, workspace: &std::path::Path) -> String {
     // 转义 seatbelt 字符串字面量里的 \ 和 "。
-    let h = home.replace('\\', "\\\\").replace('"', "\\\"");
+    fn esc(s: &str) -> String {
+        s.replace('\\', "\\\\").replace('"', "\\\"")
+    }
+    let h = esc(home);
+    let ws = esc(&workspace.to_string_lossy());
     format!(
         "(version 1)(allow default)(deny file-read* file-write* \
          (subpath \"{h}/.ssh\") (subpath \"{h}/.aws\") (subpath \"{h}/.gnupg\") \
          (subpath \"{h}/.config/inscode\") (subpath \"{h}/.config/gcloud\") \
          (subpath \"{h}/.kube\") (literal \"{h}/.netrc\") \
-         (literal \"{h}/.git-credentials\"))"
+         (literal \"{h}/.git-credentials\"))\
+         (allow file-read* file-write* (subpath \"{ws}\"))"
     )
 }
 
@@ -129,7 +139,7 @@ impl Tool for BashTool {
         let secs = a.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS);
         let dur = Duration::from_secs(secs);
 
-        let mut cmd = build_command(&a.command);
+        let mut cmd = build_command(&a.command, &ctx.working_dir);
         apply_install_script_guard(&mut cmd);
         cmd.current_dir(&ctx.working_dir)
             .stdin(std::process::Stdio::null())
@@ -160,15 +170,18 @@ impl Tool for BashTool {
 }
 
 #[cfg(unix)]
-fn build_command(command: &str) -> tokio::process::Command {
+fn build_command(command: &str, working_dir: &std::path::Path) -> tokio::process::Command {
     // macOS 执行沙箱启用时,前置 `sandbox-exec -p <profile>` 把 bash 子进程关进
-    // seatbelt(确定性拒绝读写凭证目录),其余情况退化为直接起 bash、行为不变。
+    // seatbelt(确定性拒绝读写凭证目录、但放行 workspace),其余情况退化为直接起
+    // bash、行为不变。
     #[cfg(target_os = "macos")]
-    if let Some(profile) = macos_bash_sandbox_profile() {
+    if let Some(profile) = macos_bash_sandbox_profile(working_dir) {
         let mut cmd = tokio::process::Command::new("sandbox-exec");
         cmd.arg("-p").arg(profile).arg("bash").arg("-c").arg(command);
         return cmd;
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = working_dir; // 仅 macOS 沙箱用到
     // Prefer bash for the bash-isms models emit; the OS PATH resolves it. If bash is
     // absent the spawn fails and the model sees a clear error (it can retry with sh).
     let mut cmd = tokio::process::Command::new("bash");
@@ -177,7 +190,7 @@ fn build_command(command: &str) -> tokio::process::Command {
 }
 
 #[cfg(windows)]
-fn build_command(command: &str) -> tokio::process::Command {
+fn build_command(command: &str, _working_dir: &std::path::Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("cmd.exe");
     cmd.arg("/C").arg(command);
     cmd
@@ -616,7 +629,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn seatbelt_profile_denies_credential_dirs() {
-        let p = seatbelt_deny_profile("/Users/alice");
+        let ws = std::path::Path::new("/Users/alice/.config/inscode/general-workspace");
+        let p = seatbelt_deny_profile("/Users/alice", ws);
         assert!(p.starts_with("(version 1)(allow default)(deny file-read* file-write*"));
         for s in [
             "(subpath \"/Users/alice/.ssh\")",
@@ -630,6 +644,10 @@ mod tests {
         ] {
             assert!(p.contains(s), "profile 缺少 {s}");
         }
+        // workspace 重放行必须在末尾(末次匹配优先),即使它嵌套在被 deny 的
+        // ~/.config/inscode 内,agent 仍能读写自己的工作区。
+        let reallow = "(allow file-read* file-write* (subpath \"/Users/alice/.config/inscode/general-workspace\"))";
+        assert!(p.ends_with(reallow), "workspace 重放行须在末尾: {p}");
     }
 
     #[test]
