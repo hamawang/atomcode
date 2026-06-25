@@ -4576,9 +4576,9 @@ fn attach_typed_image_paths(
             // Check ahead: does a matching close-quote exist, and does the
             // enclosed text contain characters that would actually need
             // iTerm2-style quoting?
-            let needs_quoting = remaining[start + 1..]
+            let needs_quoting: Option<usize> = remaining[start + 1..]
                 .find(quote as char)
-                .map(|end| {
+                .and_then(|end| {
                     let content = &remaining[start + 1..start + 1 + end];
                     let content_needs_quoting = content.contains(' ')
                         || content.contains('(')
@@ -4595,13 +4595,12 @@ fn attach_typed_image_paths(
                     if content_needs_quoting && start > 0 {
                         let byte_before = remaining.as_bytes()[start - 1];
                         if !byte_before.is_ascii_whitespace() {
-                            return false;
+                            return None;
                         }
                     }
-                    content_needs_quoting
-                })
-                .unwrap_or(false);
-            if !needs_quoting {
+                    if content_needs_quoting { Some(end) } else { None }
+                });
+            if needs_quoting.is_none() {
                 // Literal quote inside a filename (e.g. /Users/O'Brien/file.png).
                 // Find the full whitespace-delimited token that contains this
                 // quote — since the token has no internal whitespace (otherwise
@@ -4631,7 +4630,7 @@ fn attach_typed_image_paths(
             for t in remaining[..start].split_whitespace() {
                 if t.contains('/') || t.contains('\\') { v.push(t.to_string()); }
             }
-            let end = remaining[start + 1..].find(quote as char).unwrap();
+            let end = needs_quoting.unwrap();
             let quoted = &remaining[start + 1..start + 1 + end];
             if quoted.contains('/') || quoted.contains('\\') { v.push(quoted.to_string()); }
             remaining = &remaining[start + 2 + end..];
