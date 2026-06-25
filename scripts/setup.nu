@@ -12,12 +12,12 @@ def main [
   let project_root = ($script_dir | path join ".." | path expand)
 
   # ── Color helpers ────────────────────────────────────────────────────────────
-  let c_cyan = "\e[0;36m"
-  let c_green = "\e[0;32m"
-  let c_yellow = "\e[0;33m"
-  let c_red = "\e[0;31m"
-  let c_bold = "\e[1m"
-  let c_reset = "\e[0m"
+  let c_cyan = (ansi cyan)
+  let c_green = (ansi green)
+  let c_yellow = (ansi yellow)
+  let c_red = (ansi red)
+  let c_bold = (ansi bold)
+  let c_reset = (ansi reset)
 
   def info [msg: string] { print $"($c_cyan)[setup]($c_reset) ($msg)" }
   def success [msg: string] { print $"($c_green)[ok]($c_reset)    ($msg)" }
@@ -147,14 +147,17 @@ def main [
   # ── 3. Verify project builds ─────────────────────────────────────────────────
   step "Building atomcode (debug)"
   cd $project_root
-  ^cargo build | last 5
-  if ($env.LAST_EXIT_CODE != 0) { error "Debug build failed" }
+  # Use 'complete' to reliably capture exit code even with piped output
+  let build_result = (^cargo build | complete)
+  print ($build_result.stdout | lines | last 5 | str join "\n")
+  if $build_result.exit_code != 0 { error "Debug build failed" }
   success "Debug build OK"
 
   if $release {
     step "Building atomcode (release)"
-    ^cargo build --release | last 5
-    if ($env.LAST_EXIT_CODE != 0) { error "Release build failed" }
+    let build_result = (^cargo build --release | complete)
+    print ($build_result.stdout | lines | last 5 | str join "\n")
+    if $build_result.exit_code != 0 { error "Release build failed" }
     success "Release build OK: target/release/atomcode"
   }
 

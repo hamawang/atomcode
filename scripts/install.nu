@@ -54,7 +54,7 @@ def main [
   } else {
     print "==> Detecting latest version"
     let latest = (try {
-      http get $REPO_LATEST_API
+      http get --max-time 15sec $REPO_LATEST_API
     } catch {
       null
     })
@@ -148,7 +148,7 @@ def main [
   print $"    from ($url)"
 
   try {
-    http get $url | save --raw --force $tmp_file
+    http get --max-time 600sec $url | save --raw --force $tmp_file
   } catch {
     print -e "Error: download failed."
     print -e $"       URL: ($url)"

@@ -23,7 +23,7 @@ if ($result_ctx | is-not-empty) {
 
     let timestamp = (date now | format date "%Y-%m-%d %H:%M:%S")
     # Build log line using concatenation to avoid interpolation issues with parentheses
-    let log_line = ("[" + $timestamp + "] " + $tool_name + " (dur=" + $duration + "ms, success=" + ($success | into string) + ")")
+    let log_line = ("[" + $timestamp + "] " + $tool_name + " (dur=" + ($duration | into string) + "ms, success=" + ($success | into string) + ")")
     $log_line | save --append $log_file
 }
 

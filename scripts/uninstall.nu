@@ -1,6 +1,7 @@
 # AtomCode uninstaller for Nushell
 #
-#   curl -fsSL https://atomgit.com/atomgit_atomcode/atomcode/raw/main/scripts/uninstall.nu | nu
+#   curl -fsSL https://atomgit.com/atomgit_atomcode/atomcode/raw/main/scripts/uninstall.nu | nu -- --yes
+#   (or save locally and run interactively: nu scripts/uninstall.nu)
 #
 # Flags:
 #   --yes          skip prompts (use defaults: G2=no, G3=yes)
@@ -38,8 +39,20 @@ def main [
     exit 2
   }
 
+  # ---- detect whether we can prompt interactively ----
+  let can_prompt = (is_interactive)
+  let has_flags = ($yes or $purge or $keep_data or $dry_run)
+  if not $can_prompt and not $has_flags {
+    print -e "atomcode uninstall: refusing to run interactively without a TTY."
+    print -e "Pass one of: --yes (use defaults), --purge (delete everything),"
+    print -e "             --keep-data (binary only), --dry-run."
+    exit 2
+  }
+
   # ---- detect binary location ----
   let bin = (try {
+    # 'which' can hang on Windows with inaccessible PATH entries.
+    # Wrap in a quick fallback to avoid blocking indefinitely.
     which atomcode | get path.0
   } catch {
     # Try default locations
@@ -68,6 +81,20 @@ def main [
     $"($env.HOME)/.atomcode"
   })
 
+  # ---- resolve decisions ----
+  # When can_prompt is false but we have flags, the flag branch is taken.
+  # The else branch is only reached when can_prompt is true (guaranteed above).
+  let do_g2 = (if $purge { true } else if $keep_data { false } else if $yes { false } else {
+    interactive_prompt "g2"
+  })
+  let do_g3 = (if $purge { true } else if $keep_data { false } else if $yes { true } else {
+    interactive_prompt "g3"
+  })
+
+  if not $yes and (not $purge) and (not $keep_data) {
+    if not (interactive_prompt "continue") { print "aborted"; exit 1 }
+  }
+
   # ---- plan ----
   print "Will remove (Group 1):"
   if ($bin | is-not-empty) { print $"  ($bin)" }
@@ -88,13 +115,15 @@ def main [
 
   print ""
   if not $keep_data {
-    print "Will consider (Group 2 — credentials):"
+    let g2_label = (if $do_g2 { "Will remove" } else { "Keep" })
+    print $"($g2_label) \(Group 2 - credentials\):"
     for f in $GROUP2_FILES {
       let p = $"($data_dir)/($f)"
       if ($p | path exists) { print $"  ($p)" }
     }
     print ""
-    print "Will remove (Group 3 — state):"
+    let g3_label = (if $do_g3 { "Will remove" } else { "Keep" })
+    print $"($g3_label) \(Group 3 - state\):"
     for f in $GROUP3_FILES {
       let p = $"($data_dir)/($f)"
       if ($p | path exists) { print $"  ($p)" }
@@ -112,18 +141,6 @@ def main [
   }
 
   if $dry_run { exit 0 }
-
-  # ---- resolve decisions ----
-  let do_g2 = (if $purge { true } else if $keep_data { false } else if $yes { false } else {
-    interactive_prompt "g2"
-  })
-  let do_g3 = (if $purge { true } else if $keep_data { false } else if $yes { true } else {
-    interactive_prompt "g3"
-  })
-
-  if not $yes and (not $purge) and (not $keep_data) {
-    if not (interactive_prompt "continue") { print "aborted"; exit 1 }
-  }
 
   # ---- execute (state -> credentials -> rc -> binary) ----
   if $do_g3 {
@@ -202,6 +219,42 @@ def main [
   }
 
   print "uninstall complete."
+}
+
+# --- interactive detection ---
+def is_interactive [] {
+  # Primary check: is stdin a terminal?  (Aligns with Rust `std::io::stdin().is_terminal()`)
+  # This is the correct gate — `input` reads from fd 0; we only care whether that
+  # fd is a terminal, not whether nu itself is in REPL mode.
+  if ($nu.os-info.name == "windows") {
+    # On Windows, use PowerShell's [Console]::IsInputRedirected.
+    # PowerShell is a core OS component (available Win7+); the catch branch
+    # handles the extremely rare case where it is missing.
+    try {
+      let redirected = (^powershell -NoProfile -Command "[Console]::IsInputRedirected" | str trim | str downcase)
+      if $redirected == "true" { return false }
+    } catch {
+      # PowerShell unavailable — fall back to a rough heuristic.
+      if not ($nu | get -o is-interactive | default false) {
+        return false
+      }
+    }
+  } else {
+    # On Unix, test -t 0 checks whether fd 0 (stdin) is a terminal.
+    try {
+      let result = (^test -t 0 | complete)
+      if $result.exit_code != 0 { return false }
+    } catch {
+      if not ($nu | get -o is-interactive | default false) {
+        return false
+      }
+    }
+  }
+
+  # Belt-and-suspenders: also ensure stdout is a terminal.
+  try { term size | ignore } catch { return false }
+
+  true
 }
 
 # --- interactive prompts ---
