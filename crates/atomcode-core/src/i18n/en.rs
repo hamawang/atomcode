@@ -38,10 +38,10 @@ pub(super) fn en(msg: Msg<'_>) -> Cow<'static, str> {
             format!("  × CodingPlan tier setup failed — {}\n", error).into(),
         Msg::CpClaimFailedBare =>
             "  × CodingPlan tier setup failed\n".into(),
-        Msg::CpClaimTierSucceeded { tier } =>
-            format!("  ✓ CodingPlan {} active\n", tier).into(),
-        Msg::CpClaimTierAlreadyHeld { tier } =>
-            format!("  ✓ CodingPlan {} active\n", tier).into(),
+        Msg::CpClaimTierSucceeded { plan } =>
+            format!("  ✓ {} active\n", plan).into(),
+        Msg::CpClaimTierAlreadyHeld { plan } =>
+            format!("  ✓ {} active\n", plan).into(),
         Msg::CpClaimTierFailed { tier, reason } =>
             format!("  × CodingPlan {} tier setup failed — {}\n", tier, reason).into(),
         Msg::CpAddedProviders { count, plural_s } =>
@@ -928,6 +928,14 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
             let plural = if messages == 1 { "" } else { "s" };
             format!("(compacted — dropped {} message{}, {} → {} tokens)\n", messages, plural, before, after).into()
         }
+        Msg::Compacting => "Compacting…".into(),
+        Msg::CompactingSlow => "Compacting… (slow)".into(),
+        Msg::CompactMarkDrain { messages, before, after } => {
+            let plural = if messages == 1 { "" } else { "s" };
+            format!("Compacted · {} message{} summarized · ~{}→~{} tok", messages, plural, before, after).into()
+        }
+        Msg::CompactMarkStub { saved } =>
+            format!("Tool output folded · saved ~{} tok", saved).into(),
         Msg::GoalHelp =>
             "  /goal — autonomous multi-round work toward a stated condition.\n  \
              Usage:\n  \
@@ -1093,6 +1101,11 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
                  plain OpenAI-compatible endpoint with an api_key."
             ).into(),
         Msg::StreamStalled => "slow response · esc to cancel".into(),
+        Msg::ConhostScrollHint =>
+            "Tip: in the classic Windows console, scrolling up to view history is \
+             unavailable while a task is running (scrolling resumes once it finishes). \
+             To scroll during a task, use \x1b[1;96mWindows Terminal\x1b[0m."
+                .into(),
     }
 }
 
@@ -1130,5 +1143,12 @@ mod codingplan_crypto_tests {
     fn en_upgrade_required_is_non_empty() {
         let s = en(Msg::CpUpgradeRequired);
         assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn en_conhost_scroll_hint_recommends_windows_terminal() {
+        let s = en(Msg::ConhostScrollHint);
+        assert!(s.contains("Windows Terminal"));
+        assert!(s.to_lowercase().contains("scroll"));
     }
 }

@@ -35,10 +35,7 @@ impl Tool for BashTool {
         "bash"
     }
     fn description(&self) -> &str {
-        "Run a shell command in the working directory and return its combined \
-         stdout/stderr and exit code. Default timeout 60s (max 300). Destructive \
-         commands (recursive force delete, sudo, dd, history rewrites, …) are flagged \
-         risky and may require approval."
+        shell_tool_description(cfg!(target_os = "windows"))
     }
     fn parameters_schema(&self) -> serde_json::Value {
         json!({
@@ -86,6 +83,28 @@ impl Tool for BashTool {
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true); // dropping the wait future (cancel/timeout) SIGKILLs the child
 
+        // Unix only: detach from controlling tty (setsid) so sudo/ssh don't fight the TUI
+        // for /dev/tty, and inject the askpass env vars so they use our password prompt.
+        #[cfg(unix)]
+        {
+            if let Some(env) = atomcode_askpass::current_env() {
+                apply_askpass_env(&mut cmd, env);
+            }
+            // Mirror exactly how atomcode-core/src/tool/bash.rs attaches setsid:
+            // call the setsid(2) syscall in a pre_exec hook so every bash child gets a
+            // new session/pgroup and loses the controlling tty. Failure (already a
+            // pgroup leader) is harmless — ignore the return value.
+            unsafe {
+                cmd.pre_exec(|| {
+                    extern "C" {
+                        fn setsid() -> i32;
+                    }
+                    setsid();
+                    Ok(())
+                });
+            }
+        }
+
         let child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => return err(format!("bash: failed to spawn shell: {e}")),
@@ -108,6 +127,51 @@ impl Tool for BashTool {
     }
 }
 
+/// The `bash` tool description for the current platform.
+///
+/// The tool keeps the name `bash` (every provider's model is trained to reach
+/// for a `bash` tool), but on Windows it actually executes via `cmd.exe` (see
+/// `build_command`). Left unsaid, weak models follow the `bash` name and emit
+/// bash-only syntax — heredocs, `$(...)`, `printf '\n'`, single-quote quoting —
+/// which cmd.exe can't parse, so the model thrashes into temp-file workarounds.
+/// Naming the real shell here removes the contradiction. Pure (takes a bool) so
+/// the Windows wording is unit-testable off Windows.
+fn shell_tool_description(is_windows: bool) -> &'static str {
+    // Single-source the base paragraph so a Windows/Unix edit can't drift. A
+    // macro (not a `const`) because `concat!` only splices literals.
+    macro_rules! base {
+        () => {
+            "Run a shell command in the working directory and return its combined \
+             stdout/stderr and exit code. Default timeout 60s (max 300). Destructive \
+             commands (recursive force delete, sudo, dd, history rewrites, …) are flagged \
+             risky and may require approval."
+        };
+    }
+    if is_windows {
+        concat!(
+            base!(),
+            "\n\
+             Windows: commands run via cmd.exe, NOT bash. Use cmd.exe syntax — do NOT use \
+             bash-only constructs such as heredocs (<<EOF), command substitution $(...), or \
+             printf '\\n'. Chain steps with &&. For multi-line text (e.g. a multi-line commit \
+             message) write it to a temp file and pass the file (e.g. git commit -F msg.txt)."
+        )
+    } else {
+        base!()
+    }
+}
+
+/// Set the five askpass/socket env vars on the command so sudo/ssh use our TUI
+/// password prompt instead of fighting the TUI for /dev/tty.
+#[cfg(unix)]
+fn apply_askpass_env(cmd: &mut tokio::process::Command, env: &atomcode_askpass::server::AskpassEnv) {
+    cmd.env("SUDO_ASKPASS", &env.askpass_script)
+        .env("SSH_ASKPASS", &env.askpass_script)
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("ATOMCODE_ASKPASS_SOCK", &env.sock_path)
+        .env("ATOMCODE_ASKPASS_TOKEN", &env.token);
+}
+
 #[cfg(unix)]
 fn build_command(command: &str) -> tokio::process::Command {
     // Prefer bash for the bash-isms models emit; the OS PATH resolves it. If bash is
@@ -119,8 +183,15 @@ fn build_command(command: &str) -> tokio::process::Command {
 
 #[cfg(windows)]
 fn build_command(command: &str) -> tokio::process::Command {
+    // Pass the command to cmd.exe VERBATIM via `raw_arg`. The normal `.arg()`
+    // applies std's `CommandLineToArgvW` quoting, which cmd.exe does NOT follow —
+    // embedded quotes (`node -e "..."`), `%VAR%`, `^` etc. would be mangled
+    // (the reported "cmd.exe 把双引号吞掉了"). Mirrors atomcode-core's
+    // process_utils::shell_command / tool/bash.rs.
+    use std::os::windows::process::CommandExt;
     let mut cmd = tokio::process::Command::new("cmd.exe");
-    cmd.arg("/C").arg(command);
+    cmd.arg("/C");
+    cmd.as_std_mut().raw_arg(command);
     cmd
 }
 
@@ -569,6 +640,23 @@ pub fn check_destructive_command(command: &str) -> Option<String> {
     None
 }
 
+#[cfg(all(test, unix))]
+#[test]
+fn apply_askpass_env_sets_sudo_ssh_vars() {
+    use atomcode_askpass::server::AskpassEnv;
+    let env = AskpassEnv { sock_path: "/run/x.sock".into(), token: "tok".into(), askpass_script: "/run/askpass.sh".into() };
+    let mut cmd = tokio::process::Command::new("bash");
+    apply_askpass_env(&mut cmd, &env);
+    // std Command exposes get_envs(): assert the 5 vars are present with expected values.
+    let got: std::collections::HashMap<_,_> = cmd.as_std().get_envs()
+        .filter_map(|(k,v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string()))).collect();
+    assert_eq!(got.get("SUDO_ASKPASS").map(String::as_str), Some("/run/askpass.sh"));
+    assert_eq!(got.get("SSH_ASKPASS").map(String::as_str), Some("/run/askpass.sh"));
+    assert_eq!(got.get("SSH_ASKPASS_REQUIRE").map(String::as_str), Some("force"));
+    assert_eq!(got.get("ATOMCODE_ASKPASS_SOCK").map(String::as_str), Some("/run/x.sock"));
+    assert_eq!(got.get("ATOMCODE_ASKPASS_TOKEN").map(String::as_str), Some("tok"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,6 +668,23 @@ mod tests {
     }
     fn risk_of(cmd: &str) -> RiskLevel {
         BashTool.risk(&serde_json::json!({ "command": cmd }).to_string())
+    }
+
+    // On Windows the description must explicitly tell the model it runs via
+    // cmd.exe (not bash) and steer it away from bash-only syntax — otherwise the
+    // model follows the `bash` tool name and emits heredocs / $(...) / single-quote
+    // quoting that cmd.exe can't parse, then thrashes into temp-file workarounds.
+    #[test]
+    fn windows_description_steers_to_cmd_not_bash() {
+        let win = shell_tool_description(true);
+        assert!(win.contains("cmd.exe"), "windows desc must name cmd.exe");
+        let lc = win.to_lowercase();
+        assert!(lc.contains("not bash"), "windows desc must say it is not bash");
+        assert!(lc.contains("heredoc"), "windows desc must warn off heredocs");
+        assert!(win.contains("$("), "windows desc must warn off command substitution");
+
+        let unix = shell_tool_description(false);
+        assert!(!unix.contains("cmd.exe"), "unix desc must not mention cmd.exe");
     }
 
     #[test]

@@ -200,6 +200,11 @@ pub struct CreateSessionRequest {
     /// Optional session title
     #[serde(default)]
     pub title: Option<String>,
+    /// Whether the caller (webui) has sync enabled. Only when true do we broadcast
+    /// the new session to other views (sync-mode TUI / other webui tabs) so they follow.
+    /// Defaults to false so sync-off webui新建对话不会牵连 TUI 新建（issue #850）。
+    #[serde(default)]
+    pub sync: bool,
 }
 
 /// Response for created session
@@ -1500,8 +1505,11 @@ async fn create_session(
     };
 
     // Broadcast new session creation to other views (sync-mode TUI / other webui tabs)
-    // so they follow: create new session with the same ID.
-    crate::live_api::live_switch_session(session.id.clone());
+    // so they follow: create new session with the same ID. Only when the caller has
+    // sync enabled — sync-off webui新建对话不应牵连 TUI 新建（issue #850）。
+    if req.sync {
+        crate::live_api::live_switch_session(session.id.clone());
+    }
 
     (StatusCode::CREATED, Json(response)).into_response()
 }
@@ -4119,6 +4127,7 @@ pub async fn run_server(opts: ServerOpts) -> anyhow::Result<()> {
         .route("/live/stop", post(live_api::live_stop))
         .route("/live/permission", post(live_api::live_permission))
         .route("/live/provider", post(live_api::live_provider))
+        .route("/live/switch_session", post(live_api::live_switch_session_endpoint))
         .route(
             "/live/reasoning_effort",
             post(live_api::live_reasoning_effort),

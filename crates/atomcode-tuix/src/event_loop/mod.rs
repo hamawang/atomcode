@@ -935,6 +935,12 @@ pub struct LoopCtx {
     pub reasoning_effort: Option<String>,
     /// Transient status-line hint with auto-dismiss.
     pub transient_hint: std::sync::Arc<std::sync::Mutex<Option<TransientHint>>>,
+    /// Receiver for password-prompt requests forwarded by the askpass server.
+    /// `Some` when the TUI is running an askpass-capable session (Task 10 wires
+    /// the real value); `None` means the arm is inert. Unix-only — sudo/SSH
+    /// askpass is not supported on Windows.
+    #[cfg(unix)]
+    pub askpass_rx: Option<tokio::sync::mpsc::Receiver<atomcode_askpass::server::AskpassPrompt>>,
 }
 
 /// A transient hint shown on the status line, with auto-dismiss deadline.
@@ -1004,6 +1010,12 @@ pub struct Buffer {
     stash: String,
     /// Placeholder index → original pasted text. Index 0 = paste #1.
     pastes: Vec<String>,
+    /// The draft's `pastes` registry, parked alongside `stash` when the
+    /// user scrolls into history (Up). Restored together with `stash`
+    /// when HistoryNext walks back past the newest entry, so a draft
+    /// that contained a folded paste survives a round-trip through
+    /// history navigation. Mirrors `stash` for the paste registry.
+    stash_pastes: Vec<String>,
 }
 
 /// Minimum line count or char count for a paste to fold into a
@@ -1029,6 +1041,7 @@ impl Buffer {
             menu_suppressed: false,
             stash: String::new(),
             pastes: Vec::new(),
+            stash_pastes: Vec::new(),
         }
     }
 
@@ -1311,6 +1324,9 @@ impl Buffer {
                 let new_idx = match self.history_idx {
                     None => {
                         self.stash = self.text.clone();
+                        // Park the draft's paste registry too, so a draft
+                        // containing a folded paste survives Up→Down.
+                        self.stash_pastes = self.pastes.clone();
                         Some(history.len() - 1)
                     }
                     Some(i) if i > 0 => Some(i - 1),
@@ -1319,6 +1335,12 @@ impl Buffer {
                 self.history_idx = new_idx;
                 if let Some(i) = new_idx {
                     self.text = history[i].text.clone();
+                    // Rehydrate the paste registry from the recalled entry
+                    // so its `[Pasted #N …]` placeholders expand back to the
+                    // original bodies on submit (issue #843). The live
+                    // registry was cleared after the prior submit, so without
+                    // this the agent would receive the literal placeholder.
+                    self.pastes = history[i].pastes.clone();
                     // Park cursor at column 0 — recalled history is for
                     // re-running, not editing in place. A `/session foo`
                     // pulled from history would otherwise leave the
@@ -1338,6 +1360,9 @@ impl Buffer {
                         // as HistoryPrev.
                         self.history_idx = Some(i + 1);
                         self.text = history[i + 1].text.clone();
+                        // Rehydrate pastes for the newly shown entry, same
+                        // as HistoryPrev (issue #843).
+                        self.pastes = history[i + 1].pastes.clone();
                         self.cursor = 0;
                     } else {
                         // Past the newest entry — restore the user's
@@ -1346,6 +1371,7 @@ impl Buffer {
                         // they started scrolling.
                         self.history_idx = None;
                         self.text = self.stash.clone();
+                        self.pastes = self.stash_pastes.clone();
                         self.cursor = self.text.len();
                     }
                 }
@@ -1611,6 +1637,84 @@ mod buffer_tests {
         assert!(
             b.pastes.is_empty(),
             "clear after expand must still empty the registry"
+        );
+    }
+
+    /// Regression (issue #843): a message containing a folded paste is
+    /// submitted, then recalled via Up-arrow and re-sent. Before the fix
+    /// the recalled buffer carried only the `[Pasted #N …]` placeholder
+    /// — the live `pastes` registry had been cleared after the first
+    /// submit — so `expand_pastes` was a no-op and the agent received the
+    /// literal placeholder. The history entry now persists the paste
+    /// bodies and `HistoryPrev` rehydrates `Buffer.pastes`, so expansion
+    /// works on recall.
+    #[test]
+    fn recalled_paste_expands_after_history_prev() {
+        use crate::input::history::HistoryEntry;
+        let reg = CommandRegistry::builtin();
+
+        // Simulate the first submit: paste folds, then the submit path
+        // snapshots the live registry into the pushed history entry.
+        let mut b = Buffer::new();
+        let body = "important data\n".repeat(8);
+        b.insert_paste(body.clone());
+        let submitted_text = b.text.clone();
+        assert!(submitted_text.contains("[Pasted #1"), "should fold to placeholder");
+        let entry = HistoryEntry {
+            text: submitted_text.clone(),
+            images: vec![],
+            pastes: b.pastes.clone(),
+        };
+        // Submit consumes the buffer + clears the live registry.
+        b.text.clear();
+        b.cursor = 0;
+        b.clear_pastes();
+
+        // A fresh turn: empty buffer, empty registry. User presses Up.
+        let history = vec![entry];
+        let _ = b.apply(Action::HistoryPrev, &history, &reg);
+        assert_eq!(b.text, submitted_text, "Up recalls the folded text");
+        assert!(!b.pastes.is_empty(), "registry must be rehydrated on recall");
+
+        // Submitting now expands back to the real body, not the placeholder.
+        let expanded = b.expand_pastes(&b.text);
+        assert!(
+            expanded.contains("important data"),
+            "recalled paste must expand to its body: {}",
+            &expanded[..expanded.len().min(120)]
+        );
+        assert!(!expanded.contains("[Pasted #"), "no placeholder may survive");
+    }
+
+    /// A folded paste in the draft must survive an Up→Down round-trip
+    /// through history: pressing Down past the newest entry restores the
+    /// stashed draft AND its paste registry, so expansion still works.
+    #[test]
+    fn draft_paste_survives_history_round_trip() {
+        use crate::input::history::HistoryEntry;
+        let reg = CommandRegistry::builtin();
+        let history = vec![HistoryEntry {
+            text: "earlier".into(),
+            images: vec![],
+            pastes: vec![],
+        }];
+
+        let mut b = Buffer::new();
+        let body = "draft body\n".repeat(8);
+        b.insert_paste(body.clone());
+        let draft_text = b.text.clone();
+
+        // Up into history (stashes draft + its pastes), then Down back out.
+        let _ = b.apply(Action::HistoryPrev, &history, &reg);
+        assert_eq!(b.text, "earlier");
+        let _ = b.apply(Action::HistoryNext, &history, &reg);
+        assert_eq!(b.text, draft_text, "draft text restored");
+
+        let expanded = b.expand_pastes(&b.text);
+        assert!(
+            expanded.contains("draft body"),
+            "draft paste must still expand after round-trip: {}",
+            &expanded[..expanded.len().min(120)]
         );
     }
 
@@ -2070,6 +2174,7 @@ mod menu_tests {
         let history = vec![crate::input::history::HistoryEntry {
             text: "/session foo".into(),
             images: vec![],
+            pastes: vec![],
         }];
 
         let _ = buf.apply(Action::HistoryPrev, &history, &reg);
@@ -2185,6 +2290,7 @@ mod menu_tests {
         let history = vec![crate::input::history::HistoryEntry {
             text: "/session foo".into(),
             images: vec![],
+            pastes: vec![],
         }];
 
         // Type a partial draft, then scroll into history and back out.
@@ -2210,6 +2316,7 @@ mod menu_tests {
         let history = vec![crate::input::history::HistoryEntry {
             text: "/session foo".into(),
             images: vec![],
+            pastes: vec![],
         }];
 
         let _ = buf.apply(Action::HistoryPrev, &history, &reg);
@@ -2225,6 +2332,7 @@ mod menu_tests {
             HistoryEntry {
                 text: "no img".into(),
                 images: vec![],
+                pastes: vec![],
             },
             HistoryEntry {
                 text: "with img".into(),
@@ -2233,6 +2341,7 @@ mod menu_tests {
                     mt: "image/png".into(),
                     n: 1,
                 }],
+                pastes: vec![],
             },
         ];
         let reg = CommandRegistry::builtin();
@@ -2270,6 +2379,7 @@ mod menu_tests {
                 mt: "image/png".into(),
                 n: 1,
             }],
+            pastes: vec![],
         }];
         let reg = CommandRegistry::builtin();
         let mut buf = Buffer::new();
@@ -2302,6 +2412,7 @@ mod menu_tests {
                 mt: "image/png".into(),
                 n: 1,
             }],
+            pastes: vec![],
         }];
         let reg = CommandRegistry::builtin();
         let mut buf = Buffer::new();
@@ -2424,6 +2535,7 @@ mod menu_tests {
                 mt: img.media_type.clone(),
                 n: 1,
             }],
+            pastes: vec![],
         });
         history.save().unwrap();
         // GC must NOT delete our file (it's referenced).
@@ -3309,6 +3421,20 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
             ));
             app.setup_hint_shown = true;
         }
+        // One-shot legacy-conhost scroll hint. The classic Windows console
+        // host snaps the viewport back to the bottom on every write, so the
+        // live footer repaint during a running task makes scrolling up to
+        // read history impossible until the task ends — a conhost limitation
+        // we don't fix in-app. Show it once here at startup (this block runs
+        // exactly once per session) and ONLY on legacy conhost; Windows
+        // Terminal and every other terminal set `legacy_conhost = false`.
+        // Gated out of the plain renderer (CI / pipe) where there's no live
+        // footer and no human to read the hint.
+        if !ctx.is_plain_renderer && ctx.caps.legacy_conhost {
+            renderer.render(UiLine::CommandOutput(
+                crate::i18n::t(crate::i18n::Msg::ConhostScrollHint).into_owned(),
+            ));
+        }
         renderer.render(UiLine::InputPrompt {
             buf: String::new(),
             cursor_byte: 0,
@@ -3461,7 +3587,11 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
             }
 
             // ── Spinner tick (from background task) ──
-            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming) => {
+            // Skip the spinner repaint while a capturing modal (the password
+            // prompt) is up — the spinner repaints the same footer/input
+            // region the modal draws, and would clobber the masked line.
+            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming)
+                && app.active_modal.as_ref().map_or(true, |m| !m.captures_all_keys()) => {
                 draw_spinner_now(&mut app.state, &app.buf, &ctx, renderer, app.message_queue.len(), app.menu.selected);
             }
 
@@ -3791,6 +3921,39 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
                 }
             }
 
+            // ── Askpass password prompt ──
+            // Fired by the askpass server when a child process (sudo/ssh)
+            // asks for a password. Installs the PasswordModal so the user
+            // can type their password without it ever touching the main
+            // input buffer or history. When `askpass_rx` is `None` (the
+            // common case before Task 10 wires it, or after the channel
+            // closes) the async block resolves to `std::future::pending()`
+            // which never fires, making the arm completely inert at zero cost.
+            //
+            // The arm binds the raw `Option<AskpassPrompt>` so we can also
+            // handle the `None` / channel-closed case: once the sender half
+            // is dropped we set `askpass_rx = None` so subsequent iterations
+            // skip the inner `rx.recv()` and go straight back to `pending()`.
+            maybe_p = async {
+                match ctx.askpass_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match maybe_p {
+                    Some(p) => {
+                        install_password_modal(&mut app, p.prompt, p.reply);
+                        if let Some(m) = app.active_modal.as_ref() {
+                            m.draw(&app.buf, &app.state, &ctx, renderer);
+                        }
+                    }
+                    None => {
+                        // Channel closed — degrade back to the inert pending() path.
+                        ctx.askpass_rx = None;
+                    }
+                }
+            }
+
             // ── Suspend ──
             _ = sigtstp.recv() => {
                 renderer.render(UiLine::ClearTransient);
@@ -3842,6 +4005,7 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
                     // rather than shut down the whole application.
                     crate::tuix_trace!("KEY", "windows ctrl_c signal -> Cancel (streaming)");
                     cancel_active_turn(&ctx);
+                    clear_capturing_modal_on_cancel(&mut app);
                     restore_cancelled_message_to_buf(&mut app, renderer, &ctx);
                 } else {
                     crate::tuix_trace!("KEY", "windows ctrl_c signal -> Shutdown");
@@ -3858,7 +4022,11 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
             }
 
             // ── Spinner tick (from background task) ──
-            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming) => {
+            // Skip the spinner repaint while a capturing modal (the password
+            // prompt) is up — the spinner repaints the same footer/input
+            // region the modal draws, and would clobber the masked line.
+            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming)
+                && app.active_modal.as_ref().map_or(true, |m| !m.captures_all_keys()) => {
                 draw_spinner_now(&mut app.state, &app.buf, &ctx, renderer, app.message_queue.len(), app.menu.selected);
             }
 
@@ -4521,6 +4689,34 @@ fn handle_input(
             // where pasting URLs / API keys / tokens is the natural UX.
             // Modals that don't want paste can override `handle_paste`
             // to drop it; the default inserts into `buf` + redraws.
+            //
+            // A capturing modal (the password prompt) installs mid-turn while a
+            // tool runs (phase == Streaming), so route paste to it regardless of
+            // phase — otherwise the pasted password leaks into `buf`. Non-
+            // capturing modals keep their Idle-only routing below.
+            if app.active_modal.as_ref().is_some_and(|m| m.captures_all_keys()) {
+                let streaming = matches!(app.state.phase, UiPhase::Streaming);
+                if let Some(modal) = app.active_modal.as_mut() {
+                    let action =
+                        modal.handle_paste(&text, &mut app.buf, &mut app.state, ctx, renderer)?;
+                    if matches!(action, crate::modals::ModalAction::Close) {
+                        app.active_modal = None;
+                        if streaming {
+                            draw_spinner_now(
+                                &mut app.state,
+                                &app.buf,
+                                ctx,
+                                renderer,
+                                app.message_queue.len(),
+                                app.menu.selected,
+                            );
+                        } else {
+                            redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                        }
+                    }
+                }
+                return Ok(());
+            }
             if matches!(app.state.phase, UiPhase::Idle) {
                 if let Some(modal) = app.active_modal.as_mut() {
                     let action =
@@ -4598,6 +4794,42 @@ fn handle_input(
             modifiers,
             ..
         }) => {
+            // A capturing modal (the password prompt) installs mid-turn while a
+            // tool runs (phase == Streaming). It must receive EVERY key
+            // regardless of phase — otherwise typed chars leak into the
+            // type-ahead `buf` and Esc/Ctrl+C cancel the whole turn instead of
+            // the modal, so the modal's oneshot never fires and the askpass
+            // server hangs. Route here BEFORE any phase dispatch. Non-capturing
+            // modals (the default) keep their Idle-only routing below.
+            if app.active_modal.as_ref().is_some_and(|m| m.captures_all_keys()) {
+                let streaming = matches!(app.state.phase, UiPhase::Streaming);
+                if let Some(modal) = app.active_modal.as_mut() {
+                    let action = modal.handle_key(
+                        code,
+                        modifiers,
+                        &mut app.buf,
+                        &mut app.state,
+                        ctx,
+                        renderer,
+                    )?;
+                    if matches!(action, ModalAction::Close) {
+                        app.active_modal = None;
+                        if streaming {
+                            draw_spinner_now(
+                                &mut app.state,
+                                &app.buf,
+                                ctx,
+                                renderer,
+                                app.message_queue.len(),
+                                app.menu.selected,
+                            );
+                        } else {
+                            redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                        }
+                    }
+                }
+                return Ok(());
+            }
             // Modal trumps phase handlers when it's installed — /model,
             // /provider, /resume all install a modal and the event loop
             // funnels every keystroke through it until it reports Close.
@@ -5104,6 +5336,7 @@ fn handle_idle_key(
         let is_bare_esc = code == KeyCode::Esc && app.buf.text.is_empty();
         if is_ctrl_c || is_bare_esc {
             cancel_active_turn(ctx);
+            clear_capturing_modal_on_cancel(app);
             crate::tuix_trace!(
                 "KEY",
                 "idle goal-active {} -> Cancel",
@@ -5225,6 +5458,7 @@ fn handle_idle_key(
                     ctx.history.push(crate::input::history::HistoryEntry {
                         text: committed.clone(),
                         images: Vec::new(),
+                        pastes: Vec::new(),
                     });
                     app.state.last_submitted_message = Some(committed.clone());
                     execute_slash_command(
@@ -5353,6 +5587,7 @@ fn handle_idle_key(
                     ctx.history.push(crate::input::history::HistoryEntry {
                         text: committed.clone(),
                         images: Vec::new(),
+                        pastes: Vec::new(),
                     });
                     if let Some((cmd, arg)) = parse_slash_line(&committed) {
                         execute_slash_command(
@@ -5415,6 +5650,7 @@ fn handle_idle_key(
                 ctx.history.push(crate::input::history::HistoryEntry {
                     text: committed.clone(),
                     images: Vec::new(),
+                    pastes: Vec::new(),
                 });
                 if let Some((cmd, arg)) = parse_slash_line(&committed) {
                     if cmd.eq_ignore_ascii_case("paste") {
@@ -5636,6 +5872,9 @@ fn handle_idle_key(
                     ctx.history.push(crate::input::history::HistoryEntry {
                         text: line.clone(),
                         images: Vec::new(),
+                        // Registry still live here (cleared after dispatch);
+                        // carry it so recall re-expands any folded paste.
+                        pastes: app.buf.pastes.clone(),
                     });
                     app.state.last_submitted_message = Some(line.clone());
                     let arg = if skill_args.is_empty() {
@@ -5711,6 +5950,9 @@ fn handle_idle_key(
                 ctx.history.push(crate::input::history::HistoryEntry {
                     text: line.clone(),
                     images: Vec::new(),
+                    // `/goal <pasted body>` recall must re-expand too — the
+                    // registry is still live here (cleared after dispatch).
+                    pastes: app.buf.pastes.clone(),
                 });
                 // Stash for Esc-restore, same as regular messages. Most slash
                 // commands run synchronously (cleared in the Idle branch
@@ -5778,6 +6020,12 @@ fn handle_idle_key(
                     renderer.render(UiLine::Warning(n));
                 }
                 let mut expanded = app.buf.expand_pastes(&line);
+                // Snapshot the live paste registry BEFORE clearing it, so
+                // the history entry can carry the original paste bodies.
+                // Up-arrow recall rehydrates `Buffer.pastes` from this so a
+                // recalled message's `[Pasted #N …]` placeholder expands to
+                // the real content instead of being sent literally (#843).
+                let submitted_pastes = app.buf.pastes.clone();
                 // Pastes have now been substituted into `expanded`;
                 // safe to drop the registry. Doing it any earlier
                 // (e.g. up at the buf.text.clear() prep) was the
@@ -5845,6 +6093,7 @@ fn handle_idle_key(
                 ctx.history.push(crate::input::history::HistoryEntry {
                     text: line.clone(),
                     images: kept_refs,
+                    pastes: submitted_pastes,
                 });
                 // Clear stale hook warning at the start of each turn.
                 if let Ok(mut slot) = ctx.hook_warning_hint.lock() {
@@ -6301,6 +6550,7 @@ fn handle_streaming_key(
     // want queued messages to auto-fire after the current one dies.
     if code == KeyCode::Char('c') && modifiers.contains(crossterm::event::KeyModifiers::CONTROL) {
         let send_ok = cancel_active_turn(ctx);
+        clear_capturing_modal_on_cancel(app);
         crate::tuix_trace!(
             "KEY",
             "streaming Ctrl+C -> Cancel send_ok={} spinner={:?}",
@@ -6317,6 +6567,7 @@ fn handle_streaming_key(
     // not "clear an unsubmitted slash token" (users can Ctrl+U for that).
     if code == KeyCode::Esc {
         let send_ok = cancel_active_turn(ctx);
+        clear_capturing_modal_on_cancel(app);
         crate::tuix_trace!(
             "KEY",
             "streaming Esc -> Cancel send_ok={} spinner={:?}",
@@ -6456,6 +6707,7 @@ fn handle_streaming_key(
             if let Some((cmd, arg)) = streaming_executable_slash(&line) {
                 if matches!(cmd.as_str(), "quit" | "exit") {
                     cancel_active_turn(ctx);
+                    clear_capturing_modal_on_cancel(app);
                 }
                 commands::execute_slash_command(
                     &cmd,
@@ -6545,6 +6797,9 @@ fn handle_streaming_key(
             ctx.history.push(crate::input::history::HistoryEntry {
                 text: line.clone(),
                 images: q_refs,
+                // Snapshot before the clear_pastes() below so recall of a
+                // queued message re-expands its folded paste (#843).
+                pastes: app.buf.pastes.clone(),
             });
             app.message_queue.push_back(crate::state::QueuedMessage {
                 text: expanded,
@@ -6571,6 +6826,7 @@ fn handle_streaming_key(
             // Ctrl+C on empty buf during streaming — treat as cancel
             // (consistent with the explicit Ctrl+C branch above).
             cancel_active_turn(ctx);
+            clear_capturing_modal_on_cancel(app);
             restore_cancelled_message_to_buf(app, renderer, ctx);
         }
     }
@@ -6592,6 +6848,21 @@ fn arm_shutdown_watchdog(ctx: &mut LoopCtx) {
     // earliest deadline so spamming the key can't indefinitely defer the exit.
     if ctx.shutdown_deadline.is_none() {
         ctx.shutdown_deadline = Some(std::time::Instant::now() + SHUTDOWN_WATCHDOG);
+    }
+}
+
+/// Drop a capturing modal (the password prompt) when the turn it is attached to
+/// is being cancelled. Dropping `PasswordModal` drops its `reply` Sender, which
+/// resolves the askpass server's `reply_rx.await` to `Err` → the helper (and
+/// thus sudo) gets a clean failure instead of hanging forever, and the server
+/// task doesn't leak. No-op for non-capturing modals and when none is installed.
+fn clear_capturing_modal_on_cancel(app: &mut App) {
+    if app
+        .active_modal
+        .as_ref()
+        .is_some_and(|m| m.captures_all_keys())
+    {
+        app.active_modal = None;
     }
 }
 
@@ -7990,6 +8261,40 @@ fn handle_agent_event(
             renderer.render(UiLine::Warning(w));
             renderer.flush();
         }
+        AgentEvent::CompactionUi(kind) => match kind {
+            atomcode_core::agent::CompactionUiKind::Begin => {
+                state.compacting = true;
+                // A standalone manual `/compact` runs from Idle (its command
+                // handler does NOT call on_submit), so the spinner wouldn't
+                // animate. Force Streaming so "Compacting…" shows, and record
+                // it so completion restores Idle. An auto-compaction is already
+                // mid-turn (Streaming) — leave its phase to the turn lifecycle.
+                if !matches!(state.phase, UiPhase::Streaming) {
+                    state.compaction_forced_streaming = true;
+                    state.phase = UiPhase::Streaming;
+                    state.phase_started_at = Some(std::time::Instant::now());
+                }
+                state.note_stream_activity();
+            }
+            atomcode_core::agent::CompactionUiKind::End => {
+                state.compacting = false;
+                if state.compaction_forced_streaming {
+                    state.compaction_forced_streaming = false;
+                    state.phase = UiPhase::Idle;
+                    state.spinner_label.clear();
+                }
+            }
+            atomcode_core::agent::CompactionUiKind::Mark(label) => {
+                state.compacting = false;
+                renderer.render(UiLine::CompactionMark(label));
+                renderer.flush();
+                if state.compaction_forced_streaming {
+                    state.compaction_forced_streaming = false;
+                    state.phase = UiPhase::Idle;
+                    state.spinner_label.clear();
+                }
+            }
+        },
         AgentEvent::HookWarningHint(msg) => {
             if let Ok(mut slot) = ctx.hook_warning_hint.lock() {
                 *slot = Some(msg);
@@ -8544,14 +8849,18 @@ fn handle_agent_event(
             }
         }
         AgentEvent::SessionSwitched(session_id) => {
-            // webui 新建对话，TUI 跟随切换到新会话。与 ProjectSwitched 不同，
-            // 这里不切目录，只切换到指定 session_id 的新会话。
+            // 另一端（webui 新建对话 / webui 侧栏切到已存在会话）切换了会话，
+            // 同步模式的 TUI 跟随。按 session_id 跨项目定位会话文件：
+            //  - webui「新建」：文件已落盘但为空 → 回放空历史 = 干净空白会话；
+            //  - webui 切到「已存在」会话：把该会话的历史一并加载、回放进 TUI。
+            // 二者统一走 load_any，省掉「新建/切换」分支。找不到文件（罕见）才退回
+            // 到「按指定 id 建空白会话」的旧行为。
             crate::tuix_trace!("TUI", "SessionSwitched: session_id={}, sync_session={}", session_id, ctx.sync_session.is_some());
             let sid = atomcode_core::session::SessionId::from_string(session_id);
-            // 清除当前对话、重置到新 session，但用 webui 指定的 session_id
-            // 以确保三端（TUI / webui / 磁盘）落到同一个文件。
+            let loaded = atomcode_core::session::SessionManager::load_any(&sid).ok();
+
+            // 重置对话与计数（无论加载成功与否都先清场）。
             ctx.agent.cmd_tx.send(AgentCommand::ClearConversation).ok();
-            ctx.current_session_id = None;
             state.total_tokens = 0;
             state.prompt_tokens = 0;
             state.completion_tokens = 0;
@@ -8560,37 +8869,77 @@ fn handle_agent_event(
             state.pending_context_render = None;
             state.thinking_idx = 0;
             state.on_turn_complete();
-            // 使用 webui 指定的 session_id 创建新 session，保证三端一致。
-            let mut new_session =
-                atomcode_core::session::Session::default_session(ctx.working_dir.clone());
-            new_session.id = sid;
-            ctx.current_session = new_session;
+
+            // 目标会话所属目录：已存在会话用其自身 working_dir；建不出来时沿用当前目录。
+            let target_session = match loaded {
+                Some(session) => {
+                    // 该会话属于另一个项目 → 先像 /cd 一样切目录（与 webui handleSelectSession
+                    // 的 setCwd 对齐），保证后续回合在正确项目里执行、@-索引/会话列表也跟随。
+                    if ctx.working_dir != session.working_dir {
+                        commands::apply_cd(ctx, session.working_dir.clone());
+                    }
+                    ctx.current_session_id = Some(sid.clone());
+                    session
+                }
+                None => {
+                    // 罕见：磁盘上找不到该会话（如 webui 刚新建、广播早于落盘）。
+                    // 退回旧行为：用指定 id 建一个空白会话，保证三端落同一文件。
+                    ctx.current_session_id = None;
+                    let mut new_session =
+                        atomcode_core::session::Session::default_session(ctx.working_dir.clone());
+                    new_session.id = sid;
+                    new_session
+                }
+            };
+
+            // 把历史灌进 agent 会话，使后续回合带上下文（空会话则等价于清空）。
+            ctx.agent
+                .cmd_tx
+                .send(AgentCommand::SetConversation(
+                    target_session.to_conversation_snapshot(),
+                ))
+                .ok();
+            commands::bind_telemetry_to_session(ctx, &target_session);
+            ctx.current_session = target_session;
             ctx.bg_manager
                 .set_foreground_session(ctx.current_session.clone());
-            commands::bind_telemetry_to_session(ctx, &ctx.current_session);
-            // 如果在同步模式，重新附着 LiveSession 以绑定新 session_id。
+
+            // 重绘画布并回放目标会话历史（/resume 同款干净回放，不带「同步快照」分隔）。
+            renderer.begin_sync();
+            renderer.reset();
+            if ctx.current_session.messages.is_empty() {
+                let dir_display =
+                    crate::platform::collapse_home(&ctx.working_dir.to_string_lossy());
+                renderer.render(UiLine::Welcome {
+                    model: ctx.model_name.clone(),
+                    working_dir: dir_display,
+                });
+                renderer.render(UiLine::CommandOutput(
+                    crate::i18n::t(crate::i18n::Msg::CmdNewSession).into_owned(),
+                ));
+            } else {
+                crate::modals::session_picker::replay_session(
+                    renderer,
+                    &ctx.current_session,
+                    true,
+                );
+            }
+            renderer.flush();
+            renderer.end_sync();
+
+            // 同步模式：用「带历史」的 session_id 重新附着 LiveSession，使三端
+            // （TUI / webui / 磁盘）落到同一会话、同一对话。render_snapshot=false：
+            // 历史已在上面 replay 过，避免重复刷。
             if ctx.sync_session.is_some() {
                 let session = atomcode_daemon::ensure_live_session(
                     ctx.working_dir.clone(),
                     ctx.telemetry.clone(),
                     Some(ctx.current_session.id.clone()),
-                    Vec::new(),
+                    ctx.current_session.messages.clone(),
                 );
-                crate::tuix_trace!("TUI", "SessionSwitched: attaching new LiveSession ptr={:#x}", std::sync::Arc::as_ptr(&session) as usize);
+                crate::tuix_trace!("TUI", "SessionSwitched: attaching LiveSession ptr={:#x}", std::sync::Arc::as_ptr(&session) as usize);
                 attach_live_session(ctx, renderer, session, false);
             }
-            renderer.begin_sync();
-            renderer.reset();
-            let dir_display = crate::platform::collapse_home(&ctx.working_dir.to_string_lossy());
-            renderer.render(UiLine::Welcome {
-                model: ctx.model_name.clone(),
-                working_dir: dir_display,
-            });
-            renderer.render(UiLine::CommandOutput(
-                crate::i18n::t(crate::i18n::Msg::CmdNewSession).into_owned(),
-            ));
-            renderer.flush();
-            renderer.end_sync();
         }
     }
 }
@@ -9043,6 +9392,21 @@ fn format_spinner_label(
     queue_len: usize,
     reasoning_effort: Option<&str>,
 ) -> String {
+    // Compaction takes over the spinner: show "Compacting…" (or a slow variant
+    // past the stall threshold) with the phase elapsed appended, instead of a
+    // thinking label. Unified for auto + manual /compact.
+    if state.compacting {
+        let base = if state.compaction_stalled() {
+            crate::i18n::t(crate::i18n::Msg::CompactingSlow)
+        } else {
+            crate::i18n::t(crate::i18n::Msg::Compacting)
+        };
+        let mut out = base.into_owned();
+        if let Some(d) = state.phase_elapsed() {
+            out.push_str(&format!(" · {}", crate::render::fmt_dur(d)));
+        }
+        return out;
+    }
     let base = &state.spinner_label;
     let mut out = format!("{}{}", base, state.ellipsis());
     // Order matters. The phase clock (`· 372ms`) ticks every frame, and any
@@ -9578,4 +9942,45 @@ pub(crate) fn reasoning_effort_applicable_on_provider(ctx: &LoopCtx) -> bool {
         && atomcode_core::provider::openai::OpenAiProvider::reason_effort_applicable(
             &ctx.model_name,
         )
+}
+
+/// Install a [`crate::modals::password::PasswordModal`] as the active modal on
+/// `app`. Called from the `askpass_rx` select! arm and from the test below.
+#[cfg(unix)]
+pub(crate) fn install_password_modal(
+    app: &mut App,
+    prompt: String,
+    reply: tokio::sync::oneshot::Sender<Option<String>>,
+) {
+    app.active_modal = Some(Box::new(
+        crate::modals::password::PasswordModal::new(prompt, reply),
+    ));
+}
+
+#[cfg(test)]
+mod install_password_modal_tests {
+    use super::*;
+
+    fn caps_for_test() -> crate::terminal::TerminalCaps {
+        crate::terminal::TerminalCaps {
+            tty: false,
+            colors: false,
+            spinner: false,
+            bracketed_paste: false,
+            raw_mode: false,
+            scroll_region: false,
+            unicode_symbols: false,
+            legacy_conhost: false,
+            jediterm: false,
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_password_modal_sets_active_modal() {
+        let mut app = App::new(&caps_for_test());
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        install_password_modal(&mut app, "[sudo] password:".into(), tx);
+        assert!(app.active_modal.is_some(), "modal installed");
+    }
 }

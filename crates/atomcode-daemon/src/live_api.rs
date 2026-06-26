@@ -959,6 +959,9 @@ impl TurnExecutor for KernelTurnExecutor {
                 }),
                 AgentEvent::WorkingDirChanged(p) => emit(TurnEvent::WorkingDirChanged(p)),
                 AgentEvent::Warning(w) => emit(TurnEvent::Warning(w)),
+                AgentEvent::CompactionUi(atomcode_core::agent::CompactionUiKind::Mark(label)) => {
+                    emit(TurnEvent::Warning(label))
+                }
                 AgentEvent::ApprovalNeeded { tool_name, reason, call, snapshot } => {
                     emit(TurnEvent::ApprovalRequested {
                         tool_name,
@@ -1089,6 +1092,9 @@ pub(crate) fn agent_to_turn(ev: AgentEvent) -> Option<TurnEvent> {
         },
         AgentEvent::WorkingDirChanged(p) => TurnEvent::WorkingDirChanged(p),
         AgentEvent::Warning(w) => TurnEvent::Warning(w),
+        AgentEvent::CompactionUi(atomcode_core::agent::CompactionUiKind::Mark(label)) => {
+            TurnEvent::Warning(label)
+        }
         _ => return None,
     })
 }
@@ -1605,6 +1611,27 @@ pub(crate) async fn live_stop() -> impl IntoResponse {
 }
 
 #[derive(serde::Deserialize)]
+pub(crate) struct LiveSwitchSessionReq {
+    pub session_id: String,
+}
+
+/// POST /live/switch_session — webui 切到「已存在」的会话时广播会话切换，
+/// 让同进程 sync 模式的 TUI 跟随加载该会话（含历史）。
+///
+/// 与新建会话（create_session）走同一条广播：仅带 session_id；TUI 侧按 id
+/// 跨项目定位会话文件（SessionManager::load_any），据其 working_dir 切目录、
+/// 回放历史。无活动 LiveSession（如 headless daemon 无 TUI 附着，或 TUI 未开
+/// sync）时静默 no-op——没有视图需要跟随。不在此处 ensure_live_session：避免
+/// 在无人跟随时凭空建一个新的 LiveSession。
+pub(crate) async fn live_switch_session_endpoint(
+    Json(req): Json<LiveSwitchSessionReq>,
+) -> impl IntoResponse {
+    let sid = atomcode_core::session::SessionId::from_string(req.session_id);
+    live_switch_session(sid);
+    Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(serde::Deserialize)]
 pub(crate) struct LiveProviderReq {
     pub provider: String,
 }
@@ -1793,6 +1820,23 @@ mod tests {
     async fn preprocess_live_caption_is_passthrough_without_images() {
         let out = preprocess_live_caption("看下这个图片", &[], None).await;
         assert_eq!(out, "看下这个图片");
+    }
+
+    #[test]
+    fn compaction_mark_maps_to_warning_wire_event() {
+        // Web parity / finding 7: a committed compaction's Mark must reach non-TUI
+        // drivers. The bridge now emits CompactionUi(Mark) instead of the old
+        // Warning("conversation compacted"); the daemon must translate it to a warning
+        // wire event so /webui + /chat clients still see the notice. Begin/End are TUI
+        // spinner lifecycle and are intentionally dropped (web has no compaction spinner).
+        use atomcode_core::agent::{AgentEvent, CompactionUiKind};
+        let label = "已压缩 · 摘要 3 条 · ~40K→~10K".to_string();
+        assert!(matches!(
+            agent_to_turn(AgentEvent::CompactionUi(CompactionUiKind::Mark(label.clone()))),
+            Some(TurnEvent::Warning(w)) if w == label
+        ));
+        assert!(agent_to_turn(AgentEvent::CompactionUi(CompactionUiKind::Begin)).is_none());
+        assert!(agent_to_turn(AgentEvent::CompactionUi(CompactionUiKind::End)).is_none());
     }
 
     // 回归：非致命提示（如 "conversation compacted"）必须作为独立的 warning 线事件下发，
