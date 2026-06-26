@@ -198,7 +198,6 @@ impl SessionList {
         if self.selected > 2 {
             self.selected -= 1;
         }
-        self.clear_confirmations();
     }
 
     /// Move selection down one item, cancel any pending confirmation.
@@ -212,13 +211,26 @@ impl SessionList {
         if self.selected < max {
             self.selected += 1;
         }
-        self.clear_confirmations();
     }
 
     /// Cancel any pending delete / clear-all confirmation.
     fn clear_confirmations(&mut self) {
         self.confirm_delete = None;
         self.confirm_clear_all = false;
+    }
+
+    /// Move selection up, clear hint, and redraw.
+    fn navigate_up(&mut self, buf: &Buffer, state: &UiState, ctx: &LoopCtx, renderer: &mut dyn Renderer) {
+        self.up();
+        self.status_msg = None;
+        self.draw(buf, state, ctx, renderer);
+    }
+
+    /// Move selection down, clear hint, and redraw.
+    fn navigate_down(&mut self, buf: &Buffer, state: &UiState, ctx: &LoopCtx, renderer: &mut dyn Renderer) {
+        self.down();
+        self.status_msg = None;
+        self.draw(buf, state, ctx, renderer);
     }
 
     /// Rebuild filtered menu and redraw after a filter query change.
@@ -309,47 +321,50 @@ impl SessionList {
                 Ok(ModalAction::Continue)
             }
             KeyCode::Enter => {
-                if let Some(idx) = self.chosen_session_idx() {
-                    if let Some(session_meta) = self.sessions.get(idx) {
-                        let id = session_meta.id.clone();
-                        // Reject name `/` exactly (conflicts with command-mode `/` key)
-                        if self.rename_buffer.trim() == "/" {
-                            self.status_msg = Some(
-                                crate::i18n::t(crate::i18n::Msg::SessionNameReserved {
-                                    name: "/",
+                let Some(idx) = self.chosen_session_idx() else {
+                    self.draw(buf, state, ctx, renderer);
+                    return Ok(ModalAction::Continue);
+                };
+                let Some(session_meta) = self.sessions.get(idx) else {
+                    self.draw(buf, state, ctx, renderer);
+                    return Ok(ModalAction::Continue);
+                };
+                let id = session_meta.id.clone();
+                // Reject name `/` exactly (conflicts with command-mode `/` key)
+                if self.rename_buffer.trim() == "/" {
+                    self.status_msg = Some(
+                        crate::i18n::t(crate::i18n::Msg::SessionNameReserved {
+                            name: "/",
+                        })
+                        .into_owned(),
+                    );
+                } else {
+                    match perform_session_rename(
+                        &ctx.session_manager,
+                        &id,
+                        &self.rename_buffer,
+                    ) {
+                        Ok((old_name, new_name)) => {
+                            // Exit edit mode before refresh() so rebuild_menu builds correct items.
+                            self.mode = InputMode::Normal;
+                            self.rename_buffer.clear();
+                            self.status_msg = None;
+                            self.refresh(ctx);
+                            renderer.render(UiLine::CommandOutput(
+                                crate::i18n::t(crate::i18n::Msg::SessionRenamed {
+                                    old: &old_name,
+                                    new: &new_name,
                                 })
                                 .into_owned(),
-                            );
-                        } else {
-                            match perform_session_rename(
-                                &ctx.session_manager,
-                                &id,
-                                &self.rename_buffer,
-                            ) {
-                                Ok((old_name, new_name)) => {
-                                    // Exit edit mode before refresh() so rebuild_menu builds correct items.
-                                    self.mode = InputMode::Normal;
-                                    self.rename_buffer.clear();
-                                    self.status_msg = None;
-                                    self.refresh(ctx);
-                                    renderer.render(UiLine::CommandOutput(
-                                        crate::i18n::t(crate::i18n::Msg::SessionRenamed {
-                                            old: &old_name,
-                                            new: &new_name,
-                                        })
-                                        .into_owned(),
-                                    ));
-                                    renderer.flush();
-                                }
-                                Err(err) => {
-                                    self.refresh(ctx);
-                                    self.status_msg = Some(err);
-                                }
-                            }
+                            ));
+                            renderer.flush();
+                        }
+                        Err(err) => {
+                            self.refresh(ctx);
+                            self.status_msg = Some(err);
                         }
                     }
                 }
-                self.rebuild_menu();
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
@@ -530,15 +545,13 @@ impl SessionList {
                 Ok(ModalAction::Continue)
             }
             KeyCode::Up => {
-                self.up();
-                self.status_msg = None;
-                self.draw(buf, state, ctx, renderer);
+                self.clear_confirmations();
+                self.navigate_up(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
             KeyCode::Down => {
-                self.down();
-                self.status_msg = None;
-                self.draw(buf, state, ctx, renderer);
+                self.clear_confirmations();
+                self.navigate_down(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
             // Enter in command mode: exit back to filter mode
@@ -638,31 +651,26 @@ impl Modal for SessionList {
             return self.handle_command_key(code, mods, buf, state, ctx, renderer);
         }
 
-        // Refresh sessions from disk so cross-process rename/delete is visible.
-        // Skip when the key will close or cancel the modal — Esc handles
-        // both confirmation cancellation and modal close in the match below,
-        // so refresh (which clears confirm state) must not run before it.
-        // Also skip for Backspace and Char — those call apply_filter() below,
-        // which handles recompute + rebuild + draw on its own.
-        let needs_refresh = code != KeyCode::Enter
-            && code != KeyCode::Esc
-            && code != KeyCode::Backspace
-            && !matches!(code, KeyCode::Char(_));
+        // Refresh sessions from disk so cross-process rename/delete is visible
+        // when the user navigates. Only Up/Down trigger refresh — all other
+        // keys (Enter/Esc/Backspace/Char, plus unused keys like Tab/Delete/Fn)
+        // skip it to avoid unnecessary I/O.
+        //
+        // Backspace and Char are handled by apply_filter() below, which calls
+        // refresh internally. Enter/Esc must not trigger refresh because it
+        // would clear confirm_delete/confirm_clear_all via clear_confirmations().
+        let needs_refresh = matches!(code, KeyCode::Up | KeyCode::Down);
         if needs_refresh {
             self.refresh(ctx);
         }
 
         match code {
             KeyCode::Up => {
-                self.up();
-                self.status_msg = None;
-                self.draw(buf, state, ctx, renderer);
+                self.navigate_up(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
             KeyCode::Down => {
-                self.down();
-                self.status_msg = None;
-                self.draw(buf, state, ctx, renderer);
+                self.navigate_down(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
             KeyCode::Backspace => {
