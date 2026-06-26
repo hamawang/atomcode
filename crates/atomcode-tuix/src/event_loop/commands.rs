@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use super::{bg_runtime, save_and_reload, LoopCtx};
 use crate::i18n::{t, Msg};
 use crate::modals::{
-    DirPicker, FileViewer, IssueWizard, LanguagePicker, Modal, ModelPicker, ProviderWizard, SessionPicker,
+    DirPicker, FileViewer, IssueWizard, LanguagePicker, Modal, ModelPicker, ProviderWizard,
+    SessionPicker, SessionList,
 };
 use crate::render::{Renderer, UiLine};
 use crate::state::{AgentMode, UiState};
@@ -720,6 +721,23 @@ pub(super) fn execute_slash_command(
                 } else {
                     *active_modal = Some(Box::new(SessionPicker::open(sessions)));
                 }
+            }
+            Err(e) => {
+                renderer.render(UiLine::Error(
+                    t(Msg::SessionListFailed {
+                        error: &e.to_string(),
+                    })
+                    .into_owned(),
+                ));
+                renderer.flush();
+            }
+        },
+        "sessions" => match ctx.session_manager.list() {
+            Ok(all) => {
+                *active_modal = Some(Box::new(SessionList::open(
+                    all,
+                    Some(ctx.current_session.id.clone()),
+                )));
             }
             Err(e) => {
                 renderer.render(UiLine::Error(
@@ -2175,6 +2193,7 @@ pub(super) fn execute_slash_command(
                     "plan",
                     "build",
                     "session",
+                    "sessions",
                     "model",
                     "language",
                     "resume",
