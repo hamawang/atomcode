@@ -223,6 +223,7 @@ pub enum Msg<'a> {
     SessionNameEmpty,
     SessionNameTooLong { max: usize },
     SessionNameControlChars,
+    SessionNameReserved { name: &'a str },
     SessionListFailed { error: &'a str },
     SessionRenamed { old: &'a str, new: &'a str },
     SessionSaveFailed { error: &'a str },

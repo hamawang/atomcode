@@ -298,8 +298,7 @@ impl SessionList {
         ctx: &mut LoopCtx,
         renderer: &mut dyn Renderer,
     ) -> Result<ModalAction> {
-        self.confirm_delete = None;
-        self.confirm_clear_all = false;
+        self.clear_confirmations();
         match code {
             KeyCode::Esc => {
                 self.mode = InputMode::Normal;
@@ -316,8 +315,10 @@ impl SessionList {
                         // Reject name `/` exactly (conflicts with command-mode `/` key)
                         if self.rename_buffer.trim() == "/" {
                             self.status_msg = Some(
-                                crate::i18n::t(crate::i18n::Msg::SessionNameControlChars)
-                                    .into_owned(),
+                                crate::i18n::t(crate::i18n::Msg::SessionNameReserved {
+                                    name: "/",
+                                })
+                                .into_owned(),
                             );
                         } else {
                             match perform_session_rename(
@@ -430,12 +431,14 @@ impl SessionList {
         }
         reset_to_new_session(ctx, state, renderer);
         if fail_count > 0 {
-            renderer.render(UiLine::CommandOutput(
-                crate::i18n::t(crate::i18n::Msg::SessionClearAllDone {
-                    count: count - fail_count,
-                })
-                .into_owned(),
-            ));
+            if count > fail_count {
+                renderer.render(UiLine::CommandOutput(
+                    crate::i18n::t(crate::i18n::Msg::SessionClearAllDone {
+                        count: count - fail_count,
+                    })
+                    .into_owned(),
+                ));
+            }
             renderer.render(UiLine::Error(
                 crate::i18n::t(crate::i18n::Msg::SessionClearAllFailCount {
                     count: fail_count,

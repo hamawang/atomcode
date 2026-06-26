@@ -311,6 +311,8 @@ pub(super) fn en(msg: Msg<'_>) -> Cow<'static, str> {
             format!("Session name too long (max {max} characters)").into(),
         Msg::SessionNameControlChars =>
             "Session name cannot contain control characters".into(),
+        Msg::SessionNameReserved { name } =>
+            format!("\"{name}\" conflicts with command mode, choose a different name").into(),
         Msg::SessionListFailed { error } =>
             format!("list sessions failed: {error}").into(),
         Msg::SessionRenamed { old, new } =>

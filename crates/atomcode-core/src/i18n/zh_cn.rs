@@ -301,6 +301,8 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
             format!("会话名过长（最多 {max} 个字符）").into(),
         Msg::SessionNameControlChars =>
             "会话名不能包含控制字符".into(),
+        Msg::SessionNameReserved { name } =>
+            format!("「{name}」与命令模式冲突，请换一个名称").into(),
         Msg::SessionListFailed { error } =>
             format!("列出会话失败：{error}").into(),
         Msg::SessionRenamed { old, new } =>
