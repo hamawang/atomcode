@@ -54,12 +54,15 @@ pub fn truncate_output(result: &mut ToolResult, tool_name: &str, context_window:
             let lines: Vec<&str> = result.output.lines().collect();
             const HEAD: usize = 50;
             const TAIL: usize = 50;
-            let head_part = lines[..HEAD].join("\n");
-            let tail_part = lines[lines.len() - TAIL..].join("\n");
+            let head_end = HEAD.min(line_count);
+            let tail_start = line_count.saturating_sub(TAIL);
+            let omitted = line_count.saturating_sub(HEAD).saturating_sub(TAIL);
+            let head_part = lines[..head_end].join("\n");
+            let tail_part = lines[tail_start..].join("\n");
             result.output = format!(
                 "{}\n\n[... {} lines omitted (universal 300-line cap) ...]\n\n{}",
                 head_part,
-                line_count - HEAD - TAIL,
+                omitted,
                 tail_part,
             );
         }
@@ -117,12 +120,16 @@ pub(crate) fn truncate_generic(
 ) {
     let lines: Vec<&str> = result.output.lines().collect();
     if lines.len() > max_lines {
-        let head_part: String = lines[..head].join("\n");
-        let tail_part: String = lines[lines.len() - tail..].join("\n");
+        let line_count = lines.len();
+        let head_end = head.min(line_count);
+        let tail_start = line_count.saturating_sub(tail);
+        let omitted = line_count.saturating_sub(head).saturating_sub(tail);
+        let head_part: String = lines[..head_end].join("\n");
+        let tail_part: String = lines[tail_start..].join("\n");
         result.output = format!(
             "{}\n\n[... {} lines omitted ...]\n\n{}",
             head_part,
-            lines.len() - head - tail,
+            omitted,
             tail_part
         );
     }
@@ -465,5 +472,21 @@ mod tests {
         } else {
             panic!("expected ToolResult at index 1");
         }
+    }
+
+    #[test]
+    fn truncate_generic_handles_head_tail_exceeding_lines() {
+        let output = "single line".to_string();
+        let mut result = make_result(&output);
+        truncate_generic(&mut result, 5, 50, 50);
+        assert!(!result.output.contains("omitted"));
+    }
+
+    #[test]
+    fn universal_line_cap_handles_small_output() {
+        let output = "hello world\n".repeat(50);
+        let mut result = make_result(&output);
+        truncate_output(&mut result, "bash", 10_000);
+        assert!(!result.output.contains("omitted"));
     }
 }
