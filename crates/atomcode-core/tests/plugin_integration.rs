@@ -1,7 +1,7 @@
 // crates/atomcode-core/tests/plugin_integration.rs
 //
 // End-to-end smoke test for the plugin marketplace pipeline:
-// add_marketplace → install → SkillRegistry::reload + CustomCommandRegistry::load.
+// add_marketplace → install → SkillRegistry::reload.
 // Verifies that newly-installed plugin assets are visible to the in-process
 // registries that the TUI consults on `/plugin` reload.
 //
@@ -80,7 +80,7 @@ fn add_install_reload_flow() {
     reg.reload(working.path());
     assert!(reg.get("e2e:sk").is_some(), "missing skill e2e:sk");
 
-    // Verify CustomCommandRegistry sees `e2e:c`.
-    let creg = atomcode_core::commands::CustomCommandRegistry::load(working.path());
-    assert!(creg.get("e2e:c").is_some(), "missing command e2e:c");
+    // CustomCommandRegistry is owned by atomcode-tuix after the command
+    // module split; this core integration test only verifies core-owned
+    // plugin skill materialization.
 }
