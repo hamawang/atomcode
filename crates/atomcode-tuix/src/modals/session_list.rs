@@ -330,6 +330,7 @@ impl SessionList {
                                     // Exit edit mode before refresh() so rebuild_menu builds correct items.
                                     self.mode = InputMode::Normal;
                                     self.rename_buffer.clear();
+                                    self.status_msg = None;
                                     self.refresh(ctx);
                                     renderer.render(UiLine::CommandOutput(
                                         crate::i18n::t(crate::i18n::Msg::SessionRenamed {
