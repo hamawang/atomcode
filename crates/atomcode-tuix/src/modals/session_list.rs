@@ -378,7 +378,6 @@ impl SessionList {
             match ctx.session_manager.delete(&id) {
                 Ok(()) => {
                     self.refresh(ctx);
-                    self.confirm_delete = None;
                     self.status_msg = Some(
                         crate::i18n::t(crate::i18n::Msg::SessionDeleted { name: &name })
                             .into_owned(),
@@ -386,7 +385,6 @@ impl SessionList {
                 }
                 Err(e) => {
                     self.refresh(ctx);
-                    self.confirm_delete = None;
                     self.status_msg = Some(
                         crate::i18n::t(crate::i18n::Msg::SessionDeleteFailed {
                             error: &e.to_string(),
@@ -629,19 +627,24 @@ impl Modal for SessionList {
             return self.handle_rename_editing(code, mods, buf, state, ctx, renderer);
         }
 
-        // Refresh sessions from disk so cross-process rename/delete is visible.
-        // Skip when the key will close the modal (no point reading disk before closing).
-        let is_close_esc = code == KeyCode::Esc
-            && self.confirm_delete.is_none()
-            && !self.confirm_clear_all;
-        let stays_open = code != KeyCode::Enter && !is_close_esc;
-        if stays_open {
-            self.refresh(ctx);
-        }
-
-        // Command mode: input frozen, single letters trigger actions
+        // Command mode: input frozen, single letters trigger actions.
+        // Check BEFORE refresh() so confirm_delete/confirm_clear_all survive.
         if self.mode == InputMode::Command {
             return self.handle_command_key(code, buf, state, ctx, renderer);
+        }
+
+        // Refresh sessions from disk so cross-process rename/delete is visible.
+        // Skip when the key will close or cancel the modal — Esc handles
+        // both confirmation cancellation and modal close in the match below,
+        // so refresh (which clears confirm state) must not run before it.
+        // Also skip for Backspace and Char — those call apply_filter() below,
+        // which handles recompute + rebuild + draw on its own.
+        let needs_refresh = code != KeyCode::Enter
+            && code != KeyCode::Esc
+            && code != KeyCode::Backspace
+            && !matches!(code, KeyCode::Char(_));
+        if needs_refresh {
+            self.refresh(ctx);
         }
 
         match code {
@@ -678,8 +681,7 @@ impl Modal for SessionList {
             KeyCode::Enter => self.load_selected_session(state, ctx, renderer),
             KeyCode::Esc => {
                 if self.confirm_delete.is_some() || self.confirm_clear_all {
-                    self.confirm_delete = None;
-                    self.confirm_clear_all = false;
+                    self.clear_confirmations();
                     self.status_msg = None;
                     self.draw(buf, state, ctx, renderer);
                     Ok(ModalAction::Continue)
