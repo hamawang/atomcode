@@ -120,6 +120,8 @@ impl AgentLoop {
                     }
                     if !full_path_str.is_empty() {
                         let file = full_path_str.to_string();
+                        // Track cumulative session-level file change
+                        self.session_file_changes.insert(file.clone(), "modified");
                         if !self.files_edited_this_turn.contains(&file) {
                             self.files_edited_this_turn.push(file);
                         }
@@ -133,6 +135,11 @@ impl AgentLoop {
                     } else {
                         6
                     };
+                    let op_kind = if output[pos..].starts_with("Created new file ") {
+                        "created"
+                    } else {
+                        "modified"
+                    };
                     let rest = &output[pos + keyword_len..];
                     let full_path_end = rest
                         .find(|c: char| c == ' ' || c == '\n' || c == '(')
@@ -143,18 +150,25 @@ impl AgentLoop {
                     }
                     if !full_path_str.is_empty() {
                         let file = full_path_str.to_string();
+                        // Track cumulative session-level file change
+                        self.session_file_changes.insert(file.clone(), op_kind);
                         if !self.files_edited_this_turn.contains(&file) {
                             self.files_edited_this_turn.push(file);
                         }
                     }
                 }
                 if success {
+                    let before = self.files_edited_this_turn.len();
                     track_tool_modified_files(
                         &name,
                         &self.discipline_state.last_bash_cmd,
                         &output,
                         &mut self.files_edited_this_turn,
                     );
+                    // Sync session-level tracking for files added by bash/search_replace helpers
+                    for f in &self.files_edited_this_turn[before..] {
+                        self.session_file_changes.entry(f.clone()).or_insert("modified");
+                    }
                 }
                 if matches!(
                     name.as_str(),

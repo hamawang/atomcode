@@ -661,6 +661,13 @@ pub struct AgentLoop {
     /// Cleared in `SetGoal` and `finalize_goal_cancelled`.
     goal_files_edited: Vec<String>,
 
+    /// Cumulative file changes across the entire session.
+    /// Key: file path, Value: operation type ("created" or "modified").
+    /// Populated in `forward_turn_event` alongside `files_edited_this_turn`.
+    /// Emitted as a summary in `finish_turn` so the user sees how many files
+    /// were changed in the current session after every turn.
+    session_file_changes: std::collections::BTreeMap<String, &'static str>,
+
     /// Goal evaluator — built lazily in `run()` from evaluator_provider config.
     goal_evaluator: Option<goal_evaluator::GoalEvaluator>,
 
@@ -1159,6 +1166,7 @@ impl AgentLoop {
             cached_system_prompt: None,
             goal: goal::GoalState::default(),
             goal_files_edited: Vec::new(),
+            session_file_changes: std::collections::BTreeMap::new(),
             goal_evaluator: None,
             last_stop_reason: TurnStopReason::Natural,
             shutdown_requested: std::sync::atomic::AtomicBool::new(false),
@@ -3795,6 +3803,45 @@ impl AgentLoop {
             stop_reason,
             snapshot: self.conversation.snapshot(),
         });
+
+        // Build and emit session file change summary if any files were changed
+        if !self.session_file_changes.is_empty() {
+            let created_count = self
+                .session_file_changes
+                .values()
+                .filter(|v| *v == &"created")
+                .count();
+            let modified_count = self
+                .session_file_changes
+                .values()
+                .filter(|v| *v == &"modified")
+                .count();
+            let total = self.session_file_changes.len();
+
+            let mut summary = format!(
+                "\n📁 Session file changes: ✨ {} created · 📝 {} modified · 📂 {} total\n",
+                created_count, modified_count, total
+            );
+
+            // Show file list when there are few files; otherwise just the count
+            if total <= 10 {
+                for (path, kind) in &self.session_file_changes {
+                    let icon = if *kind == "created" { "✨" } else { "📝" };
+                    summary.push_str(&format!("   {} {}\n", icon, path));
+                }
+            } else {
+                summary.push_str(&format!(
+                    "   (Showing first 10 of {} files — /resume for session details)\n",
+                    total
+                ));
+                for (path, kind) in self.session_file_changes.iter().take(10) {
+                    let icon = if *kind == "created" { "✨" } else { "📝" };
+                    summary.push_str(&format!("   {} {}\n", icon, path));
+                }
+            }
+            let _ = self.event_tx.send(AgentEvent::TextDelta(summary));
+        }
+
         let _ = self
             .event_tx
             .send(AgentEvent::PhaseChange(AgentPhase::Idle));
