@@ -701,9 +701,22 @@ impl Modal for SessionList {
         ctx: &mut LoopCtx,
         renderer: &mut dyn Renderer,
     ) -> Result<ModalAction> {
-        self.query.push_str(text);
-        buf.insert_paste(text.to_string());
-        self.apply_filter(buf, state, ctx, renderer);
+        match self.mode {
+            InputMode::Rename => {
+                self.rename_buffer.push_str(text);
+                buf.insert_paste(text.to_string());
+                self.rebuild_menu();
+                self.draw(buf, state, ctx, renderer);
+            }
+            InputMode::Normal => {
+                self.query.push_str(text);
+                buf.insert_paste(text.to_string());
+                self.apply_filter(buf, state, ctx, renderer);
+            }
+            InputMode::Command => {
+                // Command mode ignores pasted text
+            }
+        }
         Ok(ModalAction::Continue)
     }
 
