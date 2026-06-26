@@ -329,7 +329,7 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
         Msg::SessionClearAllDone { count } =>
             format!("  已删除 {count} 个会话，已创建新会话。").into(),
         Msg::SessionClearAllFailCount { count } =>
-            format!("  删除 {} 个会话失败。", count).into(),
+            format!("  删除 {count} 个会话失败。").into(),
         Msg::SessionCommandMode =>
             "[命令模式]".into(),
         Msg::SessionEmpty =>

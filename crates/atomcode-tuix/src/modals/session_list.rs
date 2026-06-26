@@ -693,6 +693,20 @@ impl Modal for SessionList {
         }
     }
 
+    fn handle_paste(
+        &mut self,
+        text: &str,
+        buf: &mut Buffer,
+        state: &mut UiState,
+        ctx: &mut LoopCtx,
+        renderer: &mut dyn Renderer,
+    ) -> Result<ModalAction> {
+        self.query.push_str(text);
+        buf.insert_paste(text.to_string());
+        self.apply_filter(buf, state, ctx, renderer);
+        Ok(ModalAction::Continue)
+    }
+
     fn draw(&self, buf: &Buffer, state: &UiState, ctx: &LoopCtx, renderer: &mut dyn Renderer) {
         let payload = build_menu_payload(self);
         let mut status = build_status(state, ctx);
