@@ -233,6 +233,7 @@ pub enum Msg<'a> {
     SessionNoneSelected,
     SessionRenameEditing { buffer: &'a str },
     SessionClearAllDone { count: usize },
+    SessionClearAllFailCount { count: usize },
     SessionCommandMode,
     SessionEmpty,
     SessionNoMatch { query: &'a str },

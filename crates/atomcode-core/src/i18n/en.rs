@@ -336,6 +336,8 @@ pub(super) fn en(msg: Msg<'_>) -> Cow<'static, str> {
             format!("> {buffer}_  [Enter: confirm, Esc: cancel]").into(),
         Msg::SessionClearAllDone { count } =>
             format!("  Deleted {count} session(s), created a new session.\n").into(),
+        Msg::SessionClearAllFailCount { count } =>
+            format!("  Failed to delete {} session(s).", count).into(),
         Msg::SessionCommandMode =>
             "[Command Mode]".into(),
         Msg::SessionEmpty =>

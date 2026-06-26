@@ -202,7 +202,10 @@ impl SessionList {
     fn refresh(&mut self, ctx: &LoopCtx) {
         let prev_id = self.chosen_id();
         // Re-read all metadata from disk (reads *.meta files on every call).
-        self.sessions = ctx.session_manager.list().unwrap_or_default();
+        // On I/O failure, preserve the existing sessions instead of silently clearing.
+        if let Ok(fresh) = ctx.session_manager.list() {
+            self.sessions = fresh;
+        }
         self.update_filter();
         // Re-target the selection to the previously selected session (if still present).
         if let Some(ref pid) = prev_id {
@@ -237,53 +240,61 @@ impl SessionList {
                 Ok(ModalAction::Continue)
             }
             KeyCode::Enter => {
-                if let Some(idx) = self.chosen_session_idx() {
-                    if let Some(session_meta) = self.sessions.get(idx) {
-                        let id = session_meta.id.clone();
-                        // Reject name `/` exactly (conflicts with command-mode `/` key)
-                        if self.rename_buffer.trim() == "/" {
-                            self.status_msg = Some(
-                                crate::i18n::t(crate::i18n::Msg::SessionNameControlChars)
-                                    .into_owned(),
-                            );
-                        } else {
-                            match perform_session_rename(
-                                &ctx.session_manager,
-                                &id,
-                                &self.rename_buffer,
-                            ) {
-                                Ok((old_name, new_name)) => {
-                                    if let Some(s) = self.sessions.get_mut(idx) {
-                                        s.name = new_name.clone();
-                                    }
-                                    let prev_id = id.clone();
-                                    self.update_filter();
-                                    // selected was reset by update_filter; re-target the
-                                    // renamed session in menu-item space (+2 for header+blank).
-                                    self.selected = self
-                                        .filtered
-                                        .iter()
-                                        .position(|&fi| self.sessions[fi].id == prev_id)
-                                        .map(|p| p + 2)
-                                        .unwrap_or(2);
-                                    renderer.render(UiLine::CommandOutput(
-                                        crate::i18n::t(crate::i18n::Msg::SessionRenamed {
-                                            old: &old_name,
-                                            new: &new_name,
-                                        })
-                                        .into_owned(),
-                                    ));
-                                    renderer.flush();
-                                }
-                                Err(err) => {
-                                    self.status_msg = Some(err);
-                                }
+                let renamed = 'inner: {
+                    let Some(idx) = self.chosen_session_idx() else {
+                        break 'inner false;
+                    };
+                    let Some(session_meta) = self.sessions.get(idx) else {
+                        break 'inner false;
+                    };
+                    let id = session_meta.id.clone();
+                    // Reject name `/` exactly (conflicts with command-mode `/` key)
+                    if self.rename_buffer.trim() == "/" {
+                        self.status_msg = Some(
+                            crate::i18n::t(crate::i18n::Msg::SessionNameControlChars)
+                                .into_owned(),
+                        );
+                        break 'inner false;
+                    }
+                    match perform_session_rename(
+                        &ctx.session_manager,
+                        &id,
+                        &self.rename_buffer,
+                    ) {
+                        Ok((old_name, new_name)) => {
+                            if let Some(s) = self.sessions.get_mut(idx) {
+                                s.name = new_name.clone();
                             }
+                            let prev_id = id.clone();
+                            self.update_filter();
+                            // selected was reset by update_filter; re-target the
+                            // renamed session in menu-item space (+2 for header+blank).
+                            self.selected = self
+                                .filtered
+                                .iter()
+                                .position(|&fi| self.sessions.get(fi).map(|s| &s.id) == Some(&prev_id))
+                                .map(|p| p + 2)
+                                .unwrap_or(2);
+                            renderer.render(UiLine::CommandOutput(
+                                crate::i18n::t(crate::i18n::Msg::SessionRenamed {
+                                    old: &old_name,
+                                    new: &new_name,
+                                })
+                                .into_owned(),
+                            ));
+                            renderer.flush();
+                            true
+                        }
+                        Err(err) => {
+                            self.status_msg = Some(err);
+                            false
                         }
                     }
+                };
+                if renamed {
+                    self.rename_editing = false;
+                    self.rename_buffer.clear();
                 }
-                self.rename_editing = false;
-                self.rename_buffer.clear();
                 self.rebuild_menu();
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
@@ -436,7 +447,10 @@ impl SessionList {
                                 .into_owned(),
                             ));
                             renderer.render(UiLine::Error(
-                                format!("Failed to delete {} session(s)", fail_count),
+                                crate::i18n::t(crate::i18n::Msg::SessionClearAllFailCount {
+                                    count: fail_count,
+                                })
+                                .into_owned(),
                             ));
                         } else {
                             renderer.render(UiLine::CommandOutput(
@@ -465,11 +479,13 @@ impl SessionList {
             }
             KeyCode::Up => {
                 self.up();
+                self.status_msg = None;
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
             KeyCode::Down => {
                 self.down();
+                self.status_msg = None;
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
@@ -547,13 +563,13 @@ impl Modal for SessionList {
         ctx: &mut LoopCtx,
         renderer: &mut dyn Renderer,
     ) -> Result<ModalAction> {
-        // Refresh sessions from disk so cross-process rename/delete is visible.
-        self.refresh(ctx);
-
-        // Handle rename editing mode
+        // Handle rename editing mode — no refresh needed during buffer editing.
         if self.rename_editing {
             return self.handle_rename_editing(code, mods, buf, state, ctx, renderer);
         }
+
+        // Refresh sessions from disk so cross-process rename/delete is visible.
+        self.refresh(ctx);
 
         // Command mode: input frozen, single letters trigger actions
         if self.command_mode {

@@ -326,6 +326,8 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
             format!("> {buffer}_  [Enter: 确认, Esc: 取消]").into(),
         Msg::SessionClearAllDone { count } =>
             format!("  已删除 {count} 个会话，已创建新会话。\n").into(),
+        Msg::SessionClearAllFailCount { count } =>
+            format!("  删除 {} 个会话失败。", count).into(),
         Msg::SessionCommandMode =>
             "[命令模式]".into(),
         Msg::SessionEmpty =>
