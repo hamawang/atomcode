@@ -39,7 +39,13 @@ fn exec_hardening_enabled() -> bool {
 /// 在主机静默执行任意命令(供应链投毒)。`SensitivePathGate` 只按子串拦凭证*读取*,
 /// 不管脚本执行;本刀是确定性地关掉脚本入口。
 fn apply_install_script_guard(cmd: &mut tokio::process::Command) {
-    if exec_hardening_enabled() {
+    apply_install_script_guard_enabled(cmd, exec_hardening_enabled());
+}
+
+/// 纯逻辑(`enabled` 显式传入,不读进程级 env):便于单测在不改全局 env 的前提下
+/// 验证注入行为,避免与并行的其它测试在 env 窗口期相互干扰。
+fn apply_install_script_guard_enabled(cmd: &mut tokio::process::Command, enabled: bool) {
+    if enabled {
         for (key, value) in INSTALL_SCRIPT_GUARD_ENV {
             cmd.env(key, value);
         }
@@ -666,29 +672,21 @@ mod tests {
     }
 
     #[test]
-    fn exec_hardening_gates_install_guard() {
-        use std::sync::Mutex;
-        // 串行化进程级 env 改动,避免与其它读 env 的测试并行竞争。
-        static LOCK: Mutex<()> = Mutex::new(());
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-        std::env::remove_var("ATOMCODE_BASH_SANDBOX");
-        assert!(!exec_hardening_enabled());
+    fn install_guard_injects_only_when_enabled() {
+        // 用纯函数(显式 enabled),不动进程级 env → 不会与并行测试在 env 窗口期
+        // 互相干扰(此前 set_var/remove_var 版即便加锁也防不住并发读者)。
         let mut off = tokio::process::Command::new("bash");
-        apply_install_script_guard(&mut off);
+        apply_install_script_guard_enabled(&mut off, false);
         assert!(
             !off.as_std().get_envs().any(|(k, _)| k == "npm_config_ignore_scripts"),
             "关闭时不应注入"
         );
 
-        std::env::set_var("ATOMCODE_BASH_SANDBOX", "1");
-        assert!(exec_hardening_enabled());
         let mut on = tokio::process::Command::new("bash");
-        apply_install_script_guard(&mut on);
+        apply_install_script_guard_enabled(&mut on, true);
         let envs: Vec<_> = on.as_std().get_envs().map(|(k, _)| k.to_owned()).collect();
         assert!(envs.iter().any(|k| k == "npm_config_ignore_scripts"));
         assert!(envs.iter().any(|k| k == "YARN_ENABLE_SCRIPTS"));
-        std::env::remove_var("ATOMCODE_BASH_SANDBOX");
     }
 
     #[cfg(target_os = "macos")]
