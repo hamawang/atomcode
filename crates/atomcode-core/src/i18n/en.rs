@@ -311,6 +311,8 @@ pub(super) fn en(msg: Msg<'_>) -> Cow<'static, str> {
             format!("Session name too long (max {max} characters)").into(),
         Msg::SessionNameControlChars =>
             "Session name cannot contain control characters".into(),
+        Msg::SessionNameReserved { name } =>
+            format!("\"{name}\" conflicts with command mode, choose a different name").into(),
         Msg::SessionListFailed { error } =>
             format!("list sessions failed: {error}").into(),
         Msg::SessionRenamed { old, new } =>
@@ -323,10 +325,31 @@ pub(super) fn en(msg: Msg<'_>) -> Cow<'static, str> {
             format!("\"{name}\" deleted").into(),
         Msg::SessionDeleteConfirm { name } =>
             format!("Press Ctrl+D again to delete \"{name}\"").into(),
+        Msg::SessionConfirmDoubleCheck { key, name, cancel } => {
+            if name.is_empty() {
+                format!("Press {key} again to confirm, {cancel} to cancel").into()
+            } else {
+                format!("Press {key} again to delete \"{name}\", {cancel} to cancel").into()
+            }
+        }
         Msg::SessionDeleteFailed { error } =>
             format!("Failed to delete session: {error}").into(),
+        Msg::SessionSetConversationFailed { error } =>
+            format!("Session loaded, but failed to sync: {error}").into(),
         Msg::SessionRenameEditing { buffer } =>
             format!("> {buffer}_  [Enter: confirm, Esc: cancel]").into(),
+        Msg::SessionClearAllDone { count } =>
+            format!("  Deleted {count} session(s), created a new session.").into(),
+        Msg::SessionClearAllFailCount { count } =>
+            format!("  Failed to delete {count} session(s).").into(),
+        Msg::SessionCommandMode =>
+            "[Command Mode]".into(),
+        Msg::SessionEmpty =>
+            "(no sessions in this project yet)".into(),
+        Msg::SessionNoMatch { query } =>
+            format!("(no sessions match \"{query}\" — Backspace to clear)").into(),
+        Msg::SessionListHeader { cmd, new, rename, delete, clear, esc } =>
+            format!("{cmd}=Cmd  {new}=New  {rename}=Rename  {delete}=Delete  {clear}=Clear  {esc}=Cancel").into(),
 
         // ── Dir picker ──
         Msg::DirCurrent => "current".into(),
@@ -790,6 +813,7 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
         Msg::CmdDescDiff => "Show git diff".into(),
         Msg::CmdDescClear => "Clear screen".into(),
         Msg::CmdDescSession => "Start a new session (clears conversation)".into(),
+        Msg::CmdDescSessions => "Manage sessions (switch/new/rename/delete/clear all)".into(),
         Msg::CmdDescCost => "Show token cost".into(),
         Msg::CmdDescContext => "Show context budget breakdown".into(),
         Msg::CmdDescCompact => "Compact conversation history".into(),

@@ -301,6 +301,8 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
             format!("会话名过长（最多 {max} 个字符）").into(),
         Msg::SessionNameControlChars =>
             "会话名不能包含控制字符".into(),
+        Msg::SessionNameReserved { name } =>
+            format!("「{name}」与命令模式冲突，请换一个名称").into(),
         Msg::SessionListFailed { error } =>
             format!("列出会话失败：{error}").into(),
         Msg::SessionRenamed { old, new } =>
@@ -313,10 +315,31 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
             format!("「{name}」已删除").into(),
         Msg::SessionDeleteConfirm { name } =>
             format!("再按 Ctrl+D 确认删除「{name}」").into(),
+        Msg::SessionConfirmDoubleCheck { key, name, cancel } => {
+            if name.is_empty() {
+                format!("再按 {key} 确认，{cancel} 取消").into()
+            } else {
+                format!("再按 {key} 确认删除「{name}」，{cancel} 取消").into()
+            }
+        }
         Msg::SessionDeleteFailed { error } =>
             format!("删除会话失败：{error}").into(),
+        Msg::SessionSetConversationFailed { error } =>
+            format!("会话已加载，但同步失败：{error}").into(),
         Msg::SessionRenameEditing { buffer } =>
             format!("> {buffer}_  [Enter: 确认, Esc: 取消]").into(),
+        Msg::SessionClearAllDone { count } =>
+            format!("  已删除 {count} 个会话，已创建新会话。").into(),
+        Msg::SessionClearAllFailCount { count } =>
+            format!("  删除 {count} 个会话失败。").into(),
+        Msg::SessionCommandMode =>
+            "[命令模式]".into(),
+        Msg::SessionEmpty =>
+            "（暂无会话）".into(),
+        Msg::SessionNoMatch { query } =>
+            format!("（没有匹配「{query}」的会话 — Backspace 清除）").into(),
+        Msg::SessionListHeader { cmd, new, rename, delete, clear, esc } =>
+            format!("{cmd}=命令  {new}=新建  {rename}=重命名  {delete}=删除  {clear}=清空  {esc}=取消").into(),
 
         // ── 目录选择器 ──
         Msg::DirCurrent => "当前".into(),
@@ -777,6 +800,7 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
         Msg::CmdDescDiff => "显示 git diff".into(),
         Msg::CmdDescClear => "清屏".into(),
         Msg::CmdDescSession => "开始新会话（清除对话）".into(),
+        Msg::CmdDescSessions => "管理会话（切换/新建/重命名/删除/清空全部）".into(),
         Msg::CmdDescCost => "显示 Token 费用".into(),
         Msg::CmdDescContext => "显示上下文预算明细".into(),
         Msg::CmdDescCompact => "压缩对话历史".into(),

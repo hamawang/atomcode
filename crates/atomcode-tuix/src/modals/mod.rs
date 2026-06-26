@@ -29,6 +29,7 @@ pub mod plugin_manager;
 mod qr;
 pub mod provider_wizard;
 pub mod session_picker;
+pub mod session_list;
 pub use dir_picker::DirPicker;
 pub use file_viewer::FileViewer;
 pub use issue_wizard::IssueWizard;
@@ -38,6 +39,7 @@ pub use onboarding_wizard::OnboardingWizard;
 pub use plugin_manager::PluginManager;
 pub use provider_wizard::ProviderWizard;
 pub use session_picker::SessionPicker;
+pub use session_list::SessionList;
 
 /// Result of a modal consuming one key event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -23,6 +23,7 @@ pub(crate) mod usage_monitor;
 use commands::execute_slash_command;
 use commands::attach_live_session;
 pub use commands::{perform_session_rename, validate_session_name, MAX_SESSION_NAME_LEN};
+pub(crate) use commands::{reset_to_new_session,};
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
