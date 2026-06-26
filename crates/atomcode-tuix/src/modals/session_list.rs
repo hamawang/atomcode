@@ -40,7 +40,7 @@ const CMD_DELETE_STR: &str = "d";
 const CMD_CLEAR_ALL_STR: &str = "l";
 
 /// Input mode for the session list modal.
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum InputMode {
     /// Normal filter mode — typing filters sessions, Up/Down navigates.
     Normal,
@@ -475,6 +475,7 @@ impl SessionList {
     fn handle_command_key(
         &mut self,
         code: KeyCode,
+        mods: KeyModifiers,
         buf: &mut Buffer,
         state: &mut UiState,
         ctx: &mut LoopCtx,
@@ -488,12 +489,12 @@ impl SessionList {
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
-            KeyCode::Char(CMD_NEW) => {
+            KeyCode::Char(CMD_NEW) if !mods.contains(KeyModifiers::CONTROL) => {
                 // Start a new session (same as `/session` command)
                 reset_to_new_session(ctx, state, renderer);
                 Ok(ModalAction::Close)
             }
-            KeyCode::Char(CMD_RENAME) => {
+            KeyCode::Char(CMD_RENAME) if !mods.contains(KeyModifiers::CONTROL) => {
                 // Start rename editing for selected session
                 let Some(idx) = self.require_selected_session(buf, state, ctx, renderer) else {
                     return Ok(ModalAction::Continue);
@@ -506,7 +507,7 @@ impl SessionList {
                 }
                 Ok(ModalAction::Continue)
             }
-            KeyCode::Char(CMD_DELETE) => {
+            KeyCode::Char(CMD_DELETE) if !mods.contains(KeyModifiers::CONTROL) => {
                 // Delete selected session (with confirmation)
                 let Some(idx) = self.require_selected_session(buf, state, ctx, renderer) else {
                     return Ok(ModalAction::Continue);
@@ -519,7 +520,7 @@ impl SessionList {
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
-            KeyCode::Char(CMD_CLEAR_ALL) => {
+            KeyCode::Char(CMD_CLEAR_ALL) if !mods.contains(KeyModifiers::CONTROL) => {
                 if self.confirm_clear_all {
                     return self.execute_clear_all(ctx, state, renderer);
                 }
@@ -633,7 +634,7 @@ impl Modal for SessionList {
         // Command mode: input frozen, single letters trigger actions.
         // Check BEFORE refresh() so confirm_delete/confirm_clear_all survive.
         if self.mode == InputMode::Command {
-            return self.handle_command_key(code, buf, state, ctx, renderer);
+            return self.handle_command_key(code, mods, buf, state, ctx, renderer);
         }
 
         // Refresh sessions from disk so cross-process rename/delete is visible.
@@ -779,5 +780,239 @@ fn humanize_age(ts: u64) -> String {
         crate::i18n::t(crate::i18n::Msg::SessionTimeHourAgo { n: d / 3600 }).into_owned()
     } else {
         crate::i18n::t(crate::i18n::Msg::SessionTimeDayAgo { n: d / 86400 }).into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(name: &str, msgs: usize) -> SessionMeta {
+        SessionMeta {
+            id: SessionId::from_string(format!("id-{name}")),
+            name: name.to_string(),
+            working_dir: Default::default(),
+            created_at: 0,
+            updated_at: 100,
+            message_count: msgs,
+            file_size: 0,
+        }
+    }
+
+    fn session_list(sessions: Vec<SessionMeta>) -> SessionList {
+        SessionList::open(sessions, None)
+    }
+
+    // ── open ──
+
+    #[test]
+    fn open_with_sessions_selects_first() {
+        let s = session_list(vec![meta("a", 1), meta("b", 2)]);
+        assert_eq!(s.selected, 2);
+        assert_eq!(s.filtered.len(), 2);
+        assert!(s.query.is_empty());
+        assert_eq!(s.mode, InputMode::Normal);
+    }
+
+    #[test]
+    fn open_empty_sessions_uses_blank_row() {
+        let s = session_list(vec![]);
+        assert_eq!(s.selected, 1);
+        assert!(s.filtered.is_empty());
+    }
+
+    // ── recompute_filter / reset_selection ──
+
+    #[test]
+    fn filter_matches_case_insensitive() {
+        let mut s = session_list(vec![meta("Alpha", 1), meta("beta", 2), meta("ALPHA", 3)]);
+        s.query = "alpha".into();
+        s.recompute_filter();
+        assert_eq!(s.filtered.len(), 2);
+        assert_eq!(s.selected, 2);
+    }
+
+    #[test]
+    fn filter_no_match_resets_to_blank() {
+        let mut s = session_list(vec![meta("a", 1), meta("b", 2)]);
+        s.query = "zzz".into();
+        s.recompute_filter();
+        assert!(s.filtered.is_empty());
+        assert_eq!(s.selected, 1);
+    }
+
+    #[test]
+    fn empty_query_shows_all() {
+        let mut s = session_list(vec![meta("a", 1), meta("b", 2)]);
+        s.query = "".into();
+        s.recompute_filter();
+        assert_eq!(s.filtered.len(), 2);
+    }
+
+    // ── up / down ──
+
+    #[test]
+    fn navigation_stays_within_bounds() {
+        let mut s = session_list(vec![meta("a", 1), meta("b", 2), meta("c", 3)]);
+        assert_eq!(s.selected, 2);
+        s.up();
+        assert_eq!(s.selected, 2);
+        s.down();
+        assert_eq!(s.selected, 3);
+        s.down();
+        assert_eq!(s.selected, 4);
+        s.down();
+        assert_eq!(s.selected, 4);
+    }
+
+    #[test]
+    fn navigation_clears_confirmations() {
+        let mut s = session_list(vec![meta("a", 1)]);
+        s.confirm_delete = Some(0);
+        s.confirm_clear_all = true;
+        s.up();
+        assert!(s.confirm_delete.is_none());
+        assert!(!s.confirm_clear_all);
+    }
+
+    #[test]
+    fn navigation_empty_filter_uses_blank_row() {
+        let mut s = session_list(vec![]);
+        assert_eq!(s.selected, 1);
+        s.up();
+        assert_eq!(s.selected, 1);
+        s.down();
+        assert_eq!(s.selected, 1);
+    }
+
+    // ── chosen_session_idx / chosen_id ──
+
+    #[test]
+    fn chosen_returns_session_index() {
+        let s = session_list(vec![meta("a", 1), meta("b", 2)]);
+        assert_eq!(s.chosen_session_idx(), Some(0));
+    }
+
+    #[test]
+    fn chosen_returns_none_on_header_or_blank() {
+        let mut s = session_list(vec![meta("a", 1)]);
+        s.selected = 1;
+        assert!(s.chosen_session_idx().is_none());
+        s.selected = 0;
+        assert!(s.chosen_session_idx().is_none());
+    }
+
+    // ── InputMode ──
+
+    #[test]
+    fn initial_mode_is_normal() {
+        let s = session_list(vec![meta("a", 1)]);
+        assert_eq!(s.mode, InputMode::Normal);
+    }
+
+    #[test]
+    fn enter_command_mode() {
+        let mut s = session_list(vec![meta("a", 1)]);
+        s.mode = InputMode::Command;
+        assert_eq!(s.mode, InputMode::Command);
+    }
+
+    #[test]
+    fn enter_rename_mode_clears_command_mode() {
+        let mut s = session_list(vec![meta("a", 1)]);
+        s.mode = InputMode::Command;
+        s.mode = InputMode::Rename;
+        assert_eq!(s.mode, InputMode::Rename);
+    }
+
+    // ── clear_confirmations ──
+
+    #[test]
+    fn clear_confirmations_resets_both() {
+        let mut s = session_list(vec![meta("a", 1)]);
+        s.confirm_delete = Some(0);
+        s.confirm_clear_all = true;
+        s.clear_confirmations();
+        assert!(s.confirm_delete.is_none());
+        assert!(!s.confirm_clear_all);
+    }
+
+    // ── prompt_delete / prompt_clear_all ──
+
+    #[test]
+    fn prompt_delete_sets_confirm_state() {
+        let mut s = session_list(vec![meta("a", 1)]);
+        s.prompt_delete(0);
+        assert_eq!(s.confirm_delete, Some(0));
+        assert!(!s.confirm_clear_all);
+        assert!(s.status_msg.is_some());
+    }
+
+    #[test]
+    fn prompt_clear_all_sets_confirm_state() {
+        let mut s = session_list(vec![meta("a", 1)]);
+        s.prompt_clear_all();
+        assert!(s.confirm_clear_all);
+        assert!(s.confirm_delete.is_none());
+        assert!(s.status_msg.is_some());
+    }
+
+    // ── rebuild_menu ──
+
+    #[test]
+    fn rebuild_menu_empty_shows_hint() {
+        let mut s = session_list(vec![]);
+        s.rebuild_menu();
+        assert_eq!(s.menu_items.len(), 1);
+        assert!(!s.menu_items[0].0.is_empty());
+    }
+
+    #[test]
+    fn rebuild_menu_no_match_shows_hint() {
+        let mut s = session_list(vec![meta("a", 1)]);
+        s.query = "zzz".into();
+        s.recompute_filter();
+        s.rebuild_menu();
+        assert_eq!(s.menu_items.len(), 1);
+    }
+
+    #[test]
+    fn rebuild_menu_has_header_and_sessions() {
+        let mut s = session_list(vec![meta("a", 1), meta("b", 2)]);
+        s.rebuild_menu();
+        assert_eq!(s.menu_items.len(), 4);
+        assert!(s.menu_items[0].0.is_empty());
+        assert!(!s.menu_items[0].1.is_empty());
+        assert!(s.menu_items[1].0.is_empty());
+        assert!(s.menu_items[1].1.is_empty());
+        assert!(!s.menu_items[2].0.is_empty());
+        assert!(!s.menu_items[3].0.is_empty());
+    }
+
+    #[test]
+    fn active_session_gets_prefix() {
+        let session = meta("current", 5);
+        let id = session.id.clone();
+        let mut s = SessionList::open(vec![meta("other", 1), session], Some(id));
+        s.rebuild_menu();
+        let has_star = s.menu_items.iter().any(|(name, _)| name.starts_with("* "));
+        assert!(has_star, "active session should have '* ' prefix");
+    }
+
+    // ── build_menu_payload ──
+
+    #[test]
+    fn build_menu_payload_selected_zero_when_empty() {
+        let s = session_list(vec![]);
+        let payload = build_menu_payload(&s);
+        assert_eq!(payload.selected, 0);
+    }
+
+    #[test]
+    fn build_menu_payload_selected_matches_when_has_sessions() {
+        let mut s = session_list(vec![meta("a", 1)]);
+        s.rebuild_menu();
+        let payload = build_menu_payload(&s);
+        assert_eq!(payload.selected, 2);
     }
 }
