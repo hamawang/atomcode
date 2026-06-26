@@ -39,6 +39,17 @@ const CMD_RENAME_STR: &str = "r";
 const CMD_DELETE_STR: &str = "d";
 const CMD_CLEAR_ALL_STR: &str = "l";
 
+/// Input mode for the session list modal.
+#[derive(PartialEq)]
+pub enum InputMode {
+    /// Normal filter mode — typing filters sessions, Up/Down navigates.
+    Normal,
+    /// Command mode — single letters trigger actions (n/r/d/l).
+    Command,
+    /// Rename editing — typing edits the session name, Enter confirms.
+    Rename,
+}
+
 pub struct SessionList {
     /// All sessions for the project (including empty ones).
     pub sessions: Vec<SessionMeta>,
@@ -47,6 +58,7 @@ pub struct SessionList {
     /// Indices into `sessions` that match `query` (case-insensitive substring).
     /// Always points to valid `sessions` entries; rebuilt on filter or data change.
     pub filtered: Vec<usize>,
+    /// Index into the displayed menu items (0 = header, 1 = blank separator, 2+ = sessions).
     pub selected: usize,
     /// Index into `sessions` awaiting delete confirmation, or None.
     pub confirm_delete: Option<usize>,
@@ -54,14 +66,12 @@ pub struct SessionList {
     pub confirm_clear_all: bool,
     /// Status message shown in the footer (overwrites previous status).
     pub status_msg: Option<String>,
-    /// Whether we are in rename editing mode.
-    pub rename_editing: bool,
+    /// Current input mode.
+    pub mode: InputMode,
     /// The new name being edited for rename.
     pub rename_buffer: String,
     /// The current active session id (for displaying the * marker).
     pub current_session_id: Option<SessionId>,
-    /// Whether the modal is in command mode (`/` triggered, input frozen).
-    pub command_mode: bool,
     /// Cached menu items — rebuilt on mutation, cloned on draw.
     pub menu_items: Vec<(String, String)>,
 }
@@ -78,10 +88,9 @@ impl SessionList {
             confirm_delete: None,
             confirm_clear_all: false,
             status_msg: None,
-            rename_editing: false,
+            mode: InputMode::Normal,
             rename_buffer: String::new(),
             current_session_id,
-            command_mode: false,
             menu_items: Vec::new(),
         };
         // items = header(0) + blank(1) + sessions(2..)
@@ -158,7 +167,7 @@ impl SessionList {
             let prefix = if is_active { "* " } else { "" };
 
             // If in rename editing mode and this is the selected item, show buffer
-            if self.rename_editing
+            if self.mode == InputMode::Rename
                 && self.selected > 1
                 && self.filtered.get(self.selected - 2) == Some(&session_idx)
             {
@@ -275,6 +284,8 @@ impl SessionList {
                 self.selected = pos + 2;
             }
         }
+        self.clear_confirmations();
+        self.rebuild_menu();
     }
 
     /// Handle rename editing mode — input frozen, Esc/Enter/Backspace/Char
@@ -291,8 +302,9 @@ impl SessionList {
         self.confirm_clear_all = false;
         match code {
             KeyCode::Esc => {
-                self.rename_editing = false;
+                self.mode = InputMode::Normal;
                 self.rename_buffer.clear();
+                self.status_msg = None;
                 self.rebuild_menu();
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
@@ -315,7 +327,7 @@ impl SessionList {
                             ) {
                                 Ok((old_name, new_name)) => {
                                     // Exit edit mode before refresh() so rebuild_menu builds correct items.
-                                    self.rename_editing = false;
+                                    self.mode = InputMode::Normal;
                                     self.rename_buffer.clear();
                                     self.refresh(ctx);
                                     renderer.render(UiLine::CommandOutput(
@@ -419,28 +431,27 @@ impl SessionList {
             }
         }
         reset_to_new_session(ctx, state, renderer);
-        if count > 0 {
-            if fail_count > 0 {
-                renderer.render(UiLine::CommandOutput(
-                    crate::i18n::t(crate::i18n::Msg::SessionClearAllDone {
-                        count: count - fail_count,
-                    })
+        if fail_count > 0 {
+            renderer.render(UiLine::CommandOutput(
+                crate::i18n::t(crate::i18n::Msg::SessionClearAllDone {
+                    count: count - fail_count,
+                })
+                .into_owned(),
+            ));
+            renderer.render(UiLine::Error(
+                crate::i18n::t(crate::i18n::Msg::SessionClearAllFailCount {
+                    count: fail_count,
+                })
+                .into_owned(),
+            ));
+        } else {
+            renderer.render(UiLine::CommandOutput(
+                crate::i18n::t(crate::i18n::Msg::SessionClearAllDone { count })
                     .into_owned(),
-                ));
-                renderer.render(UiLine::Error(
-                    crate::i18n::t(crate::i18n::Msg::SessionClearAllFailCount {
-                        count: fail_count,
-                    })
-                    .into_owned(),
-                ));
-            } else {
-                renderer.render(UiLine::CommandOutput(
-                    crate::i18n::t(crate::i18n::Msg::SessionClearAllDone { count })
-                        .into_owned(),
-                ));
-            }
-            renderer.flush();
+            ));
         }
+        renderer.flush();
+        self.clear_confirmations();
         Ok(ModalAction::Close)
     }
 
@@ -470,8 +481,9 @@ impl SessionList {
     ) -> Result<ModalAction> {
         match code {
             KeyCode::Esc => {
-                self.command_mode = false;
+                self.mode = InputMode::Normal;
                 self.status_msg = None;
+                self.clear_confirmations();
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
@@ -487,8 +499,7 @@ impl SessionList {
                 };
                 if let Some(session) = self.sessions.get(idx) {
                     self.rename_buffer = session.name.clone();
-                    self.rename_editing = true;
-                    self.command_mode = false;
+                    self.mode = InputMode::Rename;
                     self.rebuild_menu();
                     self.draw(buf, state, ctx, renderer);
                 }
@@ -527,10 +538,11 @@ impl SessionList {
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
-            // Enter in command mode: exit back to filter mode (no op)
+            // Enter in command mode: exit back to filter mode
             KeyCode::Enter => {
-                self.command_mode = false;
+                self.mode = InputMode::Normal;
                 self.status_msg = None;
+                self.clear_confirmations();
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
@@ -580,6 +592,7 @@ impl SessionList {
                 ctx.bg_manager
                     .set_foreground_session(ctx.current_session.clone());
                 state.on_turn_complete();
+                self.clear_confirmations();
                 Ok(ModalAction::Close)
             }
             Err(e) => {
@@ -594,6 +607,7 @@ impl SessionList {
                         .into_owned(),
                 ));
                 renderer.flush();
+                self.clear_confirmations();
                 Ok(ModalAction::Close)
             }
         }
@@ -611,7 +625,7 @@ impl Modal for SessionList {
         renderer: &mut dyn Renderer,
     ) -> Result<ModalAction> {
         // Handle rename editing mode — no refresh needed during buffer editing.
-        if self.rename_editing {
+        if self.mode == InputMode::Rename {
             return self.handle_rename_editing(code, mods, buf, state, ctx, renderer);
         }
 
@@ -626,7 +640,7 @@ impl Modal for SessionList {
         }
 
         // Command mode: input frozen, single letters trigger actions
-        if self.command_mode {
+        if self.mode == InputMode::Command {
             return self.handle_command_key(code, buf, state, ctx, renderer);
         }
 
@@ -650,7 +664,7 @@ impl Modal for SessionList {
             }
             // / → enter command mode (always)
             KeyCode::Char(CMD_TRIGGER) if !mods.contains(KeyModifiers::CONTROL) => {
-                self.command_mode = true;
+                self.mode = InputMode::Command;
                 self.status_msg = None;
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
@@ -680,7 +694,7 @@ impl Modal for SessionList {
     fn draw(&self, buf: &Buffer, state: &UiState, ctx: &LoopCtx, renderer: &mut dyn Renderer) {
         let payload = build_menu_payload(self);
         let mut status = build_status(state, ctx);
-        if self.command_mode {
+        if self.mode == InputMode::Command {
             status.session_name =
                 Some(crate::i18n::t(crate::i18n::Msg::SessionCommandMode).into_owned());
         }
