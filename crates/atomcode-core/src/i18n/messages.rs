@@ -230,6 +230,7 @@ pub enum Msg<'a> {
     SessionDeleteConfirm { name: &'a str },
     SessionConfirmDoubleCheck { key: &'a str, name: &'a str, cancel: &'a str },
     SessionDeleteFailed { error: &'a str },
+    SessionSetConversationFailed { error: &'a str },
     SessionNoneSelected,
     SessionRenameEditing { buffer: &'a str },
     SessionClearAllDone { count: usize },
@@ -237,7 +238,14 @@ pub enum Msg<'a> {
     SessionCommandMode,
     SessionEmpty,
     SessionNoMatch { query: &'a str },
-    SessionListHeader,
+    SessionListHeader {
+        cmd: &'a str,
+        new: &'a str,
+        rename: &'a str,
+        delete: &'a str,
+        clear: &'a str,
+        esc: &'a str,
+    },
 
     // ── Dir picker ──
     DirCurrent,

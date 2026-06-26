@@ -322,6 +322,8 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
         }
         Msg::SessionDeleteFailed { error } =>
             format!("删除会话失败：{error}").into(),
+        Msg::SessionSetConversationFailed { error } =>
+            format!("会话已加载，但同步失败：{error}").into(),
         Msg::SessionRenameEditing { buffer } =>
             format!("> {buffer}_  [Enter: 确认, Esc: 取消]").into(),
         Msg::SessionClearAllDone { count } =>
@@ -334,8 +336,8 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
             "（暂无会话）".into(),
         Msg::SessionNoMatch { query } =>
             format!("（没有匹配「{query}」的会话 — Backspace 清除）").into(),
-        Msg::SessionListHeader =>
-            "/=命令  n=新建  r=重命名  d=删除  l=清空  Esc=取消".into(),
+        Msg::SessionListHeader { cmd, new, rename, delete, clear, esc } =>
+            format!("{cmd}=命令  {new}=新建  {rename}=重命名  {delete}=删除  {clear}=清空  {esc}=取消").into(),
 
         // ── 目录选择器 ──
         Msg::DirCurrent => "当前".into(),

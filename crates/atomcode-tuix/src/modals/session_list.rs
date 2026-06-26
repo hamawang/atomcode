@@ -7,15 +7,37 @@
 //   n = new session, r = rename, d = delete (two-press), l = clear all
 // Esc cancels.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use anyhow::Result;
 use atomcode_core::agent::AgentCommand;
 use atomcode_core::session::{SessionId, SessionMeta};
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::{Modal, ModalAction};
-use crate::event_loop::{build_status, perform_session_rename, Buffer, LoopCtx};
+use crate::event_loop::{build_status, perform_session_rename, reset_to_new_session, Buffer, LoopCtx};
 use crate::render::{MenuKind, MenuPayload, Renderer, UiLine};
 use crate::state::UiState;
+
+// ── Command-mode key bindings (single source of truth) ──
+/// Trigger to enter command mode
+const CMD_TRIGGER: char = '/';
+/// Start a new session
+const CMD_NEW: char = 'n';
+/// Rename selected session
+const CMD_RENAME: char = 'r';
+/// Delete selected session (two-press)
+const CMD_DELETE: char = 'd';
+/// Clear all sessions (two-press)
+const CMD_CLEAR_ALL: char = 'l';
+/// Key to cancel / escape
+const CMD_CANCEL: &str = "Esc";
+/// String equivalents for i18n parameters (must match the char constants above).
+const CMD_TRIGGER_STR: &str = "/";
+const CMD_NEW_STR: &str = "n";
+const CMD_RENAME_STR: &str = "r";
+const CMD_DELETE_STR: &str = "d";
+const CMD_CLEAR_ALL_STR: &str = "l";
 
 pub struct SessionList {
     /// All sessions for the project (including empty ones).
@@ -23,8 +45,8 @@ pub struct SessionList {
     /// User-typed filter text. Empty string = show all.
     pub query: String,
     /// Indices into `sessions` that match `query` (case-insensitive substring).
+    /// Always points to valid `sessions` entries; rebuilt on filter or data change.
     pub filtered: Vec<usize>,
-    /// Index into the displayed menu items (0 = header, 1 = blank separator, 2+ = sessions).
     pub selected: usize,
     /// Index into `sessions` awaiting delete confirmation, or None.
     pub confirm_delete: Option<usize>,
@@ -36,7 +58,7 @@ pub struct SessionList {
     pub rename_editing: bool,
     /// The new name being edited for rename.
     pub rename_buffer: String,
-    /// The current active session id (for displaying the ▶ marker).
+    /// The current active session id (for displaying the * marker).
     pub current_session_id: Option<SessionId>,
     /// Whether the modal is in command mode (`/` triggered, input frozen).
     pub command_mode: bool,
@@ -68,16 +90,14 @@ impl SessionList {
         slf
     }
 
-    /// Re-filter the session list against `query` and rebuild cached menu items.
-    pub fn update_filter(&mut self) {
+    /// Recompute `filtered` indices from `query` and reset selection.
+    fn recompute_filter(&mut self) {
         let q = self.query.to_lowercase();
         let len = self.sessions.len();
         self.filtered = (0..len)
             .filter(|&i| q.is_empty() || self.sessions[i].name.to_lowercase().contains(&q))
             .collect();
-        // items = header(0) + blank(1) + sessions(2..)
         self.reset_selection();
-        self.rebuild_menu();
     }
 
     /// Reset the selection to the first session or blank separator if empty.
@@ -114,7 +134,15 @@ impl SessionList {
         // Shortcut-hint header row (index 0) — right-aligned via empty name + desc
         items.push((
             String::new(),
-            crate::i18n::t(crate::i18n::Msg::SessionListHeader).into_owned(),
+            crate::i18n::t(crate::i18n::Msg::SessionListHeader {
+                cmd: CMD_TRIGGER_STR,
+                new: CMD_NEW_STR,
+                rename: CMD_RENAME_STR,
+                delete: CMD_DELETE_STR,
+                clear: CMD_CLEAR_ALL_STR,
+                esc: CMD_CANCEL,
+            })
+            .into_owned(),
         ));
         // Blank separator row (index 1)
         items.push((String::new(), String::new()));
@@ -126,12 +154,10 @@ impl SessionList {
             });
             let desc = format!("{} · {}", msgs, humanize_age(s.updated_at));
 
-            // Show ▶ prefix for the current active session
             let is_active = self.current_session_id.as_ref().is_some_and(|id| id == &s.id);
-            let prefix = if is_active { "▶ " } else { "" };
+            let prefix = if is_active { "* " } else { "" };
 
             // If in rename editing mode and this is the selected item, show buffer
-            // `self.selected` is menu-item index — subtract 2 to get filtered index (header+blank).
             if self.rename_editing
                 && self.selected > 1
                 && self.filtered.get(self.selected - 2) == Some(&session_idx)
@@ -163,8 +189,7 @@ impl SessionList {
         if self.selected > 2 {
             self.selected -= 1;
         }
-        self.confirm_delete = None;
-        self.confirm_clear_all = false;
+        self.clear_confirmations();
     }
 
     /// Move selection down one item, cancel any pending confirmation.
@@ -178,8 +203,22 @@ impl SessionList {
         if self.selected < max {
             self.selected += 1;
         }
+        self.clear_confirmations();
+    }
+
+    /// Cancel any pending delete / clear-all confirmation.
+    fn clear_confirmations(&mut self) {
         self.confirm_delete = None;
         self.confirm_clear_all = false;
+    }
+
+    /// Rebuild filtered menu and redraw after a filter query change.
+    fn apply_filter(&mut self, buf: &Buffer, state: &UiState, ctx: &LoopCtx, renderer: &mut dyn Renderer) {
+        self.recompute_filter();
+        self.rebuild_menu();
+        self.clear_confirmations();
+        self.status_msg = None;
+        self.draw(buf, state, ctx, renderer);
     }
 
     /// Returns the `sessions` index corresponding to the current menu selection,
@@ -197,6 +236,25 @@ impl SessionList {
         self.sessions.get(i).map(|s| s.id.clone())
     }
 
+    /// If a session is selected, returns its `sessions` index.
+    /// Otherwise sets a "none selected" status message, redraws, and returns `None`.
+    fn require_selected_session(
+        &mut self,
+        buf: &Buffer,
+        state: &UiState,
+        ctx: &LoopCtx,
+        renderer: &mut dyn Renderer,
+    ) -> Option<usize> {
+        let Some(idx) = self.chosen_session_idx() else {
+            self.status_msg = Some(
+                crate::i18n::t(crate::i18n::Msg::SessionNoneSelected).into_owned(),
+            );
+            self.draw(buf, state, ctx, renderer);
+            return None;
+        };
+        Some(idx)
+    }
+
     /// Refresh `sessions` from disk so another process's rename/delete is visible.
     /// Preserves the current selection by session ID.
     fn refresh(&mut self, ctx: &LoopCtx) {
@@ -206,7 +264,7 @@ impl SessionList {
         if let Ok(fresh) = ctx.session_manager.list() {
             self.sessions = fresh;
         }
-        self.update_filter();
+        self.recompute_filter();
         // Re-target the selection to the previously selected session (if still present).
         if let Some(ref pid) = prev_id {
             if let Some(pos) = self
@@ -240,60 +298,42 @@ impl SessionList {
                 Ok(ModalAction::Continue)
             }
             KeyCode::Enter => {
-                let renamed = 'inner: {
-                    let Some(idx) = self.chosen_session_idx() else {
-                        break 'inner false;
-                    };
-                    let Some(session_meta) = self.sessions.get(idx) else {
-                        break 'inner false;
-                    };
-                    let id = session_meta.id.clone();
-                    // Reject name `/` exactly (conflicts with command-mode `/` key)
-                    if self.rename_buffer.trim() == "/" {
-                        self.status_msg = Some(
-                            crate::i18n::t(crate::i18n::Msg::SessionNameControlChars)
-                                .into_owned(),
-                        );
-                        break 'inner false;
-                    }
-                    match perform_session_rename(
-                        &ctx.session_manager,
-                        &id,
-                        &self.rename_buffer,
-                    ) {
-                        Ok((old_name, new_name)) => {
-                            if let Some(s) = self.sessions.get_mut(idx) {
-                                s.name = new_name.clone();
+                if let Some(idx) = self.chosen_session_idx() {
+                    if let Some(session_meta) = self.sessions.get(idx) {
+                        let id = session_meta.id.clone();
+                        // Reject name `/` exactly (conflicts with command-mode `/` key)
+                        if self.rename_buffer.trim() == "/" {
+                            self.status_msg = Some(
+                                crate::i18n::t(crate::i18n::Msg::SessionNameControlChars)
+                                    .into_owned(),
+                            );
+                        } else {
+                            match perform_session_rename(
+                                &ctx.session_manager,
+                                &id,
+                                &self.rename_buffer,
+                            ) {
+                                Ok((old_name, new_name)) => {
+                                    // Exit edit mode before refresh() so rebuild_menu builds correct items.
+                                    self.rename_editing = false;
+                                    self.rename_buffer.clear();
+                                    self.refresh(ctx);
+                                    renderer.render(UiLine::CommandOutput(
+                                        crate::i18n::t(crate::i18n::Msg::SessionRenamed {
+                                            old: &old_name,
+                                            new: &new_name,
+                                        })
+                                        .into_owned(),
+                                    ));
+                                    renderer.flush();
+                                }
+                                Err(err) => {
+                                    self.refresh(ctx);
+                                    self.status_msg = Some(err);
+                                }
                             }
-                            let prev_id = id.clone();
-                            self.update_filter();
-                            // selected was reset by update_filter; re-target the
-                            // renamed session in menu-item space (+2 for header+blank).
-                            self.selected = self
-                                .filtered
-                                .iter()
-                                .position(|&fi| self.sessions.get(fi).map(|s| &s.id) == Some(&prev_id))
-                                .map(|p| p + 2)
-                                .unwrap_or(2);
-                            renderer.render(UiLine::CommandOutput(
-                                crate::i18n::t(crate::i18n::Msg::SessionRenamed {
-                                    old: &old_name,
-                                    new: &new_name,
-                                })
-                                .into_owned(),
-                            ));
-                            renderer.flush();
-                            true
-                        }
-                        Err(err) => {
-                            self.status_msg = Some(err);
-                            false
                         }
                     }
-                };
-                if renamed {
-                    self.rename_editing = false;
-                    self.rename_buffer.clear();
                 }
                 self.rebuild_menu();
                 self.draw(buf, state, ctx, renderer);
@@ -318,6 +358,107 @@ impl SessionList {
         }
     }
 
+    /// Execute the confirmed delete for a session, refresh state, and set status.
+    fn execute_delete(&mut self, idx: usize, ctx: &mut LoopCtx) {
+        if let Some(session) = self.sessions.get(idx) {
+            let id = session.id.clone();
+            let name = session.name.clone();
+            match ctx.session_manager.delete(&id) {
+                Ok(()) => {
+                    self.refresh(ctx);
+                    self.confirm_delete = None;
+                    self.status_msg = Some(
+                        crate::i18n::t(crate::i18n::Msg::SessionDeleted { name: &name })
+                            .into_owned(),
+                    );
+                }
+                Err(e) => {
+                    self.refresh(ctx);
+                    self.confirm_delete = None;
+                    self.status_msg = Some(
+                        crate::i18n::t(crate::i18n::Msg::SessionDeleteFailed {
+                            error: &e.to_string(),
+                        })
+                        .into_owned(),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Show the first-press delete confirmation message.
+    fn prompt_delete(&mut self, idx: usize) {
+        self.confirm_delete = Some(idx);
+        self.confirm_clear_all = false;
+        if let Some(session) = self.sessions.get(idx) {
+            let delete_key = String::from(CMD_DELETE);
+            self.status_msg = Some(
+                crate::i18n::t(crate::i18n::Msg::SessionConfirmDoubleCheck {
+                    key: &delete_key,
+                    name: &session.name,
+                    cancel: CMD_CANCEL,
+                })
+                .into_owned(),
+            );
+        }
+    }
+
+    /// Execute the confirmed clear-all: delete every session, reset state, render feedback.
+    fn execute_clear_all(
+        &mut self,
+        ctx: &mut LoopCtx,
+        state: &mut UiState,
+        renderer: &mut dyn Renderer,
+    ) -> Result<ModalAction> {
+        let ids: Vec<SessionId> = self.sessions.iter().map(|s| s.id.clone()).collect();
+        let count = ids.len();
+        let mut fail_count = 0;
+        for id in &ids {
+            if ctx.session_manager.delete(id).is_err() {
+                fail_count += 1;
+            }
+        }
+        reset_to_new_session(ctx, state, renderer);
+        if count > 0 {
+            if fail_count > 0 {
+                renderer.render(UiLine::CommandOutput(
+                    crate::i18n::t(crate::i18n::Msg::SessionClearAllDone {
+                        count: count - fail_count,
+                    })
+                    .into_owned(),
+                ));
+                renderer.render(UiLine::Error(
+                    crate::i18n::t(crate::i18n::Msg::SessionClearAllFailCount {
+                        count: fail_count,
+                    })
+                    .into_owned(),
+                ));
+            } else {
+                renderer.render(UiLine::CommandOutput(
+                    crate::i18n::t(crate::i18n::Msg::SessionClearAllDone { count })
+                        .into_owned(),
+                ));
+            }
+            renderer.flush();
+        }
+        Ok(ModalAction::Close)
+    }
+
+    /// Show the first-press clear-all confirmation message.
+    fn prompt_clear_all(&mut self) {
+        self.confirm_clear_all = true;
+        self.confirm_delete = None;
+        let clear_key = String::from(CMD_CLEAR_ALL);
+        self.status_msg = Some(
+            crate::i18n::t(crate::i18n::Msg::SessionConfirmDoubleCheck {
+                key: &clear_key,
+                name: "",
+                cancel: CMD_CANCEL,
+            })
+            .into_owned(),
+        );
+    }
+
     /// Command mode: input frozen, single letters trigger actions (Esc/n/r/d/l/Up/Down).
     fn handle_command_key(
         &mut self,
@@ -334,18 +475,14 @@ impl SessionList {
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
-            KeyCode::Char('n') => {
-                // Start a new session (same as the `/session` CLI command)
-                crate::event_loop::commands::reset_to_new_session(ctx, state, renderer);
+            KeyCode::Char(CMD_NEW) => {
+                // Start a new session (same as `/session` command)
+                reset_to_new_session(ctx, state, renderer);
                 Ok(ModalAction::Close)
             }
-            KeyCode::Char('r') => {
+            KeyCode::Char(CMD_RENAME) => {
                 // Start rename editing for selected session
-                let Some(idx) = self.chosen_session_idx() else {
-                    self.status_msg = Some(
-                        crate::i18n::t(crate::i18n::Msg::SessionNoneSelected).into_owned(),
-                    );
-                    self.draw(buf, state, ctx, renderer);
+                let Some(idx) = self.require_selected_session(buf, state, ctx, renderer) else {
                     return Ok(ModalAction::Continue);
                 };
                 if let Some(session) = self.sessions.get(idx) {
@@ -357,125 +494,26 @@ impl SessionList {
                 }
                 Ok(ModalAction::Continue)
             }
-            KeyCode::Char('d') => {
+            KeyCode::Char(CMD_DELETE) => {
                 // Delete selected session (with confirmation)
-                let Some(idx) = self.chosen_session_idx() else {
-                    self.status_msg = Some(
-                        crate::i18n::t(crate::i18n::Msg::SessionNoneSelected).into_owned(),
-                    );
-                    self.draw(buf, state, ctx, renderer);
+                let Some(idx) = self.require_selected_session(buf, state, ctx, renderer) else {
                     return Ok(ModalAction::Continue);
                 };
                 if self.confirm_delete == Some(idx) {
-                    // Second press: confirm delete
-                    if let Some(session) = self.sessions.get(idx) {
-                        let id = session.id.clone();
-                        match ctx.session_manager.delete(&id) {
-                            Ok(()) => {
-                                let name = session.name.clone();
-                                self.sessions.remove(idx);
-                                self.confirm_delete = None;
-                                self.update_filter();
-                                // If filtered is empty after deletion, move to blank row
-                                if self.filtered.is_empty() {
-                                    self.selected = 1;
-                                } else {
-                                    self.selected = self
-                                        .filtered
-                                        .iter()
-                                        .position(|&fi| fi >= idx)
-                                        .map(|p| p + 2)
-                                        .unwrap_or(2)
-                                        .clamp(2, self.filtered.len() + 1);
-                                }
-                                self.status_msg = Some(
-                                    crate::i18n::t(crate::i18n::Msg::SessionDeleted {
-                                        name: &name,
-                                    })
-                                    .into_owned(),
-                                );
-                            }
-                            Err(e) => {
-                                self.confirm_delete = None;
-                                self.status_msg = Some(
-                                    crate::i18n::t(crate::i18n::Msg::SessionDeleteFailed {
-                                        error: &e.to_string(),
-                                    })
-                                    .into_owned(),
-                                );
-                            }
-                        }
-                    }
+                    self.execute_delete(idx, ctx);
                 } else {
-                    // First press: ask for confirmation
-                    self.confirm_delete = Some(idx);
-                    self.confirm_clear_all = false;
-                    if let Some(session) = self.sessions.get(idx) {
-                        self.status_msg = Some(
-                            crate::i18n::t(crate::i18n::Msg::SessionConfirmDoubleCheck {
-                                key: "d",
-                                name: &session.name,
-                                cancel: "Esc",
-                            })
-                            .into_owned(),
-                        );
-                    }
+                    self.prompt_delete(idx);
                 }
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
-            KeyCode::Char('l') => {
-                // Delete ALL sessions then create a new one
+            KeyCode::Char(CMD_CLEAR_ALL) => {
                 if self.confirm_clear_all {
-                    // Second press: confirm delete all
-                    let ids: Vec<SessionId> =
-                        self.sessions.iter().map(|s| s.id.clone()).collect();
-                    let count = ids.len();
-                    let mut fail_count = 0;
-                    for id in &ids {
-                        if ctx.session_manager.delete(id).is_err() {
-                            fail_count += 1;
-                        }
-                    }
-                    crate::event_loop::commands::reset_to_new_session(ctx, state, renderer);
-                    if count > 0 {
-                        if fail_count > 0 {
-                            renderer.render(UiLine::CommandOutput(
-                                crate::i18n::t(crate::i18n::Msg::SessionClearAllDone {
-                                    count: count - fail_count,
-                                })
-                                .into_owned(),
-                            ));
-                            renderer.render(UiLine::Error(
-                                crate::i18n::t(crate::i18n::Msg::SessionClearAllFailCount {
-                                    count: fail_count,
-                                })
-                                .into_owned(),
-                            ));
-                        } else {
-                            renderer.render(UiLine::CommandOutput(
-                                crate::i18n::t(crate::i18n::Msg::SessionClearAllDone { count })
-                                    .into_owned(),
-                            ));
-                        }
-                        renderer.flush();
-                    }
-                    Ok(ModalAction::Close)
-                } else {
-                    // First press: ask for confirmation
-                    self.confirm_clear_all = true;
-                    self.confirm_delete = None;
-                    self.status_msg = Some(
-                        crate::i18n::t(crate::i18n::Msg::SessionConfirmDoubleCheck {
-                            key: "l",
-                            name: "",
-                            cancel: "Esc",
-                        })
-                        .into_owned(),
-                    );
-                    self.draw(buf, state, ctx, renderer);
-                    Ok(ModalAction::Continue)
+                    return self.execute_clear_all(ctx, state, renderer);
                 }
+                self.prompt_clear_all();
+                self.draw(buf, state, ctx, renderer);
+                Ok(ModalAction::Continue)
             }
             KeyCode::Up => {
                 self.up();
@@ -489,8 +527,14 @@ impl SessionList {
                 self.draw(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
+            // Enter in command mode: exit back to filter mode (no op)
+            KeyCode::Enter => {
+                self.command_mode = false;
+                self.status_msg = None;
+                self.draw(buf, state, ctx, renderer);
+                Ok(ModalAction::Continue)
+            }
             _ => {
-                // Other keys ignored in command mode
                 Ok(ModalAction::Continue)
             }
         }
@@ -518,16 +562,19 @@ impl SessionList {
             Ok(session) => {
                 ctx.current_session_id = Some(id);
                 crate::modals::session_picker::replay_session(renderer, &session, true);
-                ctx.agent
-                    .cmd_tx
-                    .send(AgentCommand::SetConversation(
-                        session.to_conversation_snapshot(),
-                    ))
-                    .unwrap_or_else(|e| {
-                        // Agent channel closed (shutdown / restart). Session is still loaded
-                        // locally; the agent will sync on its next cycle.
-                        eprintln!("[session_list] failed to send SetConversation: {e}");
-                    });
+                if let Err(e) = ctx.agent.cmd_tx.send(AgentCommand::SetConversation(
+                    session.to_conversation_snapshot(),
+                )) {
+                    // Agent channel closed (shutdown / restart). Session is still loaded
+                    // locally; the agent will sync on its next cycle.
+                    renderer.render(UiLine::Error(
+                        crate::i18n::t(crate::i18n::Msg::SessionSetConversationFailed {
+                            error: &e.to_string(),
+                        })
+                        .into_owned(),
+                    ));
+                    renderer.flush();
+                }
                 crate::event_loop::commands::bind_telemetry_to_session(ctx, &session);
                 ctx.current_session = session;
                 ctx.bg_manager
@@ -569,7 +616,14 @@ impl Modal for SessionList {
         }
 
         // Refresh sessions from disk so cross-process rename/delete is visible.
-        self.refresh(ctx);
+        // Skip when the key will close the modal (no point reading disk before closing).
+        let is_close_esc = code == KeyCode::Esc
+            && self.confirm_delete.is_none()
+            && !self.confirm_clear_all;
+        let stays_open = code != KeyCode::Enter && !is_close_esc;
+        if stays_open {
+            self.refresh(ctx);
+        }
 
         // Command mode: input frozen, single letters trigger actions
         if self.command_mode {
@@ -591,15 +645,11 @@ impl Modal for SessionList {
             }
             KeyCode::Backspace => {
                 self.query.pop();
-                self.update_filter();
-                self.confirm_delete = None;
-                self.confirm_clear_all = false;
-                self.status_msg = None;
-                self.draw(buf, state, ctx, renderer);
+                self.apply_filter(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
             // / → enter command mode (always)
-            KeyCode::Char('/') if !mods.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char(CMD_TRIGGER) if !mods.contains(KeyModifiers::CONTROL) => {
                 self.command_mode = true;
                 self.status_msg = None;
                 self.draw(buf, state, ctx, renderer);
@@ -608,11 +658,7 @@ impl Modal for SessionList {
             // Plain chars (no Ctrl) → filter input only
             KeyCode::Char(c) if !mods.contains(KeyModifiers::CONTROL) => {
                 self.query.push(c);
-                self.update_filter();
-                self.confirm_delete = None;
-                self.confirm_clear_all = false;
-                self.status_msg = None;
-                self.draw(buf, state, ctx, renderer);
+                self.apply_filter(buf, state, ctx, renderer);
                 Ok(ModalAction::Continue)
             }
             KeyCode::Enter => self.load_selected_session(state, ctx, renderer),
@@ -639,7 +685,7 @@ impl Modal for SessionList {
                 Some(crate::i18n::t(crate::i18n::Msg::SessionCommandMode).into_owned());
         }
         if let Some(msg) = &self.status_msg {
-            // Dangerous operations (delete / clear all) use Warning → red text
+            // Warning for confirmation states
             let severity = if self.confirm_delete.is_some() || self.confirm_clear_all {
                 crate::render::HintSeverity::Warning
             } else {
@@ -674,7 +720,6 @@ fn build_menu_payload(p: &SessionList) -> MenuPayload {
 }
 
 fn humanize_age(ts: u64) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())

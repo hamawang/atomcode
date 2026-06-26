@@ -332,6 +332,8 @@ pub(super) fn en(msg: Msg<'_>) -> Cow<'static, str> {
         }
         Msg::SessionDeleteFailed { error } =>
             format!("Failed to delete session: {error}").into(),
+        Msg::SessionSetConversationFailed { error } =>
+            format!("Session loaded, but failed to sync: {error}").into(),
         Msg::SessionRenameEditing { buffer } =>
             format!("> {buffer}_  [Enter: confirm, Esc: cancel]").into(),
         Msg::SessionClearAllDone { count } =>
@@ -344,8 +346,8 @@ pub(super) fn en(msg: Msg<'_>) -> Cow<'static, str> {
             "(no sessions in this project yet)".into(),
         Msg::SessionNoMatch { query } =>
             format!("(no sessions match \"{query}\" — Backspace to clear)").into(),
-        Msg::SessionListHeader =>
-            "/=Cmd  n=New  r=Rename  d=Delete  l=Clear  Esc=Cancel".into(),
+        Msg::SessionListHeader { cmd, new, rename, delete, clear, esc } =>
+            format!("{cmd}=Cmd  {new}=New  {rename}=Rename  {delete}=Delete  {clear}=Clear  {esc}=Cancel").into(),
 
         // ── Dir picker ──
         Msg::DirCurrent => "current".into(),
