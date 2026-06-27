@@ -198,10 +198,42 @@ impl HttpClient {
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
 
-        let body = response
-            .text()
+        // Cap the response body before reqwest buffers it into a String. A
+        // malicious or misconfigured MCP "Streamable HTTP" server could otherwise
+        // return an arbitrarily large body and force the client to materialise
+        // all of it, causing OOM. 16 MiB is well above any realistic MCP
+        // response (tool listings, tool results, prompts). See issue #752.
+        const MAX_MCP_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
+        if let Some(len) = response
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<usize>().ok())
+        {
+            if len > MAX_MCP_HTTP_BODY_BYTES {
+                bail!(
+                    "MCP HTTP response from {} too large: Content-Length={} exceeds limit {} (issue #752)",
+                    self.server_name,
+                    len,
+                    MAX_MCP_HTTP_BODY_BYTES
+                );
+            }
+        }
+        // Limit the bytes copied off the wire as a defense in depth for chunked
+        // transfers (no Content-Length) and for servers that lie about length.
+        let limited = response
+            .bytes()
             .await
             .with_context(|| format!("Failed to read MCP HTTP body from {}", self.server_name))?;
+        if limited.len() > MAX_MCP_HTTP_BODY_BYTES {
+            bail!(
+                "MCP HTTP response from {} too large: received {} bytes exceeds limit {} (issue #752)",
+                self.server_name,
+                limited.len(),
+                MAX_MCP_HTTP_BODY_BYTES
+            );
+        }
+        let body = String::from_utf8_lossy(&limited).into_owned();
 
         let result: super::types::JsonRpcResponse = if content_type.contains("text/event-stream") {
             parse_sse_jsonrpc(&body, id).with_context(|| {
