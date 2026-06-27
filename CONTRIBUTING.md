@@ -115,9 +115,9 @@ atomcode/
 
 | Prefix | Purpose |
 |--------|---------|
-| eat/ | New feature |
-| ix/ | Bug fix |
-| efactor/ | Code refactoring (no behavior change) |
+| feat/ | New feature |
+| fix/ | Bug fix |
+| refactor/ | Code refactoring (no behavior change) |
 | docs/ | Documentation only |
 | chore/ | Build, CI, tooling changes |
 
@@ -147,7 +147,7 @@ Keep the subject line under 72 characters. Use the body for additional context w
 
 - Run cargo fmt before committing.
 - Run cargo clippy and fix all warnings.
-- Use nyhow for error handling (no unwrap() in production code).
+- Use anyhow for error handling (no unwrap() in production code).
 - Prefer #[serde(default)] for additive schema changes.
 - All new kernel additions must be additive (no breaking variant/field changes).
 
