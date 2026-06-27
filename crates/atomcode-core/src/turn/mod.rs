@@ -5,6 +5,7 @@ pub mod log;
 pub mod loop_guard;
 pub mod permission;
 pub mod runner;
+pub mod stagnation;
 
 #[cfg(test)]
 mod tests;
