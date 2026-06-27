@@ -1677,8 +1677,10 @@ fn extract_path_hint(partial_json: &str) -> Option<String> {
             let full_path = &rest[..end];
             if !full_path.is_empty() {
                 // Return just the filename or last 2 path components
-                let short = std::path::Path::new(full_path).file_name().and_then(|n| n.to_str()).unwrap_or(full_path).to_string();
-                let display = short;
+                let p = std::path::Path::new(full_path);
+                let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or(full_path);
+                let dir = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str());
+                let display = match dir { Some(d) => format!("{}/{}", d, fname), None => fname.to_string() };
                 return Some(display);
             }
         }
