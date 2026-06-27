@@ -2719,7 +2719,15 @@ impl AgentLoop {
                                     let _ = event_tx.send(AgentEvent::ToolCallResult {
                                         call_id, name, output, success, duration,
                                     });
-                                }
+需要在两处同步添加 `session_file_changes` 追踪逻辑：
+
+1. 在析构块（第 2493–2518 行）中添加 `let session_file_changes = &mut self.session_file_changes;`
+2. 在内联 `ToolCallResult` 处理器（第 2657–2722 行）中：
+   - 对 "Edited" 匹配：在 `files_edited_this_turn.push(file)` 旁添加 `record_session_change(file, "modified")` 等效逻辑
+   - 对 "Wrote/Overwrote/Created new file" 匹配：增加 `op_kind` 判断并调用 `record_session_change`
+   - 在 `track_tool_modified_files` 调用后：添加 `before..` 范围的同步循环
+
+为避免代码重复，可考虑提取一个辅助方法（如 `track_session_file_change`）供两边共用，或重构使内联版本能委托给 `forward_turn_event`。
                                 TurnEvent::TokenUsage { prompt_tokens, completion_tokens, total_tokens: _, cached_tokens } => {
                                     datalog.log_token_usage(prompt_tokens, completion_tokens, cached_tokens);
                                     if cached_tokens > 0 {
