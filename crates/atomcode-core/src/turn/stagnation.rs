@@ -45,8 +45,13 @@ const IGNORED_METADATA_KEYS: &[&str] = &[
 
 /// Check whether a single tool execution made forward progress.
 ///
-/// Returns `true` if this execution is novel (genuine forward progress),
-/// `false` if it's a repeat of something already seen (stagnation).
+/// Returns `true` if this execution is novel (genuine forward progress) or
+/// represents a tool error. `false` only when the output is a repeat of
+/// previously-seen content (stagnation).
+///
+/// **Error handling**: errors return `true` — they are legitimate events, not
+/// stagnation loops. Callers should filter/preprocess tool errors **before**
+/// invoking this function if they want to exclude errors from progress tracking.
 ///
 /// The `signatures` set is updated **in-place**: when the execution counts
 /// as progress a new signature is inserted; otherwise the set is left
@@ -59,14 +64,18 @@ pub fn execution_made_progress(
     metadata: Option<&std::collections::HashMap<String, serde_json::Value>>,
     signatures: &mut HashSet<String>,
 ) -> bool {
-    // Error results never count as progress (and also shouldn't trigger
-    // stagnation warnings — errors are legitimate events, not loops).
-    if result_content.is_empty()
-        || result_content.starts_with("[error:")
+    // Errors are legitimate events, not stagnation — return `true` so
+    // callers don't mistake a tool error for a loop. Callers should filter
+    // out tool errors *before* calling this if they want error-free progress
+    // tracking. Empty results, however, are treated as no-progress.
+    if result_content.is_empty() {
+        return false;
+    }
+    if result_content.starts_with("[error:")
         || result_content.starts_with("[Error:")
         || result_content.starts_with("Error: ")
     {
-        return false;
+        return true;
     }
 
     let tool_args = if MUTATING_PROGRESS_TOOLS.contains(&tool_name) {
@@ -159,21 +168,30 @@ mod tests {
     }
 
     #[test]
-    fn error_content_is_not_progress() {
+    fn error_results_are_not_stagnation() {
         let mut sigs = HashSet::new();
         let args = serde_json::json!({});
         let progress =
             execution_made_progress("read", &args, "[error: file not found]", None, &mut sigs);
-        assert!(!progress, "error content cannot be progress");
+        assert!(progress, "errors are legitimate events, not stagnation");
     }
 
     #[test]
-    fn error_capital_e_format_is_not_progress() {
+    fn error_capital_e_format_is_not_stagnation() {
         let mut sigs = HashSet::new();
         let args = serde_json::json!({});
         let progress =
             execution_made_progress("read", &args, "Error: unknown tool 'foo'", None, &mut sigs);
-        assert!(!progress, "'Error: ' format cannot be progress");
+        assert!(progress, "'Error: ' format is not stagnation");
+    }
+
+    #[test]
+    fn bracket_error_format_is_not_stagnation() {
+        let mut sigs = HashSet::new();
+        let args = serde_json::json!({});
+        let progress =
+            execution_made_progress("read", &args, "[Error: something went wrong]", None, &mut sigs);
+        assert!(progress, "'[Error: ' format is not stagnation");
     }
 
     #[test]
