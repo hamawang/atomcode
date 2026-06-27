@@ -621,6 +621,14 @@ const SIGTERM: i32 = 15;
 #[cfg(not(target_os = "windows"))]
 const SIGKILL: i32 = 9;
 
+/// Check whether a shell program is cmd.exe (by basename, so full paths like
+/// `C:\Windows\System32\cmd.exe` are handled correctly).
+fn is_cmd_shell(shell_program: &str) -> bool {
+    let lower = shell_program.to_lowercase();
+    let base = lower.rsplit(|c: char| c == '/' || c == '\\').next().unwrap_or(&lower);
+    base == "cmd.exe" || base == "cmd"
+}
+
 /// Generate a unique log path under `~/.atomcode/background/` (falling back to
 /// the system temp dir when no home is set) and ensure the directory exists.
 fn background_log_path() -> Result<std::path::PathBuf> {
@@ -673,8 +681,7 @@ async fn bash_execute_background(
         // own process group, outlives the parent — the Windows analogue of setsid.
         let mut cmd = Command::new(shell_program);
         cmd.arg(shell_flag);
-        let is_cmd = shell_program.eq_ignore_ascii_case("cmd.exe")
-            || shell_program.eq_ignore_ascii_case("cmd");
+        let is_cmd = is_cmd_shell(shell_program);
         if is_cmd {
             cmd.as_std_mut().raw_arg(command);
         } else {
@@ -792,8 +799,7 @@ pub(crate) async fn run_shell(
         cmd.arg(shell_flag);
         // cmd.exe's /C mangles quotes — raw_arg passes the command string
         // verbatim. Other shells (pwsh -Command) handle quoting normally.
-        let is_cmd = shell_program.eq_ignore_ascii_case("cmd.exe")
-            || shell_program.eq_ignore_ascii_case("cmd");
+        let is_cmd = is_cmd_shell(shell_program);
         if is_cmd {
             cmd.as_std_mut().raw_arg(command);
         } else {
