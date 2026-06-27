@@ -2219,3 +2219,67 @@ async fn sub_agent_pool_one_failure_doesnt_affect_others() {
     assert_eq!(succeeded, 1, "exactly one task should succeed");
     assert_eq!(failed, 1, "exactly one task should fail");
 }
+
+
+#[test]
+fn test_windows_path_edge_cases() {
+    // Edge case 1: Root path (Unix)
+    let path = "/";
+    let short = std::path::Path::new(path)
+        .file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    assert!(!short.contains('/'), "Root path should not contain separator");
+
+    // Edge case 2: Root path (Windows)
+    let path = r"C:\";
+    let short = std::path::Path::new(path)
+        .file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    assert!(!short.contains('\\'), "Windows root should not have backslash");
+
+    // Edge case 3: Current directory
+    let path = ".";
+    let short = std::path::Path::new(path)
+        .file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    assert_eq!(short, ".", "Current dir should remain as-is");
+
+    // Edge case 4: Parent directory
+    let path = "..";
+    let short = std::path::Path::new(path)
+        .file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    assert_eq!(short, "..", "Parent dir should remain as-is");
+
+    // Edge case 5: Relative path with parent
+    let path = "../parent/child/file.rs";
+    let short = std::path::Path::new(path)
+        .file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    assert_eq!(short, "file.rs", "Should extract filename from relative path");
+
+    // Edge case 6: No extension
+    let path = r"C:\Users\test\Makefile";
+    let short = std::path::Path::new(path)
+        .file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    assert_eq!(short, "Makefile", "Should handle files without extension");
+
+    // Edge case 7: Multiple dots
+    let path = "/home/user/test.tar.gz";
+    let short = std::path::Path::new(path)
+        .file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    assert_eq!(short, "test.tar.gz", "Should handle multiple dots");
+
+    // Edge case 8: Trailing slash
+    let path = "/home/user/dir/";
+    let short = std::path::Path::new(path)
+        .file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    assert!(!short.contains('/'), "Trailing slash should not affect extraction");
+
+    // Edge case 9: Spaces in path
+    let path = r"D:\My Documents\project 2026\my file.txt";
+    let short = std::path::Path::new(path)
+        .file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    assert_eq!(short, "my file.txt", "Should handle paths with spaces");
+
+    // Edge case 10: Mixed separators (should not happen in practice but test robustness)
+    let path = "C:/Users/test\file.rs";
+    let short = std::path::Path::new(path)
+        .file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    assert_eq!(short, "file.rs", "Should handle mixed separators");
+}
