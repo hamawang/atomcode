@@ -2,6 +2,15 @@
 # AtomCode 全量测试 — 每次改动前必须通过
 # 用法: ./scripts/test-all.sh
 # 输出: 测试报告到 stdout + test-report.md
+#
+# Coverage (issue #79): runs the FULL workspace, not just atomcode-core.
+# `cargo test --workspace --all-targets` exercises every crate in the
+# workspace (atomcode-core, atomcode-capabilities, atomcode-kernel,
+# atomcode-cli, atomcode-daemon, atomcode-tui, atomcode-tuix,
+# atomcode-telemetry, atomcode-review, atomcode-bridge, atomcode-coding,
+# atomcode-clix) across lib + bins + tests + examples. The previous
+# `cargo test -p atomcode-core` covered ONE crate and silently let
+# regressions in the other 11+ crates through to release.
 
 set -e
 trap 'jobs -p | xargs kill 2>/dev/null' EXIT INT TERM
@@ -12,13 +21,16 @@ echo "# AtomCode Test Report" > $REPORT
 echo "**Date:** $(date '+%Y-%m-%d %H:%M:%S')" >> $REPORT
 echo "**Build:** $(git rev-parse --short HEAD)" >> $REPORT
 echo "**Branch:** $(git branch --show-current)" >> $REPORT
+echo "**Scope:** workspace --all-targets (issue #79)" >> $REPORT
 echo "" >> $REPORT
 
-# Run all tests in one cargo invocation (compile + run)
-echo "=== AtomCode Full Test Suite ==="
+# Run all tests in one cargo invocation (compile + run) across the WHOLE
+# workspace. --all-targets covers lib, bins, tests, and examples so a
+# doctest or integration test in any crate is not silently skipped.
+echo "=== AtomCode Full Test Suite (workspace) ==="
 echo ""
-echo -n "Compiling & running all tests... "
-output=$(cargo test -p atomcode-core 2>&1) || true
+echo -n "Compiling & running all workspace tests... "
+output=$(cargo test --workspace --all-targets 2>&1) || true
 
 # Extract compile warnings from the combined output. Rustc diagnostics usually
 # start with `warning:`; some tools emit `warning[lint_name]:`.
