@@ -176,7 +176,7 @@ impl TurnRunner {
                                 serde_json::from_str::<serde_json::Value>(&call.arguments)
                             {
                                 if let Some(fp) = args.get("file_path").and_then(|v| v.as_str()) {
-                                    let short = fp.rsplit('/').next().unwrap_or(fp).to_string();
+                                    let short = std::path::Path::new(fp).file_name().and_then(|n| n.to_str()).unwrap_or(fp).to_string();
                                     if !known_files.contains(&short) {
                                         known_files.push(short);
                                     }
@@ -191,7 +191,7 @@ impl TurnRunner {
                     // Display basenames for readability in tool description
                     let display_names: Vec<&str> = known_files
                         .iter()
-                        .map(|p| p.rsplit('/').next().unwrap_or(p.as_str()))
+                        .map(|p| std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p.as_str()))
                         .collect();
                     let list = if display_names.len() <= 6 {
                         display_names.join(", ")
@@ -1677,8 +1677,8 @@ fn extract_path_hint(partial_json: &str) -> Option<String> {
             let full_path = &rest[..end];
             if !full_path.is_empty() {
                 // Return just the filename or last 2 path components
-                let short = full_path.rsplit('/').take(2).collect::<Vec<_>>();
-                let display = short.into_iter().rev().collect::<Vec<_>>().join("/");
+                let short = std::path::Path::new(full_path).file_name().and_then(|n| n.to_str()).unwrap_or(full_path).to_string();
+                let display = short;
                 return Some(display);
             }
         }
