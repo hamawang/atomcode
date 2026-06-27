@@ -74,14 +74,14 @@ cargo build --release
 
 ```bash
 # Run the TUI
-cargo run -p atomcode-cli
+cargo run -p atomcode
 
 # With arguments
-cargo run -p atomcode-cli -- -C /path/to/project
-cargo run -p atomcode-cli -- --model gpt-4o
+cargo run -p atomcode -- -C /path/to/project
+cargo run -p atomcode -- --model gpt-4o
 
 # Headless mode
-cargo run -p atomcode-cli -- -p "summarize this repo"
+cargo run -p atomcode -- -p "summarize this repo"
 
 # Daemon (HTTP API)
 cargo run -p atomcode-daemon
