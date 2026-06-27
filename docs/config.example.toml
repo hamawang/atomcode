@@ -39,3 +39,31 @@ terminal = true
 system = true
 bell = true
 background_only = true
+
+# Lifecycle hooks — run custom scripts on key events.
+# See docs/hooks.md for full reference.
+#
+# Hooks support two configuration formats:
+#   TOML: ~/.atomcode/hooks/hooks.toml (recommended, supports ScriptHook + Webhook)
+#   JSON: ~/.atomcode/hooks.json (CC-compatible, lightweight)
+#
+# Available events:
+#   pre_tool_use    — before each tool call (can block via stdout {"action":"block"})
+#   post_tool_use   — after each tool call
+#   session_start   — when a new session begins
+#   session_end     — when a session ends
+#
+# The script receives context via env vars: ATOMCODE_HOOK_EVENT, ATOMCODE_TOOL_NAME,
+# ATOMCODE_HOOK_CONTEXT (JSON string). PreToolUse stdout supports:
+#   {"action":"allow"} or {"action":"block","reason":"..."}
+#
+# Example ~/.atomcode/hooks.json:
+# {
+#   "hooks": {
+#     "verify-gate": {
+#       "event": "post_tool_use",
+#       "command": "python ~/.atomcode/scripts/verify-gate.py",
+#       "timeout_ms": 30000
+#     }
+#   }
+# }
