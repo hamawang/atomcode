@@ -14,6 +14,44 @@ context_window = 64000
 # reasoning_history = "include"  # or "exclude"
 # reasoning_effort = "high"
 
+# ── Fireworks ────────────────────────────────────────────────────────
+# OpenAI-compatible inference. Get a key at https://fireworks.ai/.
+[providers.fireworks]
+type           = "openai"
+api_key        = "fw-..."
+model          = "deepseek-v4-pro"
+base_url       = "https://api.fireworks.ai/inference/v1"
+context_window = 64000
+
+# ── Vercel AI Gateway ────────────────────────────────────────────────
+# OpenAI-compatible gateway. Get a key from your Vercel project's
+# AI Gateway settings. Model names are namespaced as `<owner>/<model>`.
+[providers.vercel]
+type           = "openai"
+api_key        = "vck-..."
+model          = "deepseek/deepseek-v4-pro"
+base_url       = "https://ai-gateway.vercel.sh/v1"
+context_window = 64000
+
+# ── OpenCode Go ──────────────────────────────────────────────────────
+# OpenAI-compatible endpoint hosted by OpenCode.
+[providers.opencode-go]
+type           = "openai"
+api_key        = "sk-..."
+model          = "deepseek-v4-pro"
+base_url       = "https://opencode.ai/zen/go/v1"
+context_window = 64000
+
+# ── OpenCode Zen ─────────────────────────────────────────────────────
+# OpenAI-compatible endpoint hosted by OpenCode. Same host as Go but a
+# separate entry so you can keep distinct keys / model defaults.
+[providers.opencode-zen]
+type           = "openai"
+api_key        = "sk-..."
+model          = "deepseek-v4-pro"
+base_url       = "https://opencode.ai/zen/go/v1"
+context_window = 64000
+
 # Per-turn datalog. Each turn writes a markdown summary; each LLM
 # round writes a JSON request/response pair under `<dir>/<project>/llm/`.
 # A per-project subdirectory is always appended under `dir` so multiple

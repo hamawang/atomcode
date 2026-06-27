@@ -95,6 +95,10 @@ Connect to any LLM that supports OpenAI's function-calling API:
 | Zhipu (GLM) | Yes | GLM-4, GLM-5 |
 | Qwen (Alibaba) | Yes | Qwen-Plus, Qwen-Max |
 | SiliconFlow | Yes | Various open models |
+| Fireworks | Yes | deepseek-v4-pro, open models |
+| Vercel AI Gateway | Yes | deepseek/deepseek-v4-pro, open models |
+| OpenCode Go | Yes | deepseek-v4-pro, OpenCode-hosted models |
+| OpenCode Zen | Yes | deepseek-v4-pro, OpenCode-hosted models |
 | Ollama (local) | Partial | Llama 3, Qwen2, etc. |
 | Any OpenAI-compatible API | Yes | — |
 
@@ -216,7 +220,7 @@ Welcome to AtomCode! Let's set up your first provider.
 Select provider:
   [1] Claude (Anthropic)
   [2] OpenAI
-  [3] OpenAI Compatible (DeepSeek, Qwen, Zhipu, Moonshot...)
+  [3] OpenAI Compatible (DeepSeek, Qwen, Zhipu, Moonshot, Fireworks, Vercel, OpenCode...)
   [4] Ollama (local)
 ```
 
@@ -238,8 +242,8 @@ context_window = 64000
 
 You can declare multiple providers and switch between them with `/model`
 or `/provider`. A **complete reference** covering Claude / OpenAI /
-OpenAI-compatible endpoints (DeepSeek, GLM, SiliconFlow, OpenRouter...) /
-Ollama, plus the `[datalog]` section, lives at
+OpenAI-compatible endpoints (DeepSeek, GLM, SiliconFlow, OpenRouter, Fireworks,
+Vercel, OpenCode Go/Zen...) / Ollama, plus the `[datalog]` section, lives at
 [`docs/config.example.toml`](docs/config.example.toml) — copy and edit the
 bits you need.
 
