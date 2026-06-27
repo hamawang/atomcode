@@ -240,6 +240,39 @@ impl WebSearchTool {
         }
     }
 
+    /// Build the curl argv for the DuckDuckGo HTML POST.
+    ///
+    /// Pulled out so a regression test can assert the SSRF protections
+    /// (`--proto https` + `--proto-redir https`) are present WITHOUT
+    /// spawning curl or hitting the network.
+    ///
+    /// SECURITY (issue #779): the previous arg list passed `-L` (follow
+    /// redirects) with NO protocol restriction. If DDG returned a
+    /// `Location: file:///etc/passwd` or a redirect to an internal IP
+    /// (http://169.254.169.254/... cloud metadata), curl would follow
+    /// and return the content — SSRF. `--proto-redir https` constrains
+    /// redirects to https only (blocks file://, gopher://, http://,
+    /// ftp://, smb://, etc.); `--proto https` constrains the initial
+    /// request too (defense in depth — the DDG URL is already https,
+    /// but this makes it explicit and future-proofs against a base URL
+    /// change).
+    fn ddg_curl_args<'a>(query_encoded: &'a str) -> Vec<&'a str> {
+        vec![
+            "-s", "-X", "POST",
+            "https://html.duckduckgo.com/html/",
+            "-d", query_encoded,
+            // SECURITY (issue #779): constrain BOTH the initial request
+            //    and any redirect to https. Without this, `-L` would follow
+            //    a `Location: file:///etc/passwd` or `http://169.254.169.254/`
+            //    redirect and return the content — SSRF.
+            "--proto", "https",
+            "--proto-redir", "https",
+            "-A", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko)",
+            "--max-time", "15",
+            "-L", // follow redirects (now https-only via --proto-redir)
+        ]
+    }
+
     /// Legacy DuckDuckGo HTML-scraping backend.
     async fn search_ddg(&self, query: &str, max: usize) -> ToolResult {
         // Use curl for the HTTP request — reqwest gets blocked by DuckDuckGo's
@@ -256,15 +289,9 @@ impl WebSearchTool {
         } else {
             "curl"
         };
+        let body = format!("q={}", query_encoded);
         let mut cmd = Command::new(curl_bin);
-        cmd.args(&[
-            "-s", "-X", "POST",
-            "https://html.duckduckgo.com/html/",
-            "-d", &format!("q={}", query_encoded),
-            "-A", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko)",
-            "--max-time", "15",
-            "-L", // follow redirects
-        ]);
+        cmd.args(ddg_curl_args(&body));
         // SIGKILL the curl child when this tool future is dropped (e.g.
         // because the outer select! picked its `cancel.cancelled()`
         // branch on Ctrl+C). Without this, tokio's default leaves the
@@ -561,6 +588,40 @@ mod tests {
     fn test_parse_ddg_empty() {
         let results = parse_ddg_results("<html><body>no results</body></html>", 10);
         assert!(results.is_empty());
+    }
+
+    // ── issue #779: DDG curl args must constrain redirects to https (SSRF) ──
+    //
+    //    search_ddg passed `-L` (follow redirects) to curl with no protocol
+    //    restriction, so a `Location: file:///etc/passwd` or
+    //    `http://169.254.169.254/` redirect would be followed and the content
+    //    returned — SSRF. The fix adds `--proto https` + `--proto-redir https`.
+    //    This test asserts the flags are present in the arg vector without
+    //    spawning curl or hitting the network.
+    #[test]
+    fn ddg_curl_args_constrain_redirects_to_https_issue_779() {
+        let args = WebSearchTool::ddg_curl_args("q=test");
+        // --proto https: the initial request is constrained to https.
+        let proto_idx = args.iter().position(|a| *a == "--proto");
+        assert!(proto_idx.is_some(), "ddg_curl_args must include --proto (issue #779)");
+        assert_eq!(
+            args[proto_idx.unwrap() + 1], "https",
+            "--proto value must be https, got {:?} (issue #779)",
+            args[proto_idx.unwrap() + 1]
+        );
+        // --proto-redir https: redirects are constrained to https (the SSRF fix).
+        let proto_redir_idx = args.iter().position(|a| *a == "--proto-redir");
+        assert!(proto_redir_idx.is_some(), "ddg_curl_args must include --proto-redir (issue #779)");
+        assert_eq!(
+            args[proto_redir_idx.unwrap() + 1], "https",
+            "--proto-redir value must be https, got {:?} (issue #779)",
+            args[proto_redir_idx.unwrap() + 1]
+        );
+        // -L is still present (redirects followed, now https-only).
+        assert!(args.iter().any(|a| *a == "-L"), "-L must still follow redirects (now https-only)");
+        // The body arg is the q=... value passed in.
+        let d_idx = args.iter().position(|a| *a == "-d");
+        assert_eq!(args[d_idx.unwrap() + 1], "q=test");
     }
 
     #[test]
