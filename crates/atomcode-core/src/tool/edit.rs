@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
+use super::auto_fix;
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
 /// Deserialize a number that may arrive as a JSON string (weak models often quote integers).
@@ -99,6 +100,105 @@ async fn atomic_write(path: &str, content: &str) -> Result<()> {
         .await
         .with_context(|| format!("Failed to write {}", path))?;
     Ok(())
+}
+
+/// Post-write validation and side effects: duplicate detection, atomic
+/// write, LSP notification, FileStore invalidation, read_cache cleanup,
+/// syntax check, and context snippet construction.
+async fn validate_write_check(
+    content: &str,
+    file_path: &str,
+    new_string: &str,
+    original_content: &str,
+    result: ToolResult,
+    ctx: &ToolContext,
+) -> Result<(ToolResult, String)> {
+    if !result.success {
+        return Ok((result, content.to_string()));
+    }
+    let validated =
+        auto_fix::validate_and_fix(content, file_path, new_string, original_content).await;
+
+    // Duplicate detection is the only remaining rejection.
+    if validated.rejected {
+        let errors = validated.warnings.join("\n");
+        return Ok((
+            ToolResult {
+                call_id: result.call_id,
+                output: format!(
+                    "EDIT REJECTED — duplicate code detected:\n{}\n\
+                     Fix your new_string and retry. The file was NOT modified.",
+                    errors
+                ),
+                success: false,
+            },
+            content.to_string(),
+        ));
+    }
+
+    atomic_write(file_path, &validated.fixed_content).await?;
+
+    // Canonicalize once for downstream tools that key by absolute path
+    // (FileStore, LSP). `file_path` here may be the model's
+    // raw-as-supplied string — e.g. on macOS that's `/var/folders/...`
+    // while FileStore stored the symlink-resolved `/private/var/...`.
+    // Without this normalization, FileStore's `invalidate(raw_path)`
+    // is a silent no-op and a stale `store_id` keeps serving pre-edit
+    // bytes to the next peek_file call.
+    let raw_path = std::path::Path::new(file_path);
+    // tokio::fs so a hung filesystem doesn't block the async worker.
+    let canon_path = tokio::fs::canonicalize(raw_path)
+        .await
+        .unwrap_or_else(|_| raw_path.to_path_buf());
+
+    // Notify LSP that file changed (if LSP is enabled).
+    ctx.notify_lsp_file_changed(&canon_path, &validated.fixed_content)
+        .await;
+
+    // D3: drop any FileStore entry for this path. peek_file against the
+    // pre-edit store_id will return a "stale" hint pointing at re-read,
+    // ensuring the model never operates on a snapshot that no longer
+    // matches disk after its own edit.
+    ctx.file_store.write().await.invalidate(&canon_path);
+    // Defense-in-depth: also purge read_cache entries for this path. The
+    // mtime gate at read.rs catches most cases, but on FS with coarse
+    // mtime granularity (ext4 sec, NFS) an edit within the same tick as
+    // the prior read leaves mtime unchanged and the gate fails open.
+    // Explicit purge closes that corner case.
+    ctx.read_cache
+        .write()
+        .await
+        .retain(|(p, _, _), _| p != &canon_path);
+
+    // 4. Post-write syntax check (needs file on disk)
+    let syntax_warn = auto_fix::post_edit_syntax_check(file_path).await;
+
+    let mut all_warnings: Vec<String> = validated.warnings;
+    if !syntax_warn.is_empty() {
+        all_warnings.push(syntax_warn);
+    }
+
+    // 5. Append surrounding context after edit — gives model the current file
+    // state around the edit point so it can construct accurate old_string
+    // for the next edit without needing a separate read_file/grep call.
+    let context_snippet = build_edit_context(&validated.fixed_content, new_string);
+    let result = ToolResult {
+        output: format!("{}{}", result.output, context_snippet),
+        ..result
+    };
+
+    if all_warnings.is_empty() {
+        Ok((result, validated.fixed_content))
+    } else {
+        let combined = all_warnings.join("");
+        Ok((
+            ToolResult {
+                output: format!("{}{}", result.output, combined),
+                ..result
+            },
+            validated.fixed_content,
+        ))
+    }
 }
 
 pub struct EditFileTool;

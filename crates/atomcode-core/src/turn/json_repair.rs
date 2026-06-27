@@ -505,7 +505,7 @@ pub fn repair_json(s: &str) -> String {
             i += 1;
         }
         result = next;
-        if !changed || iter_count > MAX_TRAILING_COMMA_ITERATIONS {
+        if !changed || iter_count >= MAX_TRAILING_COMMA_ITERATIONS {
             break;
         }
         iter_count += 1;
