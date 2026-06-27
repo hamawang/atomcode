@@ -40,15 +40,19 @@ fn unified_prompt_has_key_guidance() {
 fn unified_prompt_size_reasonable() {
     let prompt = build_rules();
     let tokens = prompt.len() / 4;
-    // After "Less is More" refactor: ~80-200 tokens. Keep it minimal.
+    // Modern unified prompt: ~1800 tokens after RULES/SCOPE/restored
+    // editing contract (issue #77). The old <500 ceiling was from an
+    // early "Less is More" era before workflow/tools/context sections
+    // were added. Keep the floor at 50 (catches a stub) and ceiling at
+    // 2500 (catches runaway bloat; current is ~1851).
     assert!(
         tokens > 50,
         "Too short: {} tokens — rules may be missing",
         tokens
     );
     assert!(
-        tokens < 500,
-        "Too long: {} tokens — violates Less is More principle",
+        tokens < 2500,
+        "Too long: {} tokens — unified prompt has bloated",
         tokens
     );
 }
