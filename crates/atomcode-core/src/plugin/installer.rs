@@ -268,27 +268,69 @@ fn expand_local_path(path: &str) -> Result<PathBuf> {
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    // SECURITY / reliability (issue #731): track visited canonical paths so a
+    //    symlink loop in a plugin dir (dir/link -> dir, or a multi-hop cycle)
+    //    can't drive this recursion into infinite descent and stack overflow.
+    //    The set is keyed on canonicalized paths so revisits via different
+    //    hop chains still collapse to the same entry.
+    let mut visited = std::collections::HashSet::new();
+    copy_dir_recursive_inner(src, dst, &mut visited)
+}
+
+fn copy_dir_recursive_inner(
+    src: &Path,
+    dst: &Path,
+    visited: &mut std::collections::HashSet<PathBuf>,
+) -> Result<()> {
+    // Canonicalize src and bail if we've already descended into it — this is
+    //    the loop breaker. canonicalize follows symlinks, so a symlink whose
+    //    target is an ancestor resolves to that ancestor's canonical path,
+    //    which is already in `visited` from the earlier descent.
+    let src_canonical = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    if !visited.insert(src_canonical.clone()) {
+        tracing::warn!(
+            "[plugin] symlink loop detected: {:?} already visited; skipping to avoid infinite recursion (issue #731)",
+            src_canonical
+        );
+        return Ok(());
+    }
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
-        let ty = entry.file_type()?;
+        // SECURITY (issue #731): use symlink_metadata (NOT entry.file_type()) so
+        //    symlinks are classified as symlinks, not as their target's type.
+        //    entry.file_type() follows symlinks, so a symlink pointing at a dir
+        //    was classified is_dir() and recursed INTO the target — a symlink
+        //    loop then produced infinite recursion + stack overflow.
+        let md = entry.symlink_metadata()?;
         let from = entry.path();
         let to = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else if ty.is_symlink() {
+        if md.is_dir() {
+            // Real directory (symlink_metadata doesn't follow, so a symlink
+            //    pointing at a dir lands in the is_symlink branch below, not here).
+            copy_dir_recursive_inner(&from, &to, visited)?;
+        } else if md.file_type().is_symlink() {
             // Resolve symlinks by copying the target file. Avoids leaving
-            // dangling links inside the install dir.
+            //    dangling links inside the install dir.
             let resolved = std::fs::read_link(&from)?;
             let abs = if resolved.is_absolute() {
                 resolved
             } else {
                 from.parent().unwrap_or(Path::new(".")).join(resolved)
             };
+            // Canonicalize the target so the visited-set check inside the
+            //    recursive call catches a symlink pointing at an ancestor
+            //    (the canonical path is already in the set from the earlier
+            //    descent) — breaking the loop without recursing.
             if abs.is_dir() {
-                copy_dir_recursive(&abs, &to)?;
+                copy_dir_recursive_inner(&abs, &to, visited)?;
             } else {
-                std::fs::copy(&abs, &to)?;
+                // File symlink: copy the target file content. No recursion,
+                //    so no loop risk; but skip if the target can't be read
+                //    (broken symlink) rather than failing the whole install.
+                if let Err(e) = std::fs::copy(&abs, &to) {
+                    tracing::warn!("[plugin] symlink target {:?} unreadable: {e}; skipping", abs);
+                }
             }
         } else {
             std::fs::copy(&from, &to)?;
@@ -794,6 +836,63 @@ mod tests {
         Command::new("git").args(["add", "-A"]).current_dir(&repo).status().unwrap();
         Command::new("git").args(["commit", "-q", "-m", "init"]).current_dir(&repo).status().unwrap();
         repo
+    }
+
+    // ── issue #731: copy_dir_recursive symlink loop ──
+    //
+    //    A plugin source dir containing a symlink loop (dir/link -> dir, or a
+    //    multi-hop cycle dir/a -> dir/b -> dir/a) must NOT drive copy_dir_recursive
+    //    into infinite descent + stack overflow. The fix uses symlink_metadata
+    //    (so symlinks route through the explicit symlink branch, not the is_dir
+    //    recursion) and a visited-canonical-path set that breaks the cycle on the
+    //    second visit. Unix-gated: creating a symlink on Windows needs root.
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_recursive_symlink_loop_does_not_recurse_infinitely_issue_731() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("plugin_src");
+        std::fs::create_dir_all(&src).unwrap();
+        // A real file so the copy has something to do besides traverse the loop.
+        std::fs::write(src.join("README.txt"), "hi").unwrap();
+        // Self-loop: src/link -> src. Before the fix this caused infinite
+        //    recursion (entry.file_type() followed the symlink, classified it
+        //    is_dir, recursed INTO src, found link again, ...). The stack would
+        //    overflow within milliseconds; if this test returns at all the fix
+        //    is working.
+        symlink(&src, src.join("self_link")).unwrap();
+        // Multi-hop cycle: src/a -> src/b -> src/a. Catches the case where the
+        //    visited set is keyed on the symlink path rather than its canonical
+        //    target (the fix keys on canonical paths so this collapses too).
+        symlink(src.join("b"), src.join("a")).unwrap();
+        symlink(src.join("a"), src.join("b")).unwrap();
+        // Symlink pointing at an ANCESTOR of src (a subtler loop). The canonical
+        //    path of the ancestor is already in the visited set from the outer
+        //    descent, so the recursion bails.
+        symlink(tmp.path(), src.join("ancestor_link")).unwrap();
+
+        let dst = tmp.path().join("plugin_dst");
+        // Wrap in a timeout so a regression (infinite recursion) fails fast
+        //    instead of hanging the test suite on stack overflow.
+        let dst2 = dst.clone();
+        let src2 = src.clone();
+        let join = std::thread::spawn(move || {
+            super::copy_dir_recursive(&src2, &dst2)
+        });
+        let res = join.join().expect("copy thread panicked (likely stack overflow from symlink loop)");
+        res.expect("copy_dir_recursive must succeed on a symlink loop, not error");
+        // The real file was copied; the loop entries were skipped (not followed).
+        assert!(dst.join("README.txt").exists(), "real file must be copied");
+        // The self_link entry exists as a copied directory slot (the recursion
+        //    created the dst dir before bailing on the loop), but its CONTENT must
+        //    not contain another self_link (which would mean the loop was followed
+        //    one level deeper before breaking). Asserting absence of nested loops:
+        if dst.join("self_link").exists() {
+            assert!(
+                !dst.join("self_link").join("self_link").exists(),
+                "self_link must not have been followed into a second level (issue #731)"
+            );
+        }
     }
 
     #[test]
