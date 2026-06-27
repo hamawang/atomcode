@@ -45,13 +45,13 @@ const IGNORED_METADATA_KEYS: &[&str] = &[
 
 /// Check whether a single tool execution made forward progress.
 ///
-/// Returns `(made_progress, updated_signatures)`.
+/// Returns `true` if this execution is novel (genuine forward progress),
+/// `false` if it's a repeat of something already seen (stagnation).
 ///
-/// * `made_progress` — `true` if this execution is novel (genuine forward
-///   progress), `false` if it's a repeat of something we've already seen
-///   (stagnation).
-/// * `updated_signatures` — the caller should store this for the **next**
-///   call so the rolling set persists across the turn.
+/// The `signatures` set is updated **in-place**: when the execution counts
+/// as progress a new signature is inserted; otherwise the set is left
+/// unchanged. The caller should retain the same `signatures` set across
+/// consecutive calls so the rolling history persists through the turn.
 pub fn execution_made_progress(
     tool_name: &str,
     arguments: &serde_json::Value,
@@ -61,7 +61,11 @@ pub fn execution_made_progress(
 ) -> bool {
     // Error results never count as progress (and also shouldn't trigger
     // stagnation warnings — errors are legitimate events, not loops).
-    if result_content.is_empty() || result_content.contains("[error:") || result_content.contains("Error: ") {
+    if result_content.is_empty()
+        || result_content.starts_with("[error:")
+        || result_content.starts_with("[Error:")
+        || result_content.starts_with("Error: ")
+    {
         return false;
     }
 
