@@ -572,6 +572,42 @@ fn render_hooks_json_section() -> String {
     out
 }
 
+/// Backfill `context_window` for providers whose value is still the serde
+/// default (128_000 from `default_context_window`) or zero, using the
+/// model-aware SSOT table `provider::model_name_suggests_context_window`.
+///
+/// This closes gap #2 of issue #875: users with no explicit `context_window`
+/// in config.toml silently got 128K regardless of model, burying 5/6 of
+/// GLM-5.2's 1M capacity and causing `finish_reason=length` at ~200K.
+///
+/// **Never shrinks** a user-set value: we only replace the sentinel 128_000
+/// (the serde default) or 0. A user who wrote `context_window = 200_000`
+/// keeps 200_000 – they may have a reason (gateway quota, cost control).
+/// The model-aware table is a *floor* for unset configs, not a ceiling.
+///
+/// Idempotent: running twice is a no-op (second pass sees non-sentinel values).
+fn migrate_context_windows(cfg: &mut Config) {
+    let sentinel = crate::config::provider::default_context_window(); // 128_000
+    for pc in cfg.providers.values_mut() {
+        let needs_backfill = pc.context_window == 0 || pc.context_window == sentinel;
+        if !needs_backfill {
+            continue;
+        }
+        if let Some(known) = crate::provider::model_name_suggests_context_window(&pc.model) {
+            pc.context_window = known;
+        } else if pc.context_window == 0 {
+            // Degenerate 0 -> conservative floor for unknown models.
+            pc.context_window = crate::config::provider::default_context_window_for_model(
+                &pc.provider_type, &pc.model,
+            );
+        }
+        // else: sentinel 128_000 for an unknown model -> leave as-is.
+        // The 128K default is safe for unknown models; the upgrade path is
+        // for the user to set context_window explicitly or for the model
+        // to be added to the SSOT table in provider::mod.
+    }
+}
+
 impl Config {
     /// Context window of the currently-selected default provider.
     /// Falls back to 128_000 when the default_provider is missing or
@@ -590,6 +626,7 @@ impl Config {
         let mut config: Config = toml::from_str(&content)
             .with_context(|| format!("Failed to parse config: {}", path.display()))?;
         migrate_legacy_lsp_default(&mut config);
+        migrate_context_windows(&mut config);
         Ok(config)
     }
 
@@ -774,6 +811,97 @@ mod tests {
         migrate_legacy_lsp_default(&mut cfg);
         assert!(!cfg.lsp.enabled);
         assert!(!cfg.lsp.auto_detect);
+    }
+
+    // -- migrate_context_windows (#875) --
+
+    #[test]
+    fn migrate_backfills_glm_5_from_sentinel_128k_to_1m() {
+        // Regression for #875: a provider with the serde default 128_000
+        // and model GLM-5.2 must be upgraded to 1_000_000 on load.
+        use crate::config::provider::ProviderConfig;
+        let mut cfg = Config::default();
+        cfg.providers.insert("glm".into(), ProviderConfig {
+            provider_type: "openai".into(),
+            api_key: Some("k".into()),
+            model: "GLM-5.2".into(),
+            base_url: Some("https://api-ai.gitcode.com/v1".into()),
+            system_prompt: None, user_agent: None,
+            context_window: 128_000,
+            max_tokens: None, thinking_type: None, thinking_keep: None,
+            reasoning_history: None, reasoning_effort: None,
+            thinking_enabled: None, thinking_budget: None,
+            skip_tls_verify: false, ephemeral: false,
+        });
+        migrate_context_windows(&mut cfg);
+        assert_eq!(cfg.providers["glm"].context_window, 1_000_000,
+            "GLM-5.2 sentinel 128K must be upgraded to its advertised 1M");
+    }
+
+    #[test]
+    fn migrate_preserves_user_set_context_window() {
+        // A user who wrote context_window = 200_000 keeps it – migration
+        // never shrinks. They may have a gateway-quota reason.
+        use crate::config::provider::ProviderConfig;
+        let mut cfg = Config::default();
+        cfg.providers.insert("glm".into(), ProviderConfig {
+            provider_type: "openai".into(),
+            api_key: Some("k".into()),
+            model: "GLM-5.2".into(),
+            base_url: None, system_prompt: None, user_agent: None,
+            context_window: 200_000,
+            max_tokens: None, thinking_type: None, thinking_keep: None,
+            reasoning_history: None, reasoning_effort: None,
+            thinking_enabled: None, thinking_budget: None,
+            skip_tls_verify: false, ephemeral: false,
+        });
+        migrate_context_windows(&mut cfg);
+        assert_eq!(cfg.providers["glm"].context_window, 200_000,
+            "user-set value must be preserved, not shrunk to 1M");
+    }
+
+    #[test]
+    fn migrate_backfills_zero_to_conservative_default() {
+        // Degenerate 0 -> conservative floor (256K for unknown openai model).
+        use crate::config::provider::ProviderConfig;
+        let mut cfg = Config::default();
+        cfg.providers.insert("weird".into(), ProviderConfig {
+            provider_type: "openai".into(),
+            api_key: Some("k".into()),
+            model: "totally-unknown-7b".into(),
+            base_url: None, system_prompt: None, user_agent: None,
+            context_window: 0,
+            max_tokens: None, thinking_type: None, thinking_keep: None,
+            reasoning_history: None, reasoning_effort: None,
+            thinking_enabled: None, thinking_budget: None,
+            skip_tls_verify: false, ephemeral: false,
+        });
+        migrate_context_windows(&mut cfg);
+        assert_eq!(cfg.providers["weird"].context_window, 256_000,
+            "degenerate 0 for unknown model -> conservative 256K floor");
+    }
+
+    #[test]
+    fn migrate_is_idempotent() {
+        // Running twice must not change the result.
+        use crate::config::provider::ProviderConfig;
+        let mut cfg = Config::default();
+        cfg.providers.insert("glm".into(), ProviderConfig {
+            provider_type: "openai".into(),
+            api_key: Some("k".into()),
+            model: "GLM-5.2".into(),
+            base_url: None, system_prompt: None, user_agent: None,
+            context_window: 128_000,
+            max_tokens: None, thinking_type: None, thinking_keep: None,
+            reasoning_history: None, reasoning_effort: None,
+            thinking_enabled: None, thinking_budget: None,
+            skip_tls_verify: false, ephemeral: false,
+        });
+        migrate_context_windows(&mut cfg);
+        let after_first = cfg.providers["glm"].context_window;
+        migrate_context_windows(&mut cfg);
+        assert_eq!(cfg.providers["glm"].context_window, after_first,
+            "second migration pass must be a no-op");
     }
 
     fn blank_config_with_lsp(lsp: LspConfig) -> Config {

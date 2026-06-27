@@ -690,9 +690,82 @@ pub fn model_name_suggests_vision(name: &str) -> bool {
         || n.contains("qvq")
 }
 
+/// Heuristic: look up the advertised context window (tokens) for a known
+/// model name. Returns `None` for unknown models – callers should then
+/// fall back to a conservative default (see `default_context_window_for_model`).
+///
+/// This is the **single source of truth** for model -> context-window mapping.
+/// It mirrors `model_name_suggests_vision` in shape and intent: extend this
+/// table when a new model ships rather than threading a per-provider config
+/// knob (no user-discoverable opt-in exists). False-negatives are safe
+/// (caller falls back to a conservative default); false-positives would
+/// over-allocate context and hit upstream `finish_reason=length`, so when
+/// in doubt this returns `None`.
+///
+/// Values reflect the model's advertised spec as of 2026-06. Gateways
+/// (GitCode litellm proxy, OpenRouter, etc.) may impose their own lower
+/// per-request caps; the user can always override via `context_window` in
+/// config.toml, which wins over this heuristic.
+///
+/// Regression guard for issue #875: prior to this table, every OpenAI-compat
+/// provider got a flat 128K default regardless of model, burying 5/6 of
+/// GLM-5.2's 1M capacity and causing `finish_reason=length` at ~200K.
+pub fn model_name_suggests_context_window(name: &str) -> Option<usize> {
+    let n = name.to_lowercase();
+    // Zhipu GLM family – GLM-5.x advertises 1M; GLM-4.6 / GLM-4 128K.
+    if n.contains("glm-5") || n.contains("glm5") {
+        return Some(1_000_000);
+    }
+    if n.contains("glm-4.6") || n.contains("glm4.6") {
+        return Some(128_000);
+    }
+    if n.starts_with("glm-4") || n.starts_with("glm4") {
+        return Some(128_000);
+    }
+    // Anthropic Claude 3/4/5/6/7 + sonnet/opus/haiku: 200K.
+    if n.starts_with("claude-3") || n.starts_with("claude-4")
+        || n.starts_with("claude-5") || n.starts_with("claude-6")
+        || n.starts_with("claude-7")
+        || n.starts_with("claude-sonnet") || n.starts_with("claude-opus")
+        || n.starts_with("claude-haiku")
+    {
+        return Some(200_000);
+    }
+    // OpenAI – GPT-4o / 4.1: 128K. o1/o3/o4: 200K. GPT-5: 400K.
+    if n.starts_with("gpt-5") {
+        return Some(400_000);
+    }
+    if n.starts_with("o1") || n.starts_with("o3") || n.starts_with("o4") {
+        return Some(200_000);
+    }
+    if n.starts_with("gpt-4o") || n.starts_with("gpt-4.1") || n.starts_with("gpt-4-turbo") {
+        return Some(128_000);
+    }
+    // Moonshot Kimi K2/K2.5/K2.6: 128K (long-context variants are opt-in).
+    if n.contains("kimi") || n.contains("k2-instruct") || n.contains("k2-thinking") {
+        return Some(128_000);
+    }
+    // DeepSeek V3 R1 / V4 flash: 128K.
+    if n.contains("deepseek") {
+        return Some(128_000);
+    }
+    // Qwen3 coder / 3.6: 128K (long-context 1M variants are separately named).
+    if n.contains("qwen") && !n.contains("long") {
+        return Some(128_000);
+    }
+    // Google Gemini – 2.x: 1M. 1.5: 2M.
+    if n.starts_with("gemini-2") {
+        return Some(1_000_000);
+    }
+    if n.starts_with("gemini-1.5") {
+        return Some(2_000_000);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{model_name_suggests_vision, unavailable_provider};
+    use super::{model_name_suggests_context_window, model_name_suggests_vision, unavailable_provider};
 
     /// Test that auth token is loaded from the correct unified path.
     /// This prevents regressions where OAuth login token persistence breaks
@@ -843,6 +916,52 @@ mod tests {
     /// message[3].content[0] has invalid field(s): text, type` 400.
     /// The heuristic must NOT classify GLM-5.1 (or other text-only
     /// models the user is likely to be on) as vision-capable.
+    // -- model_name_suggests_context_window --
+
+    #[test]
+    fn context_window_heuristic_recognises_glm_5_family() {
+        // Regression for issue #875: GLM-5.x advertises 1M, must not fall back to 128K.
+        assert_eq!(model_name_suggests_context_window("GLM-5.2"), Some(1_000_000));
+        assert_eq!(model_name_suggests_context_window("glm-5.1"), Some(1_000_000));
+        assert_eq!(model_name_suggests_context_window("GLM5.2"), Some(1_000_000));
+    }
+
+    #[test]
+    fn context_window_heuristic_recognises_claude() {
+        assert_eq!(model_name_suggests_context_window("claude-sonnet-4-6"), Some(200_000));
+        assert_eq!(model_name_suggests_context_window("claude-3-5-sonnet"), Some(200_000));
+        assert_eq!(model_name_suggests_context_window("claude-haiku-3"), Some(200_000));
+    }
+
+    #[test]
+    fn context_window_heuristic_recognises_openai_families() {
+        assert_eq!(model_name_suggests_context_window("gpt-4o"), Some(128_000));
+        assert_eq!(model_name_suggests_context_window("gpt-4.1-mini"), Some(128_000));
+        assert_eq!(model_name_suggests_context_window("o1-preview"), Some(200_000));
+        assert_eq!(model_name_suggests_context_window("o3-mini"), Some(200_000));
+        assert_eq!(model_name_suggests_context_window("gpt-5"), Some(400_000));
+    }
+
+    #[test]
+    fn context_window_heuristic_recognises_kimi_deepseek_qwen() {
+        assert_eq!(model_name_suggests_context_window("moonshotai/Kimi-K2-Instruct"), Some(128_000));
+        assert_eq!(model_name_suggests_context_window("deepseek-v4-flash"), Some(128_000));
+        assert_eq!(model_name_suggests_context_window("Qwen/Qwen3.6-35B-A3B"), Some(128_000));
+    }
+
+    #[test]
+    fn context_window_heuristic_recognises_gemini() {
+        assert_eq!(model_name_suggests_context_window("gemini-2.0-flash"), Some(1_000_000));
+        assert_eq!(model_name_suggests_context_window("gemini-1.5-pro"), Some(2_000_000));
+    }
+
+    #[test]
+    fn context_window_heuristic_returns_none_for_unknown_models() {
+        assert_eq!(model_name_suggests_context_window("some-internal-model-7b"), None);
+        assert_eq!(model_name_suggests_context_window(""), None);
+        assert_eq!(model_name_suggests_context_window("llama-3.1-70b"), None);
+    }
+
     #[test]
     fn vision_heuristic_rejects_text_only_models() {
         assert!(!model_name_suggests_vision("GLM-5.1"));
