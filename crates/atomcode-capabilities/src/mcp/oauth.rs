@@ -148,10 +148,46 @@ impl McpTokenStore {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("Failed to create {}", parent.display()))?;
+            // SECURITY (issue #784): tighten the parent dir to 0o700 on Unix so
+            // OTHER local users can't traverse into it to read the token file.
+            // create_dir_all respects the process umask (often 0o022 → 0o755);
+            // the MCP OAuth tokens stored here are bearer credentials, so
+            // world-readable/group-readable is unacceptable. Mirrors
+            // atomcode-core/src/auth/mod.rs::ensure_private_dir.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
         }
         let text = toml::to_string_pretty(file).context("Failed to serialize MCP auth")?;
-        std::fs::write(&self.path, text)
-            .with_context(|| format!("Failed to write {}", self.path.display()))
+        // SECURITY (issue #784): write the token file 0o600 on Unix. The previous
+        //    `std::fs::write` created the file with the umask default (typically
+        //    0o644), so OTHER local users could read stored OAuth bearer tokens.
+        //    OpenOptions::mode sets the mode on create; set_permissions afterward
+        //    tightens an existing file (save_token rewrites an existing file).
+        //    Mirrors atomcode-core/src/auth/mod.rs::write_auth_file_secure.
+        #[cfg(unix)]
+        {
+            use std::fs::OpenOptions;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut opts = OpenOptions::new();
+            opts.create(true).write(true).truncate(true).mode(0o600);
+            let mut f = opts
+                .open(&self.path)
+                .with_context(|| format!("Failed to open {} for write", self.path.display()))?;
+            use std::io::Write;
+            f.write_all(text.as_bytes())
+                .with_context(|| format!("Failed to write {}", self.path.display()))?;
+            std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("Failed to chmod 600 {}", self.path.display()))?;
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&self.path, text)
+                .with_context(|| format!("Failed to write {}", self.path.display()))
+        }
     }
 }
 
@@ -825,5 +861,82 @@ mod tests {
         assert_eq!(loaded.scopes, vec!["repo"]);
         assert!(store.delete_token("github").unwrap());
         assert!(store.load_token("github").unwrap().is_none());
+    }
+
+    // ── issue #784: MCP OAuth token file must be 0o600 on Unix ──
+    //
+    //    save_file previously used `std::fs::write`, which on Unix creates the
+    //    file with the umask default (typically 0o644 — world-readable). The
+    //    stored MCP OAuth tokens are bearer credentials, so OTHER local users
+    //    could read them. The fix writes via OpenOptions.mode(0o600) and
+    //    set_permissions(0o600) afterward; this test proves the mode is applied
+    //    on a fresh save AND on a rewrite (save_token over an existing file).
+    #[cfg(unix)]
+    #[test]
+    fn token_store_save_file_is_0o600_issue_784() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp_auth.toml");
+        let store = McpTokenStore::new(path.clone());
+        let token = McpOAuthToken {
+            provider: "github".to_string(),
+            issuer: None,
+            token_type: "Bearer".to_string(),
+            access_token: "secret".to_string(),
+            refresh_token: None,
+            expires_at: None,
+            scopes: vec!["repo".to_string()],
+            resource: None,
+            client_id: None,
+            client_secret_env: None,
+            token_endpoint: None,
+        };
+        // Fresh save: file created with 0o600.
+        store.save_token("github", token.clone()).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "fresh save must be 0o600, got {:o} (issue #784)", mode);
+
+        // Rewrite: save_token over an existing file must still be 0o600
+        //    (set_permissions after open, not just OpenOptions::mode on create).
+        store.save_token("github", token).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "rewrite must stay 0o600, got {:o} (issue #784)", mode);
+
+        // delete_token rewrites the file (removes the entry); must still be 0o600.
+        store.delete_token("github").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "delete rewrite must stay 0o600, got {:o} (issue #784)", mode);
+    }
+
+    // ── issue #784: parent dir must be 0o700 on Unix ──
+    //
+    //    save_file creates the parent dir via create_dir_all (umask default
+    //    typically 0o755) then tightens it to 0o700 so OTHER users can't
+    //    traverse into it. This test saves into a NESTED path (parent does not
+    //    exist yet) and checks the immediate parent dir mode.
+    #[cfg(unix)]
+    #[test]
+    fn token_store_save_file_parent_dir_is_0o700_issue_784() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("mcp_auth_dir");
+        let path = nested.join("mcp_auth.toml");
+        let store = McpTokenStore::new(path);
+        let token = McpOAuthToken {
+            provider: "github".to_string(),
+            issuer: None,
+            token_type: "Bearer".to_string(),
+            access_token: "secret".to_string(),
+            refresh_token: None,
+            expires_at: None,
+            scopes: vec![],
+            resource: None,
+            client_id: None,
+            client_secret_env: None,
+            token_endpoint: None,
+        };
+        store.save_token("github", token).unwrap();
+        let mode = std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "parent dir must be 0o700, got {:o} (issue #784)", mode);
     }
 }
