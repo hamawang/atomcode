@@ -184,6 +184,7 @@ pub async fn send_with_retry(
     let req = built?;
     let mut last_err: Option<reqwest::Error> = None;
     for attempt in 1..=policy.max_attempts {
+        tracing::debug!(url = %req.url(), attempt, max = policy.max_attempts, "sending request");
         // `Request::try_clone` returns None only for stream bodies
         // (our callers use `.json(...)` → Bytes, never streams). If
         // a future caller ever attaches a stream, fall back rather
@@ -214,6 +215,7 @@ pub async fn send_with_retry(
                         }
                     }
                     let wait = retry_after.unwrap_or_else(|| compute_backoff(attempt, policy));
+                    tracing::warn!(url = %req.url(), %status, wait_ms = wait.as_millis(), attempt, max = policy.max_attempts, "retryable status, will retry");
                     tokio::time::sleep(wait).await;
                     continue;
                 }
@@ -222,6 +224,7 @@ pub async fn send_with_retry(
             Err(e) => {
                 if is_retryable_error(&e) && attempt < policy.max_attempts {
                     let wait = compute_backoff(attempt, policy);
+                    tracing::warn!(url = %req.url(), error = %e, wait_ms = wait.as_millis(), attempt, max = policy.max_attempts, "retryable error, will retry");
                     last_err = Some(e);
                     tokio::time::sleep(wait).await;
                     continue;
@@ -268,7 +271,8 @@ where
                 return Err(e);
             }
         };
-        // TODO: trace marker when atomcode-core gets a trace macro
+        let url = req.url().to_string();
+        tracing::debug!(url = %url, attempt, max = policy.max_attempts, "sending request (re-signed)");
         match client.execute(req).await {
             Ok(resp) => {
                 let status = resp.status();
@@ -284,6 +288,7 @@ where
                         }
                     }
                     let wait = retry_after.unwrap_or_else(|| compute_backoff(attempt, policy));
+                    tracing::warn!(url = %url, %status, wait_ms = wait.as_millis(), attempt, max = policy.max_attempts, "retryable status, will retry");
                     tokio::time::sleep(wait).await;
                     continue;
                 }
@@ -292,6 +297,7 @@ where
             Err(e) => {
                 if is_retryable_error(&e) && attempt < policy.max_attempts {
                     let wait = compute_backoff(attempt, policy);
+                    tracing::warn!(url = %url, error = %e, wait_ms = wait.as_millis(), attempt, max = policy.max_attempts, "retryable error, will retry");
                     last_err = Some(e);
                     tokio::time::sleep(wait).await;
                     continue;
@@ -314,6 +320,7 @@ pub fn send_with_retry_blocking(
     let req = built?;
     let mut last_err: Option<reqwest::Error> = None;
     for attempt in 1..=policy.max_attempts {
+        tracing::debug!(url = %req.url(), attempt, max = policy.max_attempts, "sending request (blocking)");
         let this_req = match req.try_clone() {
             Some(c) => c,
             None => {
@@ -325,9 +332,11 @@ pub fn send_with_retry_blocking(
         };
         match client.execute(this_req) {
             Ok(resp) => {
-                if is_retryable_status(resp.status()) && attempt < policy.max_attempts {
+                let status = resp.status();
+                if is_retryable_status(status) && attempt < policy.max_attempts {
                     let wait = parse_retry_after(resp.headers())
                         .unwrap_or_else(|| compute_backoff(attempt, policy));
+                    tracing::warn!(url = %req.url(), %status, wait_ms = wait.as_millis(), attempt, max = policy.max_attempts, "retryable status, will retry (blocking)");
                     std::thread::sleep(wait);
                     continue;
                 }
@@ -336,6 +345,7 @@ pub fn send_with_retry_blocking(
             Err(e) => {
                 if is_retryable_error(&e) && attempt < policy.max_attempts {
                     let wait = compute_backoff(attempt, policy);
+                    tracing::warn!(url = %req.url(), error = %e, wait_ms = wait.as_millis(), attempt, max = policy.max_attempts, "retryable error, will retry (blocking)");
                     last_err = Some(e);
                     std::thread::sleep(wait);
                     continue;
