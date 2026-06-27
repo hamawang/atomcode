@@ -369,6 +369,13 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix_lower: &'static str) -> Option<&'a str
     Some(&s[p.len()..])
 }
 
+/// Upper bound on a single MCP stdio JSON-RPC message body. MCP messages
+/// (tool listings, tool results, prompts) are well under 1 MiB in practice.
+/// A malicious or buggy MCP server could otherwise advertise an enormous
+/// `Content-Length` and force the client to allocate that many bytes up
+/// front, causing OOM. See issue #766.
+const MAX_MCP_STDIO_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
 async fn read_content_length_message(
     reader: &mut BufReader<ChildStdout>,
     mut line: String,
@@ -390,6 +397,13 @@ async fn read_content_length_message(
     }
 
     let length = content_length.context("Missing Content-Length header")?;
+    if length > MAX_MCP_STDIO_MESSAGE_BYTES {
+        bail!(
+            "MCP stdio message too large: Content-Length={} exceeds limit {} (issue #766)",
+            length,
+            MAX_MCP_STDIO_MESSAGE_BYTES
+        );
+    }
     let mut body = vec![0u8; length];
     reader.read_exact(&mut body).await?;
     serde_json::from_slice(&body).context("Failed to parse JSON-RPC response")
