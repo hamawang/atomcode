@@ -2412,6 +2412,8 @@ async fn process_chat_request(
         req.session_id.as_deref().unwrap_or("default"),
         telemetry.clone(),
     );
+    tool_context.shell_program = config.shell.resolve_program();
+    tool_context.shell_flag = config.shell.resolve_command_flag();
     let mut tool_registry = ToolRegistry::new();
     // Honour ATOMCODE_DISABLE_TOOLS env var at daemon startup too, matching
     // the CLI's --disable-tools behaviour. Comma-separated tool names.
@@ -2436,7 +2438,7 @@ async fn process_chat_request(
         tool_registry.register_sync(Box::new(EditFileTool));
     }
     if enabled("bash") {
-        let shell_program = atomcode_core::config::ShellConfig::default().resolve_program();
+        let shell_program = config.shell.resolve_program();
         tool_registry.register_sync(Box::new(BashTool { shell_program }));
     }
     if enabled("grep") {
@@ -2963,7 +2965,7 @@ async fn process_chat_request(
 /// This function is self-contained — it does NOT touch any TUI code path.
 pub(crate) fn build_api_system_prompt(
     working_dir: &PathBuf,
-    _config: &Config,
+    config: &Config,
     provider_config: &atomcode_core::config::provider::ProviderConfig,
     skill_registry: &Arc<std::sync::RwLock<atomcode_core::skill::SkillRegistry>>,
 ) -> String {
@@ -2975,11 +2977,7 @@ pub(crate) fn build_api_system_prompt(
     };
 
     // Environment metadata
-    let shell = if cfg!(target_os = "windows") {
-        std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())
-    } else {
-        std::env::var("SHELL").unwrap_or_else(|_| "bash".into())
-    };
+    let shell = config.shell.resolve_program();
     let env_info = format!("Platform: {} | Shell: {}", std::env::consts::OS, shell);
 
     // Identity: inject model name so the model correctly identifies itself.
@@ -3072,9 +3070,9 @@ pub(crate) fn build_api_system_prompt(
     ));
 
     // Platform-specific rules (Windows path conventions, etc.)
-    let platform = atomcode_core::config::platform_rules();
+    let platform = atomcode_core::config::platform_rules_owned(&shell);
     if !platform.is_empty() {
-        prompt.push_str(platform);
+        prompt.push_str(&platform);
         prompt.push('\n');
     }
 

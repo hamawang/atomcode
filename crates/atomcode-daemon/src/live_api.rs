@@ -296,6 +296,8 @@ pub(crate) async fn build_turn_parts(
     // Build tool context — use "live" as session-id label
     let mut tool_context =
         ToolContext::with_telemetry(working_dir.to_path_buf(), "live", telemetry);
+    tool_context.shell_program = config.shell.resolve_program();
+    tool_context.shell_flag = config.shell.resolve_command_flag();
 
     let mut tool_registry = ToolRegistry::new();
 
@@ -321,7 +323,7 @@ pub(crate) async fn build_turn_parts(
         tool_registry.register_sync(Box::new(EditFileTool));
     }
     if enabled("bash") {
-        let shell_program = atomcode_core::config::ShellConfig::default().resolve_program();
+        let shell_program = config.shell.resolve_program();
         tool_registry.register_sync(Box::new(BashTool { shell_program }));
     }
     if enabled("grep") {
