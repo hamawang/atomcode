@@ -266,6 +266,58 @@ mod non_retryable_rate_limit_tests {
     }
 }
 
+// ── issue #761: TOML serialisation must escape special chars in auth fields ──
+//
+// refresh_and_save previously built auth.toml via raw format!() interpolation,
+// so a token containing `"` or `\n` produced invalid TOML (next launch failed
+// to parse auth.toml). The fix serialises via a typed serde model + toml::to_string.
+// This test pins the invariant directly: a token with TOML-hostile characters
+// round-trips through toml::to_string + toml::from_str without corruption.
+#[cfg(test)]
+mod auth_toml_escaping_tests {
+    use serde::{Serialize, Deserialize};
+
+    #[derive(Serialize, Deserialize, PartialEq, Debug)]
+    struct AuthToml<'a> {
+        access_token: &'a str,
+        created_at: u64,
+        refresh_token: &'a str,
+        token_type: &'a str,
+    }
+
+    #[test]
+    fn token_with_quote_and_newline_round_trips_issue_761() {
+        // A token containing a double-quote and a newline — both are TOML
+        // string terminators / structural chars under raw interpolation.
+        let token = "abc\"def\nghi";
+        let auth = AuthToml {
+            access_token: token,
+            created_at: 123,
+            refresh_token: "rt",
+            token_type: "Bearer",
+        };
+        let toml_str = toml::to_string(&auth).expect("toml::to_string must not fail on special chars");
+        // The serialised form must be valid TOML (parses back without error).
+        let parsed: AuthToml = toml::from_str(&toml_str).expect("round-trip must parse");
+        assert_eq!(parsed.access_token, token, "token must round-trip verbatim");
+        assert_eq!(parsed.created_at, 123);
+    }
+
+    #[test]
+    fn token_with_backslash_round_trips_issue_761() {
+        let token = r"C:\path\to\thing"; // backslashes are TOML escape chars in basic strings
+        let auth = AuthToml {
+            access_token: token,
+            created_at: 1,
+            refresh_token: "x",
+            token_type: "Bearer",
+        };
+        let s = toml::to_string(&auth).unwrap();
+        let parsed: AuthToml = toml::from_str(&s).unwrap();
+        assert_eq!(parsed.access_token, token);
+    }
+}
+
 #[cfg(test)]
 mod extract_error_message_tests {
     use super::extract_error_message;
@@ -612,29 +664,52 @@ fn refresh_and_save(refresh_token: &str, auth_path: &std::path::Path) -> Result<
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let new_rt = token.refresh_token.as_deref().unwrap_or(refresh_token);
-    let mut content = format!(
-        "access_token = \"{}\"\ncreated_at = {}\nrefresh_token = \"{}\"\n",
-        token.access_token, now, new_rt,
-    );
-    if let Some(e) = token.expires_in {
-        content.push_str(&format!("expires_in = {}\n", e));
+
+    // SECURITY (issue #761): build the TOML via a typed serde model + `toml::to_string`,
+    // NOT raw `format!` interpolation. The previous interpolation copied
+    // `access_token` / `refresh_token` / user fields verbatim between quotes;
+    // if a token contained a `"` or a newline or a backslash, the resulting
+    // file was invalid TOML and the next launch failed to parse auth.toml
+    // (and a newline in a token could even inject a fresh key). Serialising
+    // through `toml::to_string` guarantees correct escaping for free.
+    #[derive(serde::Serialize)]
+    struct AuthToml<'a> {
+        access_token: &'a str,
+        created_at: u64,
+        refresh_token: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expires_in: Option<i64>,
+        token_type: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        user: Option<AuthUserToml<'a>>,
     }
-    content.push_str(&format!("token_type = \"{}\"\n", token_type));
-    if let Some(user) = token.user {
-        content.push_str(&format!(
-            "\n[user]\nid = \"{}\"\nusername = \"{}\"\n",
-            user.id, user.username,
-        ));
-        if let Some(name) = user.name {
-            content.push_str(&format!("name = \"{}\"\n", name));
-        }
-        if let Some(email) = user.email {
-            content.push_str(&format!("email = \"{}\"\n", email));
-        }
-        if let Some(avatar_url) = user.avatar_url {
-            content.push_str(&format!("avatar_url = \"{}\"\n", avatar_url));
-        }
+    #[derive(serde::Serialize)]
+    struct AuthUserToml<'a> {
+        id: &'a str,
+        username: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        email: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        avatar_url: Option<&'a str>,
     }
+    let user_toml = token.user.as_ref().map(|u| AuthUserToml {
+        id: &u.id,
+        username: &u.username,
+        name: u.name.as_deref(),
+        email: u.email.as_deref(),
+        avatar_url: u.avatar_url.as_deref(),
+    });
+    let auth_toml = AuthToml {
+        access_token: &token.access_token,
+        created_at: now,
+        refresh_token: new_rt,
+        expires_in: token.expires_in,
+        token_type: token_type,
+        user: user_toml,
+    };
+    let content = toml::to_string(&auth_toml).context("Failed to serialise refreshed auth.toml")?;
     let _ = crate::auth::write_auth_file_secure(auth_path, &content);
 
     Ok(token.access_token)

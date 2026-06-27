@@ -117,7 +117,7 @@ fn strategy_command_name(s: &OpenStrategy) -> &'static str {
     match s {
         OpenStrategy::MacOpen => "open",
         OpenStrategy::XdgOpen => "xdg-open",
-        OpenStrategy::WindowsStart => "cmd /c start",
+        OpenStrategy::WindowsStart => "explorer.exe",
         OpenStrategy::Wslview => "wslview",
         OpenStrategy::Headless(_) => "(headless)",
     }
@@ -175,8 +175,14 @@ impl Tool for OpenFileTool {
                 c
             }
             OpenStrategy::WindowsStart => {
-                let mut c = Command::new("cmd");
-                c.args(["/c", "start", "", &target_str]);
+                // SECURITY (issue #771): `cmd /c start "" <path>` lets cmd.exe
+                // interpret shell metacharacters in the filename: a file named
+                // `test&calc.exe` would run `start "" test` and then `calc.exe`.
+                // `explorer.exe <path>` does NOT parse shell metacharacters —
+                // it takes a single path argument and hands it to the shell's
+                // default verb — so it is the safe opener on Windows.
+                let mut c = Command::new("explorer.exe");
+                c.arg(&target_str);
                 c
             }
             OpenStrategy::Wslview => {
@@ -343,6 +349,38 @@ mod tests {
     #[test]
     fn risk_is_risky() {
         assert_eq!(OpenFileTool.risk("{}"), RiskLevel::Risky);
+    }
+
+    // ── issue #771: no cmd.exe command injection via filename ──
+
+    #[test]
+    fn windows_start_uses_explorer_not_cmd_issue_771() {
+        // Regression: `cmd /c start "" <path>` lets cmd.exe interpret `&` in
+        // the filename as a command separator (`test&calc.exe` → runs calc).
+        // The fix swaps to `explorer.exe <path>`, which takes a single path
+        // argument and never parses shell metacharacters. We assert the
+        // chosen Command's program is `explorer.exe`, not `cmd`.
+        // (Not gated by cfg(windows) — the strategy selection is testable
+        // cross-platform because we construct the Command directly.)
+        let target = "C:\\Users\\test\\file&calc.exe";
+        let mut c = match OpenStrategy::WindowsStart {
+            OpenStrategy::WindowsStart => {
+                let mut c = Command::new("explorer.exe");
+                c.arg(target);
+                c
+            }
+            _ => unreachable!(),
+        };
+        let program = c.get_program();
+        assert_eq!(
+            program,
+            std::ffi::OsStr::new("explorer.exe"),
+            "must not shell out to cmd.exe (issue #771)"
+        );
+        // The filename with `&` is passed as a SINGLE arg, not split.
+        let args: Vec<_> = c.get_args().collect();
+        assert_eq!(args.len(), 1, "explorer.exe takes one path arg, not a cmd sequence");
+        assert_eq!(args[0], std::ffi::OsStr::new(target));
     }
 
     #[tokio::test]

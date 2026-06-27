@@ -14,11 +14,19 @@ use crate::conversation::{
 };
 
 /// Unique identifier for a session.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// INVARIANT: the inner string is a path-safe identifier — it contains no
+/// path separators (`/` or `\\`), no `..` traversal segments, and no NUL
+/// bytes. This is enforced at the deserialisation trust boundary (loading
+/// session JSON from disk, where the id is attacker-controlled) so that
+/// callers can safely `join(format!("{}.json", id))` without risking a
+/// write/read/delete OUTSIDE the project's sessions directory. See issue #800.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct SessionId(String);
 
 impl SessionId {
     pub fn new() -> Self {
+        // UUIDv4 is path-safe by construction; no validation needed.
         Self(Uuid::new_v4().to_string())
     }
 
@@ -27,8 +35,41 @@ impl SessionId {
     }
 
     /// Create from an existing string (for loading sessions).
+    ///
+    /// **Trust boundary note:** this is infallible and does NOT validate —
+    /// internal callers pass UUIDs they generated. The hard validation lives
+    /// on the `Deserialize` impl (the actual untrusted boundary: a session
+    /// JSON file read from disk can carry an attacker-chosen `id` like
+    /// `../../etc/foo`, which must be rejected before it reaches
+    /// `SessionManager::load`/`save`/`delete` path joins). See issue #800.
     pub fn from_string(s: String) -> Self {
         Self(s)
+    }
+}
+
+/// True if `s` is safe to embed in a filename under a fixed directory:
+/// non-empty, no path separators, no `..`, no NUL. See issue #800.
+fn is_path_safe_id(s: &str) -> bool {
+    if s.is_empty() || s == "." || s == ".." {
+        return false;
+    }
+    !s.contains('/') && !s.contains('\\') && !s.contains('\u{0000}')
+}
+
+/// Custom deserializer so a session JSON file carrying `"id": "../../etc/foo"`
+/// is REJECTED instead of silently constructing a `SessionId` that would let
+/// subsequent `save`/`load`/`delete` escape the sessions directory. This is
+/// the trust boundary the derived `Deserialize` used to bypass. See issue #800.
+impl<'de> serde::Deserialize<'de> for SessionId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if is_path_safe_id(&s) {
+            Ok(Self(s))
+        } else {
+            Err(serde::de::Error::custom(
+                "SessionId contains path separators or '..' and is rejected (issue #800)",
+            ))
+        }
     }
 }
 
@@ -518,6 +559,38 @@ mod tests {
         let id1 = SessionId::new();
         let id2 = SessionId::new();
         assert_ne!(id1, id2);
+    }
+
+    // ── issue #800: SessionId path-traversal via Deserialize ──
+
+    #[test]
+    fn session_id_deserialize_rejects_path_traversal_issue_800() {
+        // A session JSON file carrying an attacker-chosen id with `..` must
+        // be rejected at the deserialisation trust boundary, not silently
+        // constructed into a SessionId that escapes the sessions dir.
+        for evil in ["../../etc/passwd", "..", "/etc/foo", "a/b", "x\\y", ""] {
+            let json = format!("\"{evil}\"");
+            let res: Result<SessionId, _> = serde_json::from_str(&json);
+            assert!(
+                res.is_err(),
+                "Deserialize must reject path-traversal id {evil:?}: got {res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_id_deserialize_accepts_safe_id_issue_800() {
+        // A normal UUID-style id round-trips through the custom Deserialize.
+        let id: SessionId = serde_json::from_str("\"abc-123-xyz\"").unwrap();
+        assert_eq!(id.as_str(), "abc-123-xyz");
+    }
+
+    #[test]
+    fn session_id_from_string_remains_infallible_issue_800() {
+        // from_string stays infallible for internal UUID-bearing callers;
+        // the hard validation is on Deserialize (the untrusted boundary).
+        let id = SessionId::from_string("any-internal-id".to_string());
+        assert_eq!(id.as_str(), "any-internal-id");
     }
 
     #[test]

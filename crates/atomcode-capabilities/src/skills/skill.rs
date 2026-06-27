@@ -30,9 +30,17 @@ impl Skill {
         let positional: Vec<&str> = arguments.split_whitespace().collect();
         let skill_dir = self.skill_dir.to_string_lossy();
 
+        // SECURITY (issue #765): expand shell injections on the RAW TEMPLATE FIRST,
+        // THEN substitute user arguments. The previous order (substitute first,
+        // then `expand_shell_injections`) meant a user argument containing
+        // `` `whoami` `` was substituted into the result and THEN scanned for
+        // backtick commands — executing the user's argument as a shell command.
+        // Running shell pre-exec on the template-only string means user arguments
+        // are never scanned for shell metacharacters; they flow in as inert text.
+        let t = expand_shell_injections(self.template.as_str());
+
         // SINGLE left-to-right pass: each substitution's value is emitted literally and
         // never re-scanned — so an argument that itself contains `$1` is NOT re-expanded.
-        let t = self.template.as_str();
         let mut result = String::with_capacity(t.len());
         let mut i = 0;
         while i < t.len() {
@@ -50,7 +58,7 @@ impl Skill {
         if !self.template.contains("$ARGUMENTS") && !arguments.trim().is_empty() {
             result = format!("{}\n\nARGUMENTS: {}", result.trim_end(), arguments);
         }
-        expand_shell_injections(&result)
+        result
     }
 }
 
@@ -295,6 +303,43 @@ mod tests {
         assert_eq!(skill("do $ARGUMENTS now").expand("a b c", ""), "do a b c now");
         assert_eq!(skill("first=$0 second=$1").expand("a b", "").lines().next().unwrap(), "first=a second=b");
         assert_eq!(skill("idx=$ARGUMENTS[1]").expand("a b", ""), "idx=b");
+    }
+
+    // ── issue #765: shell injection via argument substitution order ──
+
+    #[test]
+    fn user_argument_backtick_is_not_executed_issue_765() {
+        // A user argument containing a backtick command MUST NOT be executed.
+        // Pre-fix, expand_shell_injections ran AFTER $ARGUMENTS substitution,
+        // so `!`...`` in the argument was scanned and shelled out. Post-fix,
+        // shell pre-exec runs on the raw template first; arguments flow in as
+        // inert text and are never scanned for shell metacharacters.
+        // The argument here is `!`whoami`` — if the bug were present, the
+        // output would contain the user's login name; we assert it contains
+        // the argument verbatim instead.
+        let arg = "!`whoami`";
+        let out = skill("run $ARGUMENTS now").expand(arg, "");
+        assert!(
+            out.contains(arg),
+            "user argument must appear verbatim, not be shell-executed: {out:?}"
+        );
+        // And the result must NOT contain a lone `!` followed by backticks
+        // having been replaced by command output — simplest invariant: the
+        // argument substring is still present unchanged.
+        assert!(out.starts_with("run !`whoami` now"), "unexpected: {out:?}");
+    }
+
+    #[test]
+    fn template_backtick_still_executes_issue_765() {
+        // The fix must NOT break legitimate template-side shell pre-exec:
+        // `!`cmd`` in the TEMPLATE itself is still expanded. We use `!`echo``:
+        // cross-platform, deterministic output. Skip on environments where
+        // `sh -c` is unavailable (rare; guarded by the helper itself).
+        let out = skill("hi !`echo ok`").expand("ARG", "");
+        assert!(
+            out.contains("hi ") && out.contains("ok"),
+            "template backtick must still execute: {out:?}"
+        );
     }
 
     #[test]
