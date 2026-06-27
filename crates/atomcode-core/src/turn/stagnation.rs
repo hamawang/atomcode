@@ -47,7 +47,9 @@ const IGNORED_METADATA_KEYS: &[&str] = &[
 ///
 /// Returns `true` if this execution is novel (genuine forward progress) or
 /// represents a tool error. `false` only when the output is a repeat of
-/// previously-seen content (stagnation).
+    /// Returns `true` if this execution is novel (genuine forward progress) or
+    /// represents a tool error. `false` when the output is empty or a repeat of
+    /// previously-seen content (stagnation).
 ///
 /// **Error handling**: errors return `true` — they are legitimate events, not
 /// stagnation loops. Callers should filter/preprocess tool errors **before**
