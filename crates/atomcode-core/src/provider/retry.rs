@@ -214,6 +214,13 @@ pub async fn send_with_retry(
                         }
                     }
                     let wait = retry_after.unwrap_or_else(|| compute_backoff(attempt, policy));
+                    tracing::debug!(
+                        attempt,
+                        max_attempts = policy.max_attempts,
+                        wait_ms = wait.as_millis() as u64,
+                        status = %status,
+                        "retrying request (retryable status)"
+                    );
                     tokio::time::sleep(wait).await;
                     continue;
                 }
@@ -222,6 +229,13 @@ pub async fn send_with_retry(
             Err(e) => {
                 if is_retryable_error(&e) && attempt < policy.max_attempts {
                     let wait = compute_backoff(attempt, policy);
+                    tracing::debug!(
+                        attempt,
+                        max_attempts = policy.max_attempts,
+                        wait_ms = wait.as_millis() as u64,
+                        error = %e,
+                        "retrying request (retryable error)"
+                    );
                     last_err = Some(e);
                     tokio::time::sleep(wait).await;
                     continue;
@@ -268,7 +282,6 @@ where
                 return Err(e);
             }
         };
-        // TODO: trace marker when atomcode-core gets a trace macro
         match client.execute(req).await {
             Ok(resp) => {
                 let status = resp.status();
@@ -284,6 +297,13 @@ where
                         }
                     }
                     let wait = retry_after.unwrap_or_else(|| compute_backoff(attempt, policy));
+                    tracing::debug!(
+                        attempt,
+                        max_attempts = policy.max_attempts,
+                        wait_ms = wait.as_millis() as u64,
+                        status = %status,
+                        "retrying request (retryable status)"
+                    );
                     tokio::time::sleep(wait).await;
                     continue;
                 }
@@ -292,6 +312,13 @@ where
             Err(e) => {
                 if is_retryable_error(&e) && attempt < policy.max_attempts {
                     let wait = compute_backoff(attempt, policy);
+                    tracing::debug!(
+                        attempt,
+                        max_attempts = policy.max_attempts,
+                        wait_ms = wait.as_millis() as u64,
+                        error = %e,
+                        "retrying request (retryable error)"
+                    );
                     last_err = Some(e);
                     tokio::time::sleep(wait).await;
                     continue;
@@ -328,6 +355,13 @@ pub fn send_with_retry_blocking(
                 if is_retryable_status(resp.status()) && attempt < policy.max_attempts {
                     let wait = parse_retry_after(resp.headers())
                         .unwrap_or_else(|| compute_backoff(attempt, policy));
+                    tracing::debug!(
+                        attempt,
+                        max_attempts = policy.max_attempts,
+                        wait_ms = wait.as_millis() as u64,
+                        status = %resp.status(),
+                        "retrying request (retryable status)"
+                    );
                     std::thread::sleep(wait);
                     continue;
                 }
@@ -336,6 +370,13 @@ pub fn send_with_retry_blocking(
             Err(e) => {
                 if is_retryable_error(&e) && attempt < policy.max_attempts {
                     let wait = compute_backoff(attempt, policy);
+                    tracing::debug!(
+                        attempt,
+                        max_attempts = policy.max_attempts,
+                        wait_ms = wait.as_millis() as u64,
+                        error = %e,
+                        "retrying request (retryable error)"
+                    );
                     last_err = Some(e);
                     std::thread::sleep(wait);
                     continue;
