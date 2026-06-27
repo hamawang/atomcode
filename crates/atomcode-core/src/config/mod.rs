@@ -56,7 +56,7 @@ pub const LINUX_RULES: &str = "";
 
 /// Get platform-specific rules for the current OS.
 /// On Windows, the rules are parameterized by the shell program.
-pub fn platform_rules(_shell_program: &str) -> &'static str {
+pub fn platform_rules() -> &'static str {
     // NOTE: On Windows we now use windows_rules(shell_program) which returns
     // an owned String. This const-returning function is kept for backward
     // compatibility with call sites that don't yet pass shell_program.

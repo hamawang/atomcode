@@ -321,7 +321,8 @@ pub(crate) async fn build_turn_parts(
         tool_registry.register_sync(Box::new(EditFileTool));
     }
     if enabled("bash") {
-        tool_registry.register_sync(Box::new(BashTool));
+        let shell_program = atomcode_core::config::ShellConfig::default().resolve_program();
+        tool_registry.register_sync(Box::new(BashTool { shell_program }));
     }
     if enabled("grep") {
         tool_registry.register_sync(Box::new(GrepTool));
