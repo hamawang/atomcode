@@ -57,13 +57,12 @@ pub fn execution_made_progress(
     arguments: &serde_json::Value,
     result_content: &str,
     metadata: Option<&std::collections::HashMap<String, serde_json::Value>>,
-    recent_signatures: &HashSet<String>,
-) -> (bool, HashSet<String>) {
+    signatures: &mut HashSet<String>,
+) -> bool {
     // Error results never count as progress (and also shouldn't trigger
     // stagnation warnings — errors are legitimate events, not loops).
-    // Return the original set unchanged.
     if result_content.is_empty() || result_content.contains("[error:") || result_content.contains("Error: ") {
-        return (false, recent_signatures.clone());
+        return false;
     }
 
     let tool_args = if MUTATING_PROGRESS_TOOLS.contains(&tool_name) {
@@ -75,19 +74,18 @@ pub fn execution_made_progress(
     let Some(sig) = build_tool_progress_signature(tool_name, result_content, metadata, tool_args)
     else {
         // Unserializable payload — can't judge, assume progress.
-        return (true, recent_signatures.clone());
+        return true;
     };
 
-    let mut updated = recent_signatures.clone();
-    if updated.contains(&sig) {
-        return (false, updated);
+    if signatures.contains(&sig) {
+        return false;
     }
 
-    if updated.len() >= MAX_SIGNATURES {
-        updated.clear();
+    if signatures.len() >= MAX_SIGNATURES {
+        signatures.clear();
     }
-    updated.insert(sig);
-    (true, updated)
+    signatures.insert(sig);
+    true
 }
 
 // ── Internal helpers ─────────────────────────────────────────────────────────
@@ -116,12 +114,7 @@ fn build_tool_progress_signature(
 
     let serialized = serde_json::to_string(&serde_json::Value::Object(payload));
     let serialized = serialized.ok()?;
-    // Defensive guard: serde_json::to_string always produces at least "{}" (2 chars)
-    // for a valid JSON object, so this check should never trigger — kept as a
-    // safety net in case of future refactoring.
-    if serialized.is_empty() {
-        return None;
-    }
+    debug_assert!(!serialized.is_empty(), "valid JSON object never serializes to empty string");
 
     let mut hasher = Sha256::new();
     hasher.update(serialized.as_bytes());
@@ -155,38 +148,37 @@ mod tests {
 
     #[test]
     fn empty_result_is_not_progress() {
-        let sigs = HashSet::new();
+        let mut sigs = HashSet::new();
         let args = serde_json::json!({});
-        let (progress, _) = execution_made_progress("read", &args, "", None, &sigs);
+        let progress = execution_made_progress("read", &args, "", None, &mut sigs);
         assert!(!progress, "empty result cannot be progress");
     }
 
     #[test]
     fn error_content_is_not_progress() {
-        let sigs = HashSet::new();
+        let mut sigs = HashSet::new();
         let args = serde_json::json!({});
-        let (progress, _) =
-            execution_made_progress("read", &args, "[error: file not found]", None, &sigs);
+        let progress =
+            execution_made_progress("read", &args, "[error: file not found]", None, &mut sigs);
         assert!(!progress, "error content cannot be progress");
     }
 
     #[test]
     fn error_capital_e_format_is_not_progress() {
-        let sigs = HashSet::new();
+        let mut sigs = HashSet::new();
         let args = serde_json::json!({});
-        let (progress, _) =
-            execution_made_progress("read", &args, "Error: unknown tool 'foo'", None, &sigs);
+        let progress =
+            execution_made_progress("read", &args, "Error: unknown tool 'foo'", None, &mut sigs);
         assert!(!progress, "'Error: ' format cannot be progress");
     }
 
     #[test]
     fn first_execution_makes_progress() {
-        let sigs = HashSet::new();
+        let mut sigs = HashSet::new();
         let args = serde_json::json!({});
-        let (progress, updated) =
-            execution_made_progress("read", &args, "file content", None, &sigs);
+        let progress = execution_made_progress("read", &args, "file content", None, &mut sigs);
         assert!(progress, "first execution must count as progress");
-        assert_eq!(updated.len(), 1, "one signature inserted");
+        assert_eq!(sigs.len(), 1, "one signature inserted");
     }
 
     #[test]
@@ -194,11 +186,11 @@ mod tests {
         let mut sigs = HashSet::new();
         let args = serde_json::json!({});
 
-        let (_, updated) = execution_made_progress("read", &args, "same output", None, &sigs);
-        sigs = updated;
+        let progress1 = execution_made_progress("read", &args, "same output", None, &mut sigs);
+        assert!(progress1, "first call must make progress");
 
-        let (progress, _) = execution_made_progress("read", &args, "same output", None, &sigs);
-        assert!(!progress, "identical output must be stagnation");
+        let progress2 = execution_made_progress("read", &args, "same output", None, &mut sigs);
+        assert!(!progress2, "identical output must be stagnation");
     }
 
     #[test]
@@ -206,11 +198,11 @@ mod tests {
         let mut sigs = HashSet::new();
         let args = serde_json::json!({});
 
-        let (_, updated) = execution_made_progress("read", &args, "old output", None, &sigs);
-        sigs = updated;
+        let progress1 = execution_made_progress("read", &args, "old output", None, &mut sigs);
+        assert!(progress1, "first output must make progress");
 
-        let (progress, _) = execution_made_progress("read", &args, "new output", None, &sigs);
-        assert!(progress, "different output is progress");
+        let progress2 = execution_made_progress("read", &args, "new output", None, &mut sigs);
+        assert!(progress2, "different output is progress");
     }
 
     #[test]
@@ -219,14 +211,14 @@ mod tests {
         let args1 = serde_json::json!({"file_path": "a.rs", "old_string": "x"});
         let args2 = serde_json::json!({"file_path": "b.rs", "old_string": "y"});
 
-        let (_, updated) =
-            execution_made_progress("edit_file", &args1, "edit applied", None, &sigs);
-        sigs = updated;
+        let progress1 =
+            execution_made_progress("edit_file", &args1, "edit applied", None, &mut sigs);
+        assert!(progress1, "first edit must make progress");
 
         // Different args on mutating tool → different signature → progress
-        let (progress, _) =
-            execution_made_progress("edit_file", &args2, "edit applied", None, &sigs);
-        assert!(progress, "different edit target is progress");
+        let progress2 =
+            execution_made_progress("edit_file", &args2, "edit applied", None, &mut sigs);
+        assert!(progress2, "different edit target is progress");
     }
 
     #[test]
@@ -234,13 +226,13 @@ mod tests {
         let mut sigs = HashSet::new();
         let args = serde_json::json!({"file_path": "a.rs", "old_string": "x"});
 
-        let (_, updated) =
-            execution_made_progress("edit_file", &args, "edit applied", None, &sigs);
-        sigs = updated;
+        let progress1 =
+            execution_made_progress("edit_file", &args, "edit applied", None, &mut sigs);
+        assert!(progress1, "first edit must make progress");
 
-        let (progress, _) =
-            execution_made_progress("edit_file", &args, "edit applied", None, &sigs);
-        assert!(!progress, "same edit call with same result is stagnation");
+        let progress2 =
+            execution_made_progress("edit_file", &args, "edit applied", None, &mut sigs);
+        assert!(!progress2, "same edit call with same result is stagnation");
     }
 
     #[test]
@@ -249,14 +241,14 @@ mod tests {
         let args1 = serde_json::json!({"query": "foo"});
         let args2 = serde_json::json!({"query": "bar"});
 
-        let (_, updated) =
-            execution_made_progress("grep", &args1, "match found", None, &sigs);
-        sigs = updated;
+        let progress1 =
+            execution_made_progress("grep", &args1, "match found", None, &mut sigs);
+        assert!(progress1, "first call must make progress");
 
         // read-only tool: different args but same output → stagnation
-        let (progress, _) =
-            execution_made_progress("grep", &args2, "match found", None, &sigs);
-        assert!(!progress, "non-mutating: same output is stagnation even with different args");
+        let progress2 =
+            execution_made_progress("grep", &args2, "match found", None, &mut sigs);
+        assert!(!progress2, "non-mutating: same output is stagnation even with different args");
     }
 
     #[test]
@@ -281,17 +273,16 @@ mod tests {
     #[test]
     fn set_bounded_by_max_signatures() {
         // Fill to MAX_SIGNATURES, then one more → set clears and inserts one
-        let sigs: HashSet<String> = (0..MAX_SIGNATURES)
+        let mut sigs: HashSet<String> = (0..MAX_SIGNATURES)
             .map(|i| format!("sig-{i}"))
             .collect();
         assert_eq!(sigs.len(), MAX_SIGNATURES);
 
         let args = serde_json::json!({});
-        let (progress, updated) =
-            execution_made_progress("read", &args, "brand new output", None, &sigs);
+        let progress = execution_made_progress("read", &args, "brand new output", None, &mut sigs);
 
         assert!(progress, "should accept new output even when full");
-        assert_eq!(updated.len(), 1, "set cleared then inserted one signature");
+        assert_eq!(sigs.len(), 1, "set cleared then inserted one signature");
     }
 
     #[test]
@@ -299,14 +290,12 @@ mod tests {
         let mut sigs = HashSet::new();
         let args = serde_json::json!({"command": "cargo check"});
 
-        let (_, updated) =
-            execution_made_progress("bash", &args, "checking...", None, &sigs);
-        sigs = updated;
+        let progress1 = execution_made_progress("bash", &args, "checking...", None, &mut sigs);
+        assert!(progress1, "first bash call must make progress");
 
         // Same command, same output
-        let (progress, _) =
-            execution_made_progress("bash", &args, "checking...", None, &sigs);
-        assert!(!progress, "same bash command + same output is stagnation");
+        let progress2 = execution_made_progress("bash", &args, "checking...", None, &mut sigs);
+        assert!(!progress2, "same bash command + same output is stagnation");
     }
 
     #[test]
@@ -315,12 +304,10 @@ mod tests {
         let args1 = serde_json::json!({"command": "cargo check"});
         let args2 = serde_json::json!({"command": "cargo build"});
 
-        let (_, updated) =
-            execution_made_progress("bash", &args1, "checking...", None, &sigs);
-        sigs = updated;
+        let progress1 = execution_made_progress("bash", &args1, "checking...", None, &mut sigs);
+        assert!(progress1, "first bash call must make progress");
 
-        let (progress, _) =
-            execution_made_progress("bash", &args2, "checking...", None, &sigs);
-        assert!(progress, "different bash command is progress (mutating)");
+        let progress2 = execution_made_progress("bash", &args2, "checking...", None, &mut sigs);
+        assert!(progress2, "different bash command is progress (mutating)");
     }
 }
