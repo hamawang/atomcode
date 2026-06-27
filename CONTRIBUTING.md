@@ -32,20 +32,25 @@ Please be respectful and constructive in all interactions. We are committed to p
 
 1. **Fork** the repository on [AtomGit](https://atomgit.com/atomgit_atomcode/atomcode).
 2. **Clone** your fork locally:
-   `ash
-   git clone https://atomgit.com/<your-username>/atomcode.git
-   cd atomcode
-   `
+
+```bash
+git clone https://atomgit.com/<your-username>/atomcode.git
+cd atomcode
+```
+
 3. **Add the upstream remote**:
-   `ash
-   git remote add upstream https://atomgit.com/atomgit_atomcode/atomcode.git
-   `
+
+```bash
+git remote add upstream https://atomgit.com/atomgit_atomcode/atomcode.git
+```
+
 4. **Create a branch** for your change:
-   `ash
-   git checkout -b feat/your-feature
-   # or
-   git checkout -b fix/your-bugfix
-   `
+
+```bash
+git checkout -b feat/your-feature
+# or
+git checkout -b fix/your-bugfix
+```
 
 ## Development Setup
 
@@ -57,17 +62,17 @@ Please be respectful and constructive in all interactions. We are committed to p
 
 ### Build
 
-`ash
+```bash
 # Debug build (fast compilation)
 cargo build
 
 # Release build (optimized)
 cargo build --release
-`
+```
 
 ### Run
 
-`ash
+```bash
 # Run the TUI
 cargo run -p atomcode-cli
 
@@ -80,11 +85,11 @@ cargo run -p atomcode-cli -- -p "summarize this repo"
 
 # Daemon (HTTP API)
 cargo run -p atomcode-daemon
-`
+```
 
 ## Project Structure
 
-`
+```
 atomcode/
   crates/
     atomcode-core/         # Agent engine -- tools, context, LLM communication
@@ -102,7 +107,7 @@ atomcode/
   docs/                    # Internal documentation and design docs
   examples/                # Example configurations (hooks, etc.)
   scripts/                 # Build, release, and setup scripts
-`
+```
 
 ## Making Changes
 
@@ -120,12 +125,12 @@ atomcode/
 
 Follow [Conventional Commits](https://www.conventionalcommits.org/):
 
-`
+```
 feat: add Python devserver detection
 fix: handle empty file in read_symbol
 docs: update architecture diagram
 chore: bump ratatui to 0.29
-`
+```
 
 Keep the subject line under 72 characters. Use the body for additional context when needed.
 
@@ -162,7 +167,7 @@ Keep the subject line under 72 characters. Use the body for additional context w
 
 ## Testing
 
-`ash
+```bash
 # Run all tests
 cargo test
 
@@ -180,7 +185,7 @@ cargo fmt
 
 # Run linter
 cargo clippy
-`
+```
 
 ### Test Guidelines
 
@@ -192,19 +197,23 @@ cargo clippy
 ## Submitting a Pull Request
 
 1. **Ensure your changes build and pass tests**:
-   `ash
-   cargo build && cargo test && cargo clippy
-   `
+
+```bash
+cargo build && cargo test && cargo clippy
+```
+
 2. **Push your branch**:
-   `ash
-   git push origin feat/your-feature
-   `
+
+```bash
+git push origin feat/your-feature
+```
+
 3. **Open a Pull Request** against main on the upstream repository.
 4. **Fill in the PR description** with:
    - What the change does
    - Why the change is needed
    - How it was tested
-   - Any related issues (e.g., "Closes #42")
+   - Any related issues (e.g., Closes #42)
 5. **Wait for CI** to pass and for a maintainer to review.
 6. **Address review feedback** -- push additional commits to your branch as needed.
 
