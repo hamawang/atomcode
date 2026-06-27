@@ -56,7 +56,7 @@ git checkout -b fix/your-bugfix
 
 ### Prerequisites
 
-- **Rust 1.88+** -- install via [rustup](https://rustup.rs/)
+- **Rust 1.75+** -- install via [rustup](https://rustup.rs/)
 - **Git**
 - A supported LLM provider API key (for runtime testing)
 
