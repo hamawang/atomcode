@@ -59,12 +59,22 @@ impl Tool for SearchReplaceTool {
     }
 
     fn validate_args(&self, args: &str) -> std::result::Result<(), String> {
-        serde_json::from_str::<SearchReplaceArgs>(args)
-            .map(|_| ())
-            .map_err(|e| format!(
-                "{} (could not parse search_replace arguments; check `search` and `replace` are present)",
-                e
-            ))
+        let parsed: SearchReplaceArgs = match serde_json::from_str(args) {
+            Ok(p) => p,
+            Err(e) => {
+                return Err(format!("{} (could not parse search_replace arguments; check `search` and `replace` are present)", e));
+            }
+        };
+        // Reject empty search string: an empty pattern matches every
+        // position in every file, so `replace` would wipe or corrupt
+        // the entire content of every scanned file (#739). Block at the
+        // validation boundary so the tool never starts scanning.
+        if parsed.search.is_empty() {
+            return Err(
+                "`search` must not be empty — an empty pattern matches every position and would corrupt every scanned file".to_string(),
+            );
+        }
+        Ok(())
     }
 
     fn approval(&self, args: &str) -> ApprovalRequirement {
@@ -113,6 +123,16 @@ impl Tool for SearchReplaceTool {
 
     async fn execute(&self, args: &str, ctx: &ToolContext) -> Result<ToolResult> {
         let parsed: SearchReplaceArgs = serde_json::from_str(args)?;
+        // Defensive: validate_args already blocks empty search, but
+        // belt-and-suspenders in case execute is called directly. An
+        // empty pattern would match every position and wipe every file.
+        if parsed.search.is_empty() {
+            return Ok(ToolResult {
+                call_id: String::new(),
+                output: "`search` must not be empty — refusing to run (would corrupt every scanned file)".to_string(),
+                success: false,
+            });
+        }
         let wd = ctx.working_dir.read().await.clone();
         let search_dir =
             match super::inspect_path_access(parsed.path.as_deref().unwrap_or("."), &wd) {
@@ -438,5 +458,52 @@ mod tests {
             std::fs::read_to_string(dir.path().join("src/app.md")).unwrap(),
             "needle\n"
         );
+    }
+
+    // Regression for #739: an empty `search` string must be rejected at
+    // validation time. An empty pattern matches every position in every
+    // scanned file, so `replace` would wipe or corrupt the entire content
+    // of every file in scope. The fix blocks it in validate_args AND
+    // execute (defensive).
+    #[test]
+    fn search_replace_rejects_empty_search_in_validate_args() {
+        let tool = SearchReplaceTool;
+        // Empty search string — the dangerous case.
+        let args = r#"{"search": "", "replace": "X"}"#;
+        let res = tool.validate_args(args);
+        assert!(res.is_err(), "empty search must be rejected");
+        let msg = res.unwrap_err();
+        assert!(
+            msg.contains("must not be empty"),
+            "error must mention empty search, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn search_replace_rejects_empty_search_even_with_other_fields() {
+        let tool = SearchReplaceTool;
+        // Empty search + glob + path + regex flag — still rejected.
+        let args = r#"{"search": "", "replace": "X", "glob": "*.rs", "path": ".", "regex": false}"#;
+        let res = tool.validate_args(args);
+        assert!(res.is_err(), "empty search must be rejected regardless of other fields");
+    }
+
+    #[test]
+    fn search_replace_accepts_nonempty_search() {
+        let tool = SearchReplaceTool;
+        let args = r#"{"search": "needle", "replace": "X"}"#;
+        let res = tool.validate_args(args);
+        assert!(res.is_ok(), "non-empty search must be accepted: {:?}", res);
+    }
+
+    #[test]
+    fn search_replace_rejects_empty_replace_too() {
+        // Sanity: the args parser requires both fields present. The empty
+        // REPLACE string is NOT a security risk (it deletes the match,
+        // which is a valid operation), so it should be accepted.
+        let tool = SearchReplaceTool;
+        let args = r#"{"search": "needle", "replace": ""}"#;
+        let res = tool.validate_args(args);
+        assert!(res.is_ok(), "empty replace with non-empty search is valid: {:?}", res);
     }
 }
