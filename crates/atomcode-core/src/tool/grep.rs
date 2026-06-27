@@ -314,6 +314,14 @@ impl GrepTool {
 /// (the `ignore` crate has no async API and the per-file reads block).
 /// Keeping it off the async worker keeps cancellation responsive while a
 /// hung filesystem is traversed. Returns (formatted match lines, files searched).
+/// Upper bound on a single file's size that `grep` will read into memory.
+/// A malicious or accidental multi-GB file in the scan tree would otherwise
+/// exhaust memory: `read_to_string` loads the whole file, then
+/// `content.lines().collect()` clones into a Vec — roughly 2x the file size.
+/// 10 MiB matches the issue's recommendation and is far above any reasonable
+/// source file; oversized files (logs, data dumps) are skipped with a debug trace.
+const MAX_GREP_FILE_SIZE: u64 = 10 * 1024 * 1024;
+
 fn grep_walk(
     resolved: &std::path::Path,
     re: &regex::Regex,
@@ -361,6 +369,16 @@ fn grep_walk(
             continue;
         }
 
+        // Size guard: skip oversized files BEFORE reading (#769).
+        // `read_to_string` loads the whole file into memory, then
+        // `content.lines().collect()` clones it — ~2x file size. A multi-GB
+        // file in the scan tree would exhaust memory.
+        if let Ok(meta) = std::fs::metadata(file_path) {
+            if meta.len() > MAX_GREP_FILE_SIZE {
+                tracing::debug!(path = %file_path.display(), size = meta.len(), "grep skipping oversized file");
+                continue;
+            }
+        }
         // Read file (skip binary)
         let content = match std::fs::read_to_string(file_path) {
             Ok(c) => c,
@@ -679,5 +697,65 @@ mod tests {
             extract_graph_candidates("not data_is_mixin"),
             Some("data_is_mixin".into())
         );
+    }
+
+    // Regression for #769: grep must skip files larger than MAX_GREP_FILE_SIZE
+    // instead of reading them into memory (which would OOM on a multi-GB file).
+    use super::grep_walk;
+    use super::MAX_GREP_FILE_SIZE;
+    use std::io::Write;
+    use tempfile::tempdir;
+
+    #[test]
+    fn grep_skips_oversized_file() {
+        let dir = tempdir().expect("tempdir");
+        // Use a .txt extension: .log files are skipped by grep_walk's noise
+        // filter (independent of the size guard we are testing).
+        let big_path = dir.path().join("big.txt");
+        let mut f = std::fs::File::create(&big_path).expect("create");
+        // Write MAX_GREP_FILE_SIZE + 1 bytes of ASCII (no NUL → not binary).
+        let chunk = "a".repeat(1024);
+        let needed = MAX_GREP_FILE_SIZE as usize + 1;
+        let mut written = 0usize;
+        while written < needed {
+            let take = std::cmp::min(1024, needed - written);
+            f.write_all(&chunk.as_bytes()[..take]).expect("write");
+            written += take;
+        }
+        f.sync_all().expect("sync");
+        drop(f);
+
+        let meta = std::fs::metadata(&big_path).expect("metadata");
+        assert!(meta.len() > MAX_GREP_FILE_SIZE, "test setup wrong");
+
+        // Small file containing the pattern so grep has at least one match.
+        let small_path = dir.path().join("small.txt");
+        std::fs::write(&small_path, "needle in a haystack\n").expect("write small");
+
+        let re = regex::Regex::new("needle").expect("regex");
+        // grep_walk(resolved, re, wd, max, context_lines)
+        let (matches, files_searched) =
+            grep_walk(dir.path(), &re, dir.path(), 50, 0);
+
+        // The oversized file must NOT contribute matches (skipped before read).
+        assert!(
+            matches.iter().all(|m| !m.contains("big.txt")),
+            "oversized file must be skipped, but appeared in matches: {:?}",
+            matches
+        );
+        // Only the small file should have been searched (files_searched counts
+        // files actually read past the size guard).
+        assert_eq!(
+            files_searched, 1,
+            "only the small file should have been searched, got {files_searched}"
+        );
+        // And the small file contributed at least one match.
+        assert!(!matches.is_empty(), "small file must match the pattern");
+    }
+
+    #[test]
+    fn grep_max_grep_file_size_is_10mib() {
+        // Pin the limit so a future careless bump is caught by review.
+        assert_eq!(MAX_GREP_FILE_SIZE, 10 * 1024 * 1024);
     }
 }
