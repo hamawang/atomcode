@@ -101,6 +101,19 @@ fn walk(dir: &Path, depth: usize, max: usize, out: &mut Vec<String>) {
             return;
         }
         let name = e.file_name().to_string_lossy().to_string();
+        // SECURITY (issue #196): do NOT follow symlinks. `DirEntry::file_type`
+        // follows the link and reports the TARGET's type, so a symlink to
+        // another project's directory was treated as a directory and recursed
+        // into, escaping the workspace and leaking unrelated project structure.
+        // Use `symlink_metadata` (which does NOT resolve the link) to detect
+        // symlinks explicitly, then mark them instead of recursing.
+        let is_symlink = std::fs::symlink_metadata(e.path())
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        if is_symlink {
+            out.push(format!("{indent}{name} -> (symlink, not followed)"));
+            continue;
+        }
         let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
         if is_dir {
             if is_skip_dir(&name) {
@@ -162,5 +175,60 @@ mod tests {
         let r = ListDirTool.execute(r#"{"path":"nope"}"#, &ctx(d.path())).await;
         assert!(r.is_error);
         assert!(r.content.contains("Directory not found"), "{}", r.content);
+    }
+
+    // ── issue #196: list_directory must not follow symlinks ──
+
+    /// Regression: a symlink to an external directory must NOT be recursed
+    /// into. Pre-fix, `DirEntry::file_type().is_dir()` followed the link and
+    /// reported the target's type, so a symlink to another project leaked
+    /// its full tree into the listing (workspace isolation broken). Post-fix,
+    /// `symlink_metadata` detects the link and marks it instead of recursing.
+    ///
+    /// Gated to unix: creating a symlink requires elevated privileges on
+    /// Windows (developer mode / admin), so the test would be flaky there.
+    /// The fix itself is platform-agnostic (`symlink_metadata` works everywhere).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlink_to_external_dir_is_not_followed_issue_196() {
+        use std::os::unix::fs::symlink;
+        let workspace = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        // Real files in the EXTERNAL dir — these must NOT appear in the listing.
+        std::fs::create_dir(external.path().join("secret")).unwrap();
+        std::fs::write(external.path().join("secret/leaked.txt"), "TOPSECRET").unwrap();
+        // A symlink INSIDE the workspace pointing at the external dir.
+        symlink(external.path(), workspace.path().join("linkout")).unwrap();
+        // And a normal subdir + file in the workspace, which MUST appear.
+        std::fs::create_dir(workspace.path().join("src")).unwrap();
+        std::fs::write(workspace.path().join("src/main.rs"), "fn main(){}").unwrap();
+        std::fs::write(workspace.path().join("README.md"), "hi").unwrap();
+
+        let r = ListDirTool.execute(
+            r#"{"depth":3}"#,
+            &ctx(workspace.path()),
+        )
+        .await;
+        assert!(!r.is_error, "{}", r.content);
+        // The symlink must be marked, not followed.
+        assert!(
+            r.content.contains("linkout") && r.content.contains("symlink"),
+            "symlink must be marked as not-followed: {}",
+            r.content
+        );
+        // The external dir's contents must NOT leak into the listing.
+        assert!(
+            !r.content.contains("secret"),
+            "external dir must not be recursed into: {}",
+            r.content
+        );
+        assert!(
+            !r.content.contains("leaked.txt"),
+            "external file must not appear: {}",
+            r.content
+        );
+        // Sanity: the workspace's own files DO appear.
+        assert!(r.content.contains("src"), "{}", r.content);
+        assert!(r.content.contains("README.md"), "{}", r.content);
     }
 }
