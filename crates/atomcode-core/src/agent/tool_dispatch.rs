@@ -107,6 +107,18 @@ impl AgentLoop {
                 success,
                 duration,
             } => {
+                // Record a session-level file change. `created` is sticky:
+                // once a file is recorded as created it stays created even if
+                // later edited in the same session, so the summary reflects
+                // what the session brought into existence vs. merely touched.
+                let mut record_session_change = |path: String, kind: &'static str| {
+                    match self.session_file_changes.get(&path) {
+                        Some("created") => {} // keep sticky created
+                        _ => {
+                            self.session_file_changes.insert(path, kind);
+                        }
+                    }
+                };
                 // Track files for discipline
                 if let Some(pos) = output.find("Edited ") {
                     // Extract full path from "Edited /path/to/file ..." or "Edited /path/to/file\n..."
@@ -121,7 +133,7 @@ impl AgentLoop {
                     if !full_path_str.is_empty() {
                         let file = full_path_str.to_string();
                         // Track cumulative session-level file change
-                        self.session_file_changes.insert(file.clone(), "modified");
+                        record_session_change(file.clone(), "modified");
                         if !self.files_edited_this_turn.contains(&file) {
                             self.files_edited_this_turn.push(file);
                         }
@@ -151,7 +163,7 @@ impl AgentLoop {
                     if !full_path_str.is_empty() {
                         let file = full_path_str.to_string();
                         // Track cumulative session-level file change
-                        self.session_file_changes.insert(file.clone(), op_kind);
+                        record_session_change(file.clone(), op_kind);
                         if !self.files_edited_this_turn.contains(&file) {
                             self.files_edited_this_turn.push(file);
                         }
@@ -167,7 +179,7 @@ impl AgentLoop {
                     );
                     // Sync session-level tracking for files added by bash/search_replace helpers
                     for f in &self.files_edited_this_turn[before..] {
-                        self.session_file_changes.entry(f.clone()).or_insert("modified");
+                        record_session_change(f.clone(), "modified");
                     }
                 }
                 if matches!(

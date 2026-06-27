@@ -666,6 +666,13 @@ pub struct AgentLoop {
     /// Populated in `forward_turn_event` alongside `files_edited_this_turn`.
     /// Emitted as a summary in `finish_turn` so the user sees how many files
     /// were changed in the current session after every turn.
+    ///
+    /// Scope: session-level — intentionally NOT cleared on `SetGoal` (that is
+    /// goal-scoped `goal_files_edited`) nor at the turn boundary (`files_edited_this_turn`).
+    /// It grows for the lifetime of the `AgentLoop` and is released when the
+    /// agent is dropped. A `created` entry is sticky: once a file is recorded as
+    /// created it stays `created` even if later edited, so the summary reflects
+    /// what the session brought into existence vs. what it merely touched.
     session_file_changes: std::collections::BTreeMap<String, &'static str>,
 
     /// Goal evaluator — built lazily in `run()` from evaluator_provider config.
