@@ -31,8 +31,8 @@
   <img src="https://img.shields.io/badge/rust-1.88%2B-orange" alt="rust">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20HarmonyOS PC%20%7C%20Windows-lightgrey" alt="platform">
-    <a href="https://atomgit.com/atomgit_atomcode/atomcode" target="_blank">
-    <img src="https://atomgit.com/atomgit_atomcode/atomcode/star/badge.svg" alt="AtomGit Star"/>
+    <a href="https://gitcode.com/atomgit_atomcode/atomcode" target="_blank">
+    <img src="https://gitcode.com/atomgit_atomcode/atomcode/star/badge.svg" alt="AtomGit Star"/>
   </a>
 </p>
 
@@ -145,7 +145,7 @@ AtomCode 是一款住在你终端里的 AI 编码助手。用自然语言给它�
 ### 从源码构建（推荐）
 
 ```bash
-git clone https://atomgit.com/atomgit_atomcode/atomcode.git
+git clone https://gitcode.com/atomgit_atomcode/atomcode.git
 cd atomcode
 cargo install --path crates/atomcode-cli --locked
 ```
@@ -478,7 +478,7 @@ AtomCode 会自动读取这个文件并注入到系统提示中。AtomCode 也�
 ### 从源码构建
 
 ```bash
-git clone https://atomgit.com/atomgit_atomcode/atomcode.git
+git clone https://gitcode.com/atomgit_atomcode/atomcode.git
 cd atomcode
 
 # Debug 构建（编译快、运行慢）
@@ -588,7 +588,7 @@ cargo install --path crates/atomcode-cli
 - **新增工具** —— 在 `crates/atomcode-core/src/tool/` 下实现 `Tool` trait
 - **新增模型提供方** —— 在 `crates/atomcode-core/src/provider/` 下实现 `LlmProvider`
 - **改进 UI** —— 渲染相关代码在 `crates/atomcode-tuix/src/render/`
-- **修 Bug** —— 到 [Issues](https://atomgit.com/atomgit_atomcode/atomcode/issues) 上挑一个
+- **修 Bug** —— 到 [Issues](https://gitcode.com/atomgit_atomcode/atomcode/issues) 上挑一个
 
 ## 社区交流
 
