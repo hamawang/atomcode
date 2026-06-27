@@ -478,6 +478,11 @@ pub fn repair_json(s: &str) -> String {
     // Remove trailing commas before } or ]. Both the `,` and the
     // closing brace must be structural — a literal `,}` inside a
     // string value (e.g. `"tail,}"`) must survive unchanged.
+    //
+    // Guarded by MAX_TRAILING_COMMA_ITERATIONS to prevent infinite
+    // loops on pathological input.
+    const MAX_TRAILING_COMMA_ITERATIONS: usize = 20;
+    let mut iter_count: usize = 0;
     loop {
         let rchars: Vec<char> = result.chars().collect();
         let mask = structural_mask(&rchars);
@@ -500,9 +505,10 @@ pub fn repair_json(s: &str) -> String {
             i += 1;
         }
         result = next;
-        if !changed {
+        if !changed || iter_count >= MAX_TRAILING_COMMA_ITERATIONS {
             break;
         }
+        iter_count += 1;
     }
 
     // If it doesn't start with { or [, wrap it
@@ -882,7 +888,7 @@ mod tests {
         let input = r#"{"file_path": "/src/lib.rs", "old_string": "fn old(){\n}", "new_string": "fn new(){\n}"}"#;
         let result = extract_edit_file_args(input).expect("should parse");
         assert_eq!(result["file_path"], "/src/lib.rs");
-        // \n sequences in old_string/new_string get unescaped to real newlines
+        // \ n sequences in old_string/new_string get unescaped to real newlines
         assert!(result["old_string"].as_str().unwrap().contains('\n'));
         assert!(result["new_string"].as_str().unwrap().contains('\n'));
     }

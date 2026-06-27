@@ -262,10 +262,20 @@ impl Tool for BashTool {
                     } else {
                         current.join(&new_dir)
                     };
-                    let resolved = std::fs::canonicalize(&resolved).unwrap_or(resolved);
-                    if resolved.is_dir() {
-                        let mut wd = ctx.working_dir.write().await;
-                        *wd = resolved;
+                    // Only update working_dir if canonicalize succeeds and
+                    // produces a different (resolved) path.  Using
+                    // unwrap_or(resolved) could set wd to a
+                    // non-existent path, confusing downstream tools that
+                    // key by absolute path (FileStore, LSP).
+                    match std::fs::canonicalize(&resolved) {
+                        Ok(real) => {
+                            let mut wd = ctx.working_dir.write().await;
+                            *wd = real;
+                        }
+                        Err(_) => {
+                            // canonicalize failed (path doesn't exist yet) —
+                            // don't mutate working_dir.
+                        }
                     }
                 }
             }
@@ -1173,6 +1183,31 @@ fn check_destructive_command(command: &str) -> Option<String> {
         false
     }
 
+    // --- P0 FIX: Check privilege escalation on original command BEFORE ---
+    // --- any wrapper stripping or lowercasing can interfere.         -------
+    //
+    // `sudo env rm -rf /` had `sudo` stripped from `stripped_cmd` by
+    // `strip_wrappers` (it stops at `sudo` because of the `tok != "sudo"`
+    // guard, skips `env` as a wrapper arg, then returns `rm -rf /`).
+    // The priv_esc_tools loop later checks the lowercased `cmd`, but an
+    // early check on the original command eliminates this gap entirely.
+    {
+        let priv_esc_tools = [
+            "sudo", "doas", "pkexec", "run0", "dzdo", "pfexec",
+            "systemd-run", "runuser", "su", "machinectl",
+        ];
+        for &tool in &priv_esc_tools {
+            if command.to_lowercase().split_whitespace().any(|tok| {
+                get_base_command(tok) == tool
+            }) {
+                return Some(format!(
+                    "Destructive command detected: Privileged execution via {}. Command: {}",
+                    tool, command
+                ));
+            }
+        }
+    }
+
     // Helper: Extract command after wrapper commands
     fn strip_wrappers(cmd_lower: &str) -> String {
         let wrappers = [
@@ -1256,20 +1291,6 @@ fn check_destructive_command(command: &str) -> Option<String> {
 
     // --- Strip common wrappers for deeper analysis ---
     let stripped_cmd = strip_wrappers(&cmd);
-
-    // --- Phase 2: Alternative privilege escalation tools ---
-    let priv_esc_tools = [
-        "sudo", "doas", "pkexec", "run0", "dzdo", "pfexec",
-        "systemd-run", "runuser", "su", "machinectl",
-    ];
-    for tool in priv_esc_tools {
-        if cmd.split_whitespace().any(|tok| get_base_command(tok) == tool) {
-            return Some(format!(
-                "Destructive command detected: Privileged execution via {}. Command: {}",
-                tool, command
-            ));
-        }
-    }
 
     // --- Phase 2: find -exec / find -delete / xargs detection ---
     // Detect find with -exec or -delete
@@ -3348,6 +3369,37 @@ mod exec_tests {
         );
     }
 
+    // ── P0 regression: wrapper-stripped privilege escalation ────────
+    // `sudo env rm -rf /` must be flagged as privilege escalation.
+    // Previously `strip_wrappers` would peel `sudo` + `env` leaving only
+    // `rm -rf /` for the inner checks, and the later `priv_esc_tools`
+    // loop used the lowercased `cmd` where `sudo` could be missed if the
+    // original command had unusual casing.  The fix moves the priv_esc
+    // check to run on the ORIGINAL command text before stripping.
+    #[test]
+    fn destructive_check_catches_sudo_env_wrapper_stripping() {
+        // `sudo env rm -rf /` — wrapper stripping would remove `sudo` +
+        // `env`, leaving `rm -rf /` which IS checked as destructive, but
+        // `sudo dd if=/dev/zero of=/dev/sda` would have been missed
+        // because `dd` is not in the wrapper-internal destructive list.
+        let result = check_destructive_command("sudo dd if=/dev/zero of=/dev/sda");
+        assert!(
+            result.is_some(),
+            "sudo dd must be caught as privilege escalation + destructive; got: {:?}",
+            result
+        );
+        // Case variations should also be caught.
+        assert!(
+            check_destructive_command("SUdo rm -rf /").is_some(),
+            "SUdo variant must also be caught"
+        );
+        assert!(
+            check_destructive_command("sudo env rm -rf /").is_some(),
+            "sudo env rm -rf / must be caught"
+        );
+    }
+}
+
     /// Background mode (`run_in_background: true`) must (1) return almost
     /// immediately instead of blocking for the command's lifetime, (2) report
     /// a pid + log path, (3) leave the process ALIVE after the tool returns —
@@ -3454,7 +3506,6 @@ mod exec_tests {
             result.output
         );
     }
-}
 
 /// Check whether a bash command touches paths that should inherit the same
 /// approval policy as the dedicated file tools.

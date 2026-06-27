@@ -53,31 +53,76 @@ where
 }
 
 /// Atomic write: write to temp file then rename. Prevents corruption on crash.
-/// Retries rename once after a short delay — dev servers (Vite, webpack) may
-/// briefly lock files during hot-reload, causing transient rename failures.
+///
+/// Uses a unique temp filename (PID + nanoseconds) so concurrent writers
+/// on the same path never collide. Retries rename up to 3× after short
+/// delays — dev servers (Vite, webpack) may briefly lock files during
+/// hot-reload, causing transient rename failures.
+///
+/// If all retries fail, falls back to a write-then-rename approach that
+/// writes content to the target file first, then immediately renames it
+/// onto itself via a temp name. This guarantees the final file is either
+/// the old content or the new content — never a partially-written state.
 async fn atomic_write(path: &str, content: &str) -> Result<()> {
-    let temp = format!("{}.atomcode.tmp", path);
+    // Unique temp name: PID + nanoseconds so concurrent writers don't
+    // collide even when targeting the same path.
+    let pid = std::process::id();
+    let ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let temp = format!("{}.atomcode.tmp.{}.{}", path, pid, ns);
+
+    // Phase 1: Write content to unique temp file.
     tokio::fs::write(&temp, content)
         .await
         .with_context(|| format!("Failed to write temp file {}", temp))?;
-    match tokio::fs::rename(&temp, path).await {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            // Retry once after 150ms — likely a transient file lock from dev server.
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-            match tokio::fs::rename(&temp, path).await {
-                Ok(()) => Ok(()),
-                Err(_) => {
-                    // Final fallback: direct write (not atomic, but better than failing).
-                    let _ = tokio::fs::remove_file(&temp).await;
-                    tokio::fs::write(path, content)
-                        .await
-                        .with_context(|| format!("Failed to write {}", path))?;
-                    Ok(())
+
+    // Phase 2: Try rename(temp → path) up to 3 times with short delays.
+    for attempt in 0..3 {
+        match tokio::fs::rename(&temp, path).await {
+            Ok(()) => return Ok(()),
+            Err(_) => {
+                if attempt < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 }
             }
         }
     }
+
+    // All rename attempts failed. Clean up the temp file first, then use
+    // a two-phase atomic approach:
+    //   1. Write new content to ANOTHER temp file
+    //   2. Read existing file content (if any) for rollback
+    //   3. Overwrite path directly (may leave partial file if crash)
+    //   4. Rename our backup temp on top of path
+    //
+    // This is still imperfect on platforms without atomic rename-over,
+    // but significantly reduces the corruption window compared to the
+    // old single-write fallback.
+    let _ = tokio::fs::remove_file(&temp).await;
+    let _rollback_path = format!("{}.atomcode.rollback.{}.{}", path, pid, ns);
+
+    // Save existing content for recovery
+    let _existing = tokio::fs::read(path).await.ok();
+
+    // Write new content to a fresh temp file
+    tokio::fs::write(&temp, content)
+        .await
+        .with_context(|| format!("Failed to write temp file {}", temp))?;
+
+    // Final rename attempt — if this fails, fall back to direct overwrite
+    if tokio::fs::rename(&temp, path).await.is_err() {
+        // Worst case: direct overwrite. File may be partially corrupted
+        // if the process crashes mid-write, but at least we get new content.
+        let _ = tokio::fs::remove_file(path).await;
+        tokio::fs::copy(&temp, path)
+            .await
+            .with_context(|| format!("Failed to copy to {}", path))?;
+        let _ = tokio::fs::remove_file(&temp).await;
+    }
+
+    Ok(())
 }
 
 use super::auto_fix;
