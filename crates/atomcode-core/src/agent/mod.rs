@@ -3168,7 +3168,13 @@ impl AgentLoop {
                             self.finish_turn(TurnStopReason::Error);
                             return self.last_stop_reason;
                         }
-                    } else if (is_messages_illegal || is_context_overflow) && self.retry_count < 2 {
+                    } else if (is_messages_illegal || is_context_overflow) && self.retry_count < 3 {
+                        // 3 retries (up from 2): defense-in-depth for context
+                        // overflow recovery (#872 L4). Each retry runs
+                        // emergency_compact_to_target which is layered
+                        // (collapse -> LLM summarize -> hard truncate), so
+                        // the extra attempt gives hard truncate a chance
+                        // if LLM summarize fails to reduce enough.
                         self.retry_count += 1;
                         let sys_prompt = self.build_system_prompt();
                         // Auto-discover the proxy's actually-enforced limit
@@ -3436,6 +3442,8 @@ impl AgentLoop {
                 minimal_state.as_deref(),
             )
             .await;
+            // Enforce cold-summary byte ceiling after LLM compression.
+            compression::truncate_cold_summaries(&mut self.conversation);
         }
         if estimate(&self.conversation) <= target_tokens {
             return true;
