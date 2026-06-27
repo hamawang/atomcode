@@ -1441,6 +1441,51 @@ fn edit_file_validate_args_rejects_missing_fields() {
 }
 
 #[test]
+fn test_windows_path_short_name_extraction() {
+    // Windows paths use backslash as separator
+    // Verify that Path::file_name() extracts correctly from Windows-style paths
+
+    // Test 1: Simple Windows path
+    let path = r"C:\Users\test\file.rs";
+    let short = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path);
+    assert_eq!(short, "file.rs", "Should extract filename from Windows path");
+
+    // Test 2: Windows path with spaces
+    let path = r"D:\My Projects\my app\main.rs";
+    let short = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path);
+    assert_eq!(short, "main.rs", "Should handle paths with spaces");
+
+    // Test 3: Unix path (backward compatibility)
+    let path = "/home/user/project/src/lib.rs";
+    let short = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path);
+    assert_eq!(short, "lib.rs", "Should still work with Unix paths");
+
+    // Test 4: Windows root path with drive letter
+    let path = "C:\file.txt";
+    let short = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path);
+    assert_eq!(short, "file.txt", "Should handle root-level Windows paths");
+
+    // Test 5: Network path (UNC)
+    let path = r"\\server\share\folder\doc.md";
+    let short = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path);
+    assert_eq!(short, "doc.md", "Should handle UNC network paths");
+}
+#[test]
 fn search_replace_validate_args_rejects_missing_fields() {
     use crate::tool::search_replace::SearchReplaceTool;
     use crate::tool::Tool as _;
