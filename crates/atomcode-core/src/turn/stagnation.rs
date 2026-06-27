@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 /// Tools whose identical *success* messages can still be real progress when
 /// arguments differ (e.g., many consecutive `edit()` calls on the same file
 /// each replace a different `old_string`).
-const MUTATING_PROGRESS_TOOLS: &[&str] = &["edit", "write", "bash"];
+const MUTATING_PROGRESS_TOOLS: &[&str] = &["edit_file", "write_file", "bash", "search_replace", "create_file"];
 
 /// Max recent signatures before the set is cleared (keeps memory bounded).
 const MAX_SIGNATURES: usize = 32;
@@ -62,7 +62,7 @@ pub fn execution_made_progress(
     // Error results never count as progress (and also shouldn't trigger
     // stagnation warnings — errors are legitimate events, not loops).
     // Return the original set unchanged.
-    if result_content.is_empty() || result_content.contains("[error:") {
+    if result_content.is_empty() || result_content.contains("[error:") || result_content.contains("Error: ") {
         return (false, recent_signatures.clone());
     }
 
@@ -116,6 +116,9 @@ fn build_tool_progress_signature(
 
     let serialized = serde_json::to_string(&serde_json::Value::Object(payload));
     let serialized = serialized.ok()?;
+    // Defensive guard: serde_json::to_string always produces at least "{}" (2 chars)
+    // for a valid JSON object, so this check should never trigger — kept as a
+    // safety net in case of future refactoring.
     if serialized.is_empty() {
         return None;
     }
@@ -168,6 +171,15 @@ mod tests {
     }
 
     #[test]
+    fn error_capital_e_format_is_not_progress() {
+        let sigs = HashSet::new();
+        let args = serde_json::json!({});
+        let (progress, _) =
+            execution_made_progress("read", &args, "Error: unknown tool 'foo'", None, &sigs);
+        assert!(!progress, "'Error: ' format cannot be progress");
+    }
+
+    #[test]
     fn first_execution_makes_progress() {
         let sigs = HashSet::new();
         let args = serde_json::json!({});
@@ -208,12 +220,12 @@ mod tests {
         let args2 = serde_json::json!({"file_path": "b.rs", "old_string": "y"});
 
         let (_, updated) =
-            execution_made_progress("edit", &args1, "edit applied", None, &sigs);
+            execution_made_progress("edit_file", &args1, "edit applied", None, &sigs);
         sigs = updated;
 
         // Different args on mutating tool → different signature → progress
         let (progress, _) =
-            execution_made_progress("edit", &args2, "edit applied", None, &sigs);
+            execution_made_progress("edit_file", &args2, "edit applied", None, &sigs);
         assert!(progress, "different edit target is progress");
     }
 
@@ -223,11 +235,11 @@ mod tests {
         let args = serde_json::json!({"file_path": "a.rs", "old_string": "x"});
 
         let (_, updated) =
-            execution_made_progress("edit", &args, "edit applied", None, &sigs);
+            execution_made_progress("edit_file", &args, "edit applied", None, &sigs);
         sigs = updated;
 
         let (progress, _) =
-            execution_made_progress("edit", &args, "edit applied", None, &sigs);
+            execution_made_progress("edit_file", &args, "edit applied", None, &sigs);
         assert!(!progress, "same edit call with same result is stagnation");
     }
 
