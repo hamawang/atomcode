@@ -42,12 +42,15 @@ pub enum Msg<'a> {
     /// text — there's nothing to put after `— `, so the line stops
     /// at the prefix.
     CpClaimFailedBare,
-    /// Per-tier cascade row — winning tier, fresh claim.
-    /// Example (zh-CN): `  ✓ CodingPlan Lite 领取成功`
-    CpClaimTierSucceeded { tier: &'a str },
+    /// Per-tier cascade row — winning tier, fresh claim. `plan` is the
+    /// full plan label already including the "CodingPlan " prefix (the
+    /// server's `plan_name`, e.g. "CodingPlan Pro", or "CodingPlan
+    /// {tier}" fallback). Example (zh-CN): `  ✓ CodingPlan Pro 生效`
+    CpClaimTierSucceeded { plan: &'a str },
     /// Per-tier cascade row — winning tier, server reported the user
-    /// already holds this tier or higher (`duplicate=true`).
-    CpClaimTierAlreadyHeld { tier: &'a str },
+    /// already holds this tier or higher (`duplicate=true`). `plan` as
+    /// above.
+    CpClaimTierAlreadyHeld { plan: &'a str },
     /// Per-tier cascade row — tier was refused (2xx with success=
     /// false / 5xx / transport). `reason` is the server's human-
     /// readable message (e.g. `额度已满`, `暂无开放`) or a short
@@ -983,4 +986,15 @@ pub enum Msg<'a> {
     /// dropped connection), so the text does NOT blame the network — it just notes
     /// the slow response and that esc cancels. Reassures the user it isn't frozen.
     StreamStalled,
+
+    // ── legacy Windows console (conhost) one-shot hint ──
+    /// Shown once at startup ONLY on the classic Windows console host
+    /// (`TerminalCaps::legacy_conhost`), never on Windows Terminal or any
+    /// other terminal. Legacy conhost snaps the viewport back to the bottom
+    /// on every write, so the live footer repaint during a running task
+    /// makes scrolling up to read history impossible until the task ends.
+    /// This is a conhost limitation we don't fix in-app — the hint tells the
+    /// user that scrolling resumes when the task finishes, and that Windows
+    /// Terminal has no such limitation.
+    ConhostScrollHint,
 }

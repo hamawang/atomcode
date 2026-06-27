@@ -184,6 +184,7 @@ version = "4.25.6"
 dependencies = [
  "anyhow",
  "assert_cmd",
+ "atomcode-askpass",
  "atomcode-bridge",
  "atomcode-core",
  "atomcode-daemon",
@@ -214,6 +215,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomcode-askpass"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "atomcode-bridge"
 version = "0.0.0"
 dependencies = [
@@ -238,6 +250,7 @@ dependencies = [
  "anyhow",
  "async-stream",
  "async-trait",
+ "atomcode-askpass",
  "atomcode-kernel",
  "base64",
  "bytes",
@@ -464,6 +477,7 @@ version = "4.25.6"
 dependencies = [
  "anyhow",
  "arboard",
+ "atomcode-askpass",
  "atomcode-core",
  "atomcode-daemon",
  "atomcode-telemetry",
@@ -489,6 +503,7 @@ dependencies = [
  "uuid",
  "vte",
  "windows-sys 0.59.0",
+ "zeroize",
 ]
 
 [[package]]

@@ -37,8 +37,8 @@ use atomcode_core::session::{SessionId, SessionManager};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use tokio::sync::mpsc;
 
-use base64::Engine;
 use atomcode_core::conversation::message::ImagePart;
+use base64::Engine;
 
 use crate::commands::{parse_bash_command, parse_slash_line, CommandRegistry};
 use crate::input::history::History;
@@ -259,7 +259,11 @@ fn ext_for_mt(mt: &str) -> &'static str {
 /// already exists (cache is content-addressable). Failures are
 /// trace-logged and swallowed — the in-memory pending_images path is
 /// the source of truth for the current submit.
-fn cache_write_image(cache_dir: &std::path::Path, img: &atomcode_core::conversation::message::ImagePart, hash: u64) {
+fn cache_write_image(
+    cache_dir: &std::path::Path,
+    img: &atomcode_core::conversation::message::ImagePart,
+    hash: u64,
+) {
     let path = cache_dir.join(format!("{:016x}.{}", hash, ext_for_mt(&img.media_type)));
     if path.exists() {
         return;
@@ -364,7 +368,9 @@ pub(crate) fn compute_input_attachments(
             let mut n: usize = 0;
             let mut had_digit = false;
             while j < bytes.len() && bytes[j].is_ascii_digit() {
-                n = n.saturating_mul(10).saturating_add((bytes[j] - b'0') as usize);
+                n = n
+                    .saturating_mul(10)
+                    .saturating_add((bytes[j] - b'0') as usize);
                 j += 1;
                 had_digit = true;
             }
@@ -409,19 +415,18 @@ pub(crate) fn hydrate_recalled_attachments(
                     &format!("[Image #{}]", new_marker),
                 );
                 let hash_u64 = u64::from_str_radix(&refed.hash, 16).unwrap_or(0);
-                state.pending_images.push(atomcode_core::conversation::message::ImagePart {
-                    media_type: refed.mt.clone(),
-                    data: base64::engine::general_purpose::STANDARD.encode(&raw),
-                });
+                state
+                    .pending_images
+                    .push(atomcode_core::conversation::message::ImagePart {
+                        media_type: refed.mt.clone(),
+                        data: base64::engine::general_purpose::STANDARD.encode(&raw),
+                    });
                 state.pending_image_hashes.push(hash_u64);
                 state.pending_image_markers.push(new_marker);
             }
             Err(_) => {
                 *line = line.replace(&format!("[Image #{}]", refed.n), "");
-                notices.push(format!(
-                    "[Image #{}] 缓存已丢失，已从消息中移除",
-                    refed.n
-                ));
+                notices.push(format!("[Image #{}] 缓存已丢失，已从消息中移除", refed.n));
             }
         }
     }
@@ -789,7 +794,10 @@ mod compute_input_attachments_tests {
     fn typed_marker_with_no_pending_emits_no_preview() {
         let s = UiState::default();
         let attachments = compute_input_attachments(&s, "I typed [Image #99] literally");
-        assert!(attachments.is_empty(), "literal text must not surface a preview row");
+        assert!(
+            attachments.is_empty(),
+            "literal text must not surface a preview row"
+        );
     }
 
     #[test]
@@ -799,7 +807,10 @@ mod compute_input_attachments_tests {
         let with_marker = compute_input_attachments(&s, "see [Image #1]");
         assert_eq!(with_marker, vec![1]);
         let without_marker = compute_input_attachments(&s, "no marker now");
-        assert!(without_marker.is_empty(), "removing marker text must drop preview row");
+        assert!(
+            without_marker.is_empty(),
+            "removing marker text must drop preview row"
+        );
     }
 
     #[test]
@@ -807,7 +818,11 @@ mod compute_input_attachments_tests {
         let mut s = UiState::default();
         s.pending_image_markers.push(2);
         let attachments = compute_input_attachments(&s, "[Image #2] then [Image #2] again");
-        assert_eq!(attachments, vec![2], "same marker referenced twice must surface a single preview row");
+        assert_eq!(
+            attachments,
+            vec![2],
+            "same marker referenced twice must surface a single preview row"
+        );
     }
 
     #[test]
@@ -816,7 +831,11 @@ mod compute_input_attachments_tests {
         s.pending_image_markers.push(5);
         s.pending_recalled_attachments.push(recalled(3));
         let attachments = compute_input_attachments(&s, "first [Image #5] then [Image #3]");
-        assert_eq!(attachments, vec![5, 3], "preview rows follow buffer text order, not source order");
+        assert_eq!(
+            attachments,
+            vec![5, 3],
+            "preview rows follow buffer text order, not source order"
+        );
     }
 }
 
@@ -906,9 +925,8 @@ pub struct LoopCtx {
     /// TurnComplete (30s cooldown). Read on every redraw to construct
     /// the right-aligned usage hint when usage_percent ≥ 80% and the
     /// current model is on a CodingPlan provider.
-    pub usage_slot: std::sync::Arc<
-        std::sync::Mutex<Option<atomcode_core::coding_plan::types::UsageInfo>>,
-    >,
+    pub usage_slot:
+        std::sync::Arc<std::sync::Mutex<Option<atomcode_core::coding_plan::types::UsageInfo>>>,
     /// Last time `usage_monitor::spawn_check` was invoked. Used to
     /// enforce `usage_monitor::USAGE_COOLDOWN` on TurnComplete-triggered
     /// refreshes. `None` = no check has run yet this session.
@@ -996,7 +1014,8 @@ pub struct LoopCtx {
     /// so the manager's start failures land in scrollback as `✗ LSP server
     /// 'rust-analyzer' for .rs failed: ...` instead of leaking to stderr
     /// and printing inside the input box.
-    pub lsp_connect_rx: Option<tokio::sync::mpsc::UnboundedReceiver<atomcode_core::lsp::LspConnectEvent>>,
+    pub lsp_connect_rx:
+        Option<tokio::sync::mpsc::UnboundedReceiver<atomcode_core::lsp::LspConnectEvent>>,
     /// Telemetry handle — used to emit `UseCommand` at each slash dispatch.
     pub telemetry: std::sync::Arc<atomcode_telemetry::Telemetry>,
     /// Original working dir before `/worktree create`, for `/worktree done`.
@@ -1064,6 +1083,12 @@ pub struct LoopCtx {
     pub vision_cached: bool,
     /// Transient status-line hint with auto-dismiss.
     pub transient_hint: std::sync::Arc<std::sync::Mutex<Option<TransientHint>>>,
+    /// Receiver for password-prompt requests forwarded by the askpass server.
+    /// `Some` when the TUI is running an askpass-capable session (Task 10 wires
+    /// the real value); `None` means the arm is inert. Unix-only — sudo/SSH
+    /// askpass is not supported on Windows.
+    #[cfg(unix)]
+    pub askpass_rx: Option<tokio::sync::mpsc::Receiver<atomcode_askpass::server::AskpassPrompt>>,
 }
 
 /// A transient hint shown on the status line, with auto-dismiss deadline.
@@ -1344,9 +1369,9 @@ impl Buffer {
                 let mut line = self.text.trim();
                 // Strip leading shell prompt characters (❯, $, >, #, %, λ)
                 // that users accidentally paste from terminal output.
-                while let Some(rest) = line.strip_prefix(|c: char| {
-                    matches!(c, '❯' | '$' | '>' | '#' | '%' | 'λ')
-                }) {
+                while let Some(rest) =
+                    line.strip_prefix(|c: char| matches!(c, '❯' | '$' | '>' | '#' | '%' | 'λ'))
+                {
                     line = rest.trim_start();
                 }
                 let line = line.to_string();
@@ -1547,8 +1572,8 @@ impl Buffer {
             .rfind('\n')
             .map(|i| i + 1)
             .unwrap_or(0);
-        self.cursor =
-            prev_line_start + byte_offset_at_col(&self.text[prev_line_start..prev_line_end], target_col);
+        self.cursor = prev_line_start
+            + byte_offset_at_col(&self.text[prev_line_start..prev_line_end], target_col);
         true
     }
 
@@ -1575,8 +1600,8 @@ impl Buffer {
             .find('\n')
             .map(|i| next_line_start + i)
             .unwrap_or(self.text.len());
-        self.cursor =
-            next_line_start + byte_offset_at_col(&self.text[next_line_start..next_line_end], target_col);
+        self.cursor = next_line_start
+            + byte_offset_at_col(&self.text[next_line_start..next_line_end], target_col);
         true
     }
 }
@@ -1757,7 +1782,10 @@ mod buffer_tests {
             "expand-before-clear must surface the body: {}",
             &expanded[..expanded.len().min(120)]
         );
-        assert!(b.pastes.is_empty(), "clear after expand must still empty the registry");
+        assert!(
+            b.pastes.is_empty(),
+            "clear after expand must still empty the registry"
+        );
     }
 
     /// Regression (issue #843): a message containing a folded paste is
@@ -1859,8 +1887,15 @@ mod buffer_tests {
         let mut b = Buffer::new();
         b.set_restored_text("/provider".to_string());
         assert_eq!(b.text, "/provider");
-        assert_eq!(b.cursor, "/provider".len(), "cursor at end for edit-and-resend");
-        assert!(b.menu_suppressed(), "restored /command must not pop the menu");
+        assert_eq!(
+            b.cursor,
+            "/provider".len(),
+            "cursor at end for edit-and-resend"
+        );
+        assert!(
+            b.menu_suppressed(),
+            "restored /command must not pop the menu"
+        );
     }
 
     #[test]
@@ -1969,7 +2004,8 @@ mod menu_tests {
     fn slash_prefix_returns_all_commands() {
         let reg = CommandRegistry::builtin();
         let custom = CustomCommandRegistry::empty();
-        let items = build_menu_items("/", 0, &reg, &custom, None, None).expect("menu should show for '/'");
+        let items =
+            build_menu_items("/", 0, &reg, &custom, None, None).expect("menu should show for '/'");
         assert!(!items.is_empty(), "builtin registry should have commands");
     }
 
@@ -2115,7 +2151,15 @@ mod menu_tests {
         skills.register(skill_fixture("skills:brainstorming", "Brainstorm", true));
         let lock = std::sync::RwLock::new(skills);
 
-        assert!(build_menu_items("/skills brainstorming why", 0, &reg, &custom, Some(&lock), None).is_none());
+        assert!(build_menu_items(
+            "/skills brainstorming why",
+            0,
+            &reg,
+            &custom,
+            Some(&lock),
+            None
+        )
+        .is_none());
     }
 
     #[test]
@@ -2147,7 +2191,9 @@ mod menu_tests {
         let items = build_menu_items("/effort", 0, &reg, &custom, None, None)
             .expect("/effort gateway must appear");
         assert!(items.iter().any(|(n, _)| n == "effort"));
-        assert!(!items.iter().any(|(n, _)| n == "high" || n == "max" || n == "off"));
+        assert!(!items
+            .iter()
+            .any(|(n, _)| n == "high" || n == "max" || n == "off"));
     }
 
     #[test]
@@ -2180,7 +2226,8 @@ mod menu_tests {
         let custom = CustomCommandRegistry::empty();
         let with_none = build_menu_items("/", 0, &reg, &custom, None, None).unwrap();
         let empty_skills = std::sync::RwLock::new(atomcode_core::skill::SkillRegistry::new());
-        let with_empty = build_menu_items("/", 0, &reg, &custom, Some(&empty_skills), None).unwrap();
+        let with_empty =
+            build_menu_items("/", 0, &reg, &custom, Some(&empty_skills), None).unwrap();
         assert_eq!(
             with_none.len(),
             with_empty.len(),
@@ -2219,8 +2266,8 @@ mod menu_tests {
         skills.register(skill_fixture("skills:hidden", "no", false));
         let lock = std::sync::RwLock::new(skills);
 
-        let items = build_menu_items("$", 0, &reg, &custom, Some(&lock), None)
-            .expect("$ must list skills");
+        let items =
+            build_menu_items("$", 0, &reg, &custom, Some(&lock), None).expect("$ must list skills");
         assert!(items.iter().any(|(n, _)| n == "brainstorming"));
         assert!(items.iter().any(|(n, _)| n == "web-access"));
         assert!(!items.iter().any(|(n, _)| n == "hidden"));
@@ -2673,14 +2720,26 @@ mod menu_tests {
         assert_eq!(state.pending_images.len(), 1);
         assert_eq!(line, "describe [Image #1]"); // first paste this session
         assert_eq!(state.pending_image_markers, vec![1]);
-        assert!(line.contains("[Image #1]"), "marker survives in line for the survival filter");
+        assert!(
+            line.contains("[Image #1]"),
+            "marker survives in line for the survival filter"
+        );
     }
 
     #[test]
     fn parse_dollar_line_splits_name_and_args() {
-        assert_eq!(parse_dollar_line("$brainstorming"), Some(("brainstorming".to_string(), String::new())));
-        assert_eq!(parse_dollar_line("$brainstorming why is X"), Some(("brainstorming".to_string(), "why is X".to_string())));
-        assert_eq!(parse_dollar_line("$brainstorming  spaced "), Some(("brainstorming".to_string(), "spaced".to_string())));
+        assert_eq!(
+            parse_dollar_line("$brainstorming"),
+            Some(("brainstorming".to_string(), String::new()))
+        );
+        assert_eq!(
+            parse_dollar_line("$brainstorming why is X"),
+            Some(("brainstorming".to_string(), "why is X".to_string()))
+        );
+        assert_eq!(
+            parse_dollar_line("$brainstorming  spaced "),
+            Some(("brainstorming".to_string(), "spaced".to_string()))
+        );
         assert_eq!(parse_dollar_line("hello"), None);
         assert_eq!(parse_dollar_line("/skills x"), None);
         assert_eq!(parse_dollar_line("$"), None);
@@ -2761,7 +2820,10 @@ mod tool_format_tests {
         assert_eq!(display_tool_name_short("edit_file"), "Edit");
         assert_eq!(display_tool_name_short("create_file"), "Create");
         assert_eq!(display_tool_name_short("list_directory"), "List");
-        assert_eq!(display_tool_name_short("parallel_edit_files"), "ParallelEdit");
+        assert_eq!(
+            display_tool_name_short("parallel_edit_files"),
+            "ParallelEdit"
+        );
         // Suffixes not in strip list pass through.
         assert_eq!(display_tool_name_short("bash"), "Bash");
         assert_eq!(display_tool_name_short("grep"), "Grep");
@@ -3331,7 +3393,11 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
         std::env::remove_var("ATOMCODE_UPGRADED_FROM");
         let current = format!("v{}", env!("CARGO_PKG_VERSION"));
         renderer.render(UiLine::CommandOutput(
-            crate::i18n::t(crate::i18n::Msg::UpgradeSuccess { from: &prev, to: &current }).into_owned(),
+            crate::i18n::t(crate::i18n::Msg::UpgradeSuccess {
+                from: &prev,
+                to: &current,
+            })
+            .into_owned(),
         ));
     }
     // Warn the user when --dangerously-skip-permissions / -y is active.
@@ -3487,6 +3553,20 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
             ));
             app.setup_hint_shown = true;
         }
+        // One-shot legacy-conhost scroll hint. The classic Windows console
+        // host snaps the viewport back to the bottom on every write, so the
+        // live footer repaint during a running task makes scrolling up to
+        // read history impossible until the task ends — a conhost limitation
+        // we don't fix in-app. Show it once here at startup (this block runs
+        // exactly once per session) and ONLY on legacy conhost; Windows
+        // Terminal and every other terminal set `legacy_conhost = false`.
+        // Gated out of the plain renderer (CI / pipe) where there's no live
+        // footer and no human to read the hint.
+        if !ctx.is_plain_renderer && ctx.caps.legacy_conhost {
+            renderer.render(UiLine::CommandOutput(
+                crate::i18n::t(crate::i18n::Msg::ConhostScrollHint).into_owned(),
+            ));
+        }
         renderer.render(UiLine::InputPrompt {
             buf: String::new(),
             cursor_byte: 0,
@@ -3639,7 +3719,11 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
             }
 
             // ── Spinner tick (from background task) ──
-            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming) => {
+            // Skip the spinner repaint while a capturing modal (the password
+            // prompt) is up — the spinner repaints the same footer/input
+            // region the modal draws, and would clobber the masked line.
+            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming)
+                && app.active_modal.as_ref().map_or(true, |m| !m.captures_all_keys()) => {
                 draw_spinner_now(&mut app.state, &app.buf, &ctx, renderer, app.message_queue.len(), app.menu.selected);
             }
 
@@ -3926,6 +4010,10 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
                 if runtime_event.runtime_id == ctx.foreground_runtime_id {
                     let pre_phase = app.state.phase;
                     handle_agent_event(runtime_event.event, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx, &mut app.fixissue_pending, &mut app.fixissue_buffer, &mut app.setup_pending, &mut app.reasoning_buffer, &mut app.buf);
+                    // A turn ending with a password modal still up = orphan (the sudo/ssh
+                    // that asked for it finished or timed out); dismiss it so `Password:`
+                    // doesn't linger in the input box.
+                    dismiss_orphan_capturing_modal(&mut app, &ctx, renderer);
                     if pre_phase != app.state.phase {
                         crate::tuix_trace!("PH", "{:?} -> {:?}", pre_phase, app.state.phase);
                     }
@@ -3966,6 +4054,39 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
                         runtime_event.event,
                         &ctx.session_manager,
                     );
+                }
+            }
+
+            // ── Askpass password prompt ──
+            // Fired by the askpass server when a child process (sudo/ssh)
+            // asks for a password. Installs the PasswordModal so the user
+            // can type their password without it ever touching the main
+            // input buffer or history. When `askpass_rx` is `None` (the
+            // common case before Task 10 wires it, or after the channel
+            // closes) the async block resolves to `std::future::pending()`
+            // which never fires, making the arm completely inert at zero cost.
+            //
+            // The arm binds the raw `Option<AskpassPrompt>` so we can also
+            // handle the `None` / channel-closed case: once the sender half
+            // is dropped we set `askpass_rx = None` so subsequent iterations
+            // skip the inner `rx.recv()` and go straight back to `pending()`.
+            maybe_p = async {
+                match ctx.askpass_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match maybe_p {
+                    Some(p) => {
+                        install_password_modal(&mut app, p.prompt, p.reply);
+                        if let Some(m) = app.active_modal.as_ref() {
+                            m.draw(&app.buf, &app.state, &ctx, renderer);
+                        }
+                    }
+                    None => {
+                        // Channel closed — degrade back to the inert pending() path.
+                        ctx.askpass_rx = None;
+                    }
                 }
             }
 
@@ -4020,6 +4141,7 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
                     // rather than shut down the whole application.
                     crate::tuix_trace!("KEY", "windows ctrl_c signal -> Cancel (streaming)");
                     cancel_active_turn(&ctx);
+                    clear_capturing_modal_on_cancel(&mut app);
                     restore_cancelled_message_to_buf(&mut app, renderer, &ctx);
                 } else {
                     crate::tuix_trace!("KEY", "windows ctrl_c signal -> Shutdown");
@@ -4036,7 +4158,11 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
             }
 
             // ── Spinner tick (from background task) ──
-            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming) => {
+            // Skip the spinner repaint while a capturing modal (the password
+            // prompt) is up — the spinner repaints the same footer/input
+            // region the modal draws, and would clobber the masked line.
+            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming)
+                && app.active_modal.as_ref().map_or(true, |m| !m.captures_all_keys()) => {
                 draw_spinner_now(&mut app.state, &app.buf, &ctx, renderer, app.message_queue.len(), app.menu.selected);
             }
 
@@ -4319,6 +4445,10 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
                 if runtime_event.runtime_id == ctx.foreground_runtime_id {
                     let pre_phase = app.state.phase;
                     handle_agent_event(runtime_event.event, &mut app.state, &mut app.think, renderer, &mut app.pending_tools, &mut ctx, &mut app.fixissue_pending, &mut app.fixissue_buffer, &mut app.setup_pending, &mut app.reasoning_buffer, &mut app.buf);
+                    // A turn ending with a password modal still up = orphan (the sudo/ssh
+                    // that asked for it finished or timed out); dismiss it so `Password:`
+                    // doesn't linger in the input box.
+                    dismiss_orphan_capturing_modal(&mut app, &ctx, renderer);
                     if pre_phase != app.state.phase {
                         crate::tuix_trace!("PH", "{:?} -> {:?}", pre_phase, app.state.phase);
                     }
@@ -4799,6 +4929,34 @@ fn handle_input(
             // where pasting URLs / API keys / tokens is the natural UX.
             // Modals that don't want paste can override `handle_paste`
             // to drop it; the default inserts into `buf` + redraws.
+            //
+            // A capturing modal (the password prompt) installs mid-turn while a
+            // tool runs (phase == Streaming), so route paste to it regardless of
+            // phase — otherwise the pasted password leaks into `buf`. Non-
+            // capturing modals keep their Idle-only routing below.
+            if app.active_modal.as_ref().is_some_and(|m| m.captures_all_keys()) {
+                let streaming = matches!(app.state.phase, UiPhase::Streaming);
+                if let Some(modal) = app.active_modal.as_mut() {
+                    let action =
+                        modal.handle_paste(&text, &mut app.buf, &mut app.state, ctx, renderer)?;
+                    if matches!(action, crate::modals::ModalAction::Close) {
+                        app.active_modal = None;
+                        if streaming {
+                            draw_spinner_now(
+                                &mut app.state,
+                                &app.buf,
+                                ctx,
+                                renderer,
+                                app.message_queue.len(),
+                                app.menu.selected,
+                            );
+                        } else {
+                            redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                        }
+                    }
+                }
+                return Ok(());
+            }
             if matches!(app.state.phase, UiPhase::Idle) {
                 if let Some(modal) = app.active_modal.as_mut() {
                     let action =
@@ -4876,6 +5034,42 @@ fn handle_input(
             modifiers,
             ..
         }) => {
+            // A capturing modal (the password prompt) installs mid-turn while a
+            // tool runs (phase == Streaming). It must receive EVERY key
+            // regardless of phase — otherwise typed chars leak into the
+            // type-ahead `buf` and Esc/Ctrl+C cancel the whole turn instead of
+            // the modal, so the modal's oneshot never fires and the askpass
+            // server hangs. Route here BEFORE any phase dispatch. Non-capturing
+            // modals (the default) keep their Idle-only routing below.
+            if app.active_modal.as_ref().is_some_and(|m| m.captures_all_keys()) {
+                let streaming = matches!(app.state.phase, UiPhase::Streaming);
+                if let Some(modal) = app.active_modal.as_mut() {
+                    let action = modal.handle_key(
+                        code,
+                        modifiers,
+                        &mut app.buf,
+                        &mut app.state,
+                        ctx,
+                        renderer,
+                    )?;
+                    if matches!(action, ModalAction::Close) {
+                        app.active_modal = None;
+                        if streaming {
+                            draw_spinner_now(
+                                &mut app.state,
+                                &app.buf,
+                                ctx,
+                                renderer,
+                                app.message_queue.len(),
+                                app.menu.selected,
+                            );
+                        } else {
+                            redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                        }
+                    }
+                }
+                return Ok(());
+            }
             // Modal trumps phase handlers when it's installed — /model,
             // /provider, /resume all install a modal and the event loop
             // funnels every keystroke through it until it reports Close.
@@ -4930,14 +5124,16 @@ fn handle_input(
                                             number: created.number,
                                             title: &created.title,
                                             url: &shown_url,
-                                        }).into_owned(),
+                                        })
+                                        .into_owned(),
                                     ));
                                 }
                                 Err(e) => {
                                     renderer.render(UiLine::CommandOutput(
                                         crate::i18n::t(crate::i18n::Msg::IssueCreateFailed {
                                             error: &format!("{:#}", e),
-                                        }).into_owned(),
+                                        })
+                                        .into_owned(),
                                     ));
                                 }
                             }
@@ -5001,10 +5197,8 @@ fn handle_input(
             // (e.g. terminal-emulator-defined Ctrl+Shift+V "Paste as
             // Plain Text") still pass through to whatever else might
             // bind them in the future.
-            if matches!(
-                app.state.phase,
-                UiPhase::Idle | UiPhase::Streaming
-            ) && code == crossterm::event::KeyCode::Char('v')
+            if matches!(app.state.phase, UiPhase::Idle | UiPhase::Streaming)
+                && code == crossterm::event::KeyCode::Char('v')
                 && modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
                 && !modifiers.contains(crossterm::event::KeyModifiers::SHIFT)
                 && !modifiers.contains(crossterm::event::KeyModifiers::ALT)
@@ -5234,9 +5428,7 @@ fn build_menu_items(
 ) -> Option<Vec<(String, String)>> {
     // `@`-mention branch — checked first so it takes priority over any
     // `/` interpretation.
-    if let (Some(idx), Some(token)) =
-        (file_index, file_index::detect_at_mention(buf, cursor))
-    {
+    if let (Some(idx), Some(token)) = (file_index, file_index::detect_at_mention(buf, cursor)) {
         let (scope_dir, filter) = file_index::split_token(&token);
         let entries = idx.filter(&scope_dir, &filter);
         if entries.is_empty() {
@@ -5384,6 +5576,7 @@ fn handle_idle_key(
         let is_bare_esc = code == KeyCode::Esc && app.buf.text.is_empty();
         if is_ctrl_c || is_bare_esc {
             cancel_active_turn(ctx);
+            clear_capturing_modal_on_cancel(app);
             crate::tuix_trace!(
                 "KEY",
                 "idle goal-active {} -> Cancel",
@@ -5977,7 +6170,9 @@ fn handle_idle_key(
                 renderer.render(UiLine::User(line.clone()));
                 ctx.agent
                     .cmd_tx
-                    .send(AgentCommand::LocalShell { cmd: bash_cmd.to_string() })
+                    .send(AgentCommand::LocalShell {
+                        cmd: bash_cmd.to_string(),
+                    })
                     .ok();
                 // `!` lines carry no pastes/images; submit consumes the buffer.
                 app.buf.clear_pastes();
@@ -6147,7 +6342,10 @@ fn handle_idle_key(
                 if let Some(live) = &ctx.sync_session {
                     // 同步模式：投递到 LiveSession。
                     use atomcode_core::live::UserInput;
-                    live.send_input(UserInput { text: expanded, images });
+                    live.send_input(UserInput {
+                        text: expanded,
+                        images,
+                    });
                     app.state.on_submit();
                 } else {
                     // —— 原有逻辑，原样保留 ——
@@ -6339,7 +6537,10 @@ mod parse_already_latest_versions_tests {
     #[test]
     fn extracts_both_versions() {
         let s = "already on v4.22.2 (latest is v4.22.2). Pass --force to reinstall.";
-        assert_eq!(parse_already_latest_versions(s), Some(("v4.22.2", "v4.22.2")));
+        assert_eq!(
+            parse_already_latest_versions(s),
+            Some(("v4.22.2", "v4.22.2"))
+        );
     }
     #[test]
     fn rejects_unrelated_strings() {
@@ -6460,6 +6661,7 @@ pub(crate) fn save_and_reload(ctx: &mut LoopCtx, renderer: &mut dyn Renderer) {
     let path = Config::default_path();
     match ctx.config.save(&path) {
         Ok(()) => {
+            atomcode_core::proxy::apply_process_proxy_config(&ctx.config.network.proxy);
             ctx.runtime_factory.set_config(ctx.config.clone());
             let _ = ctx
                 .agent
@@ -6467,7 +6669,12 @@ pub(crate) fn save_and_reload(ctx: &mut LoopCtx, renderer: &mut dyn Renderer) {
                 .send(AgentCommand::ReloadConfig(ctx.config.clone()));
         }
         Err(e) => {
-            renderer.render(UiLine::Error(crate::i18n::t(crate::i18n::Msg::ConfigSaveFailed { error: &format!("{}", e) }).into_owned()));
+            renderer.render(UiLine::Error(
+                crate::i18n::t(crate::i18n::Msg::ConfigSaveFailed {
+                    error: &format!("{}", e),
+                })
+                .into_owned(),
+            ));
             renderer.flush();
         }
     }
@@ -6583,6 +6790,7 @@ fn handle_streaming_key(
     // want queued messages to auto-fire after the current one dies.
     if code == KeyCode::Char('c') && modifiers.contains(crossterm::event::KeyModifiers::CONTROL) {
         let send_ok = cancel_active_turn(ctx);
+        clear_capturing_modal_on_cancel(app);
         crate::tuix_trace!(
             "KEY",
             "streaming Ctrl+C -> Cancel send_ok={} spinner={:?}",
@@ -6599,6 +6807,7 @@ fn handle_streaming_key(
     // not "clear an unsubmitted slash token" (users can Ctrl+U for that).
     if code == KeyCode::Esc {
         let send_ok = cancel_active_turn(ctx);
+        clear_capturing_modal_on_cancel(app);
         crate::tuix_trace!(
             "KEY",
             "streaming Esc -> Cancel send_ok={} spinner={:?}",
@@ -6738,6 +6947,7 @@ fn handle_streaming_key(
             if let Some((cmd, arg)) = streaming_executable_slash(&line) {
                 if matches!(cmd.as_str(), "quit" | "exit") {
                     cancel_active_turn(ctx);
+                    clear_capturing_modal_on_cancel(app);
                 }
                 commands::execute_slash_command(
                     &cmd,
@@ -6787,7 +6997,8 @@ fn handle_streaming_key(
             // dropped on dispatch.
             let mut line = line;
             let cache_dir_for_hydrate = crate::platform::image_cache_dir();
-            for n in hydrate_recalled_attachments(&mut app.state, &mut line, &cache_dir_for_hydrate) {
+            for n in hydrate_recalled_attachments(&mut app.state, &mut line, &cache_dir_for_hydrate)
+            {
                 renderer.render(UiLine::Warning(n));
             }
             let expanded = app.buf.expand_pastes(&line);
@@ -6855,6 +7066,7 @@ fn handle_streaming_key(
             // Ctrl+C on empty buf during streaming — treat as cancel
             // (consistent with the explicit Ctrl+C branch above).
             cancel_active_turn(ctx);
+            clear_capturing_modal_on_cancel(app);
             restore_cancelled_message_to_buf(app, renderer, ctx);
         }
     }
@@ -6876,6 +7088,35 @@ fn arm_shutdown_watchdog(ctx: &mut LoopCtx) {
     // earliest deadline so spamming the key can't indefinitely defer the exit.
     if ctx.shutdown_deadline.is_none() {
         ctx.shutdown_deadline = Some(std::time::Instant::now() + SHUTDOWN_WATCHDOG);
+    }
+}
+
+/// Drop a capturing modal (the password prompt) when the turn it is attached to
+/// is being cancelled. Dropping `PasswordModal` drops its `reply` Sender, which
+/// resolves the askpass server's `reply_rx.await` to `Err` → the helper (and
+/// thus sudo) gets a clean failure instead of hanging forever, and the server
+/// task doesn't leak. No-op for non-capturing modals and when none is installed.
+fn clear_capturing_modal_on_cancel(app: &mut App) {
+    if app
+        .active_modal
+        .as_ref()
+        .is_some_and(|m| m.captures_all_keys())
+    {
+        app.active_modal = None;
+    }
+}
+
+/// After a turn ends (phase back to `Idle`), a still-installed capturing modal is an
+/// ORPHAN: the sudo/ssh that requested the password finished or timed out, so the prompt
+/// can never be answered. Dismiss it (drop → the askpass server's `reply_rx` resolves to
+/// `Err` → clean failure, no task leak) and repaint the idle prompt so the stale
+/// `Password:` line is cleared. No-op unless `Idle` with a capturing modal up.
+fn dismiss_orphan_capturing_modal(app: &mut App, ctx: &LoopCtx, renderer: &mut dyn Renderer) {
+    if matches!(app.state.phase, UiPhase::Idle)
+        && app.active_modal.as_ref().is_some_and(|m| m.captures_all_keys())
+    {
+        app.active_modal = None;
+        redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
     }
 }
 
@@ -6914,9 +7155,7 @@ fn deliver_approval(ctx: &mut LoopCtx, cmd: AgentCommand) {
     if ctx.sync_forwarder.is_some() {
         let decision = match cmd {
             AgentCommand::ApproveTool => atomcode_core::tool::PermissionDecision::Allow,
-            AgentCommand::ApproveToolAlways => {
-                atomcode_core::tool::PermissionDecision::AllowAlways
-            }
+            AgentCommand::ApproveToolAlways => atomcode_core::tool::PermissionDecision::AllowAlways,
             _ => atomcode_core::tool::PermissionDecision::Deny,
         };
         if let Some(session) = atomcode_daemon::current_live_session() {
@@ -7060,10 +7299,8 @@ pub(super) fn handle_plugin_job_event(
             if let Some(topic) = ctx.pending_guide_topic.take() {
                 if let Some(rendered) = commands::expand_skill(ctx, "ask", &topic) {
                     renderer.render(UiLine::CommandOutput(
-                        crate::i18n::t(crate::i18n::Msg::CmdGuideAutoInvoke {
-                            topic: &topic,
-                        })
-                        .into_owned(),
+                        crate::i18n::t(crate::i18n::Msg::CmdGuideAutoInvoke { topic: &topic })
+                            .into_owned(),
                     ));
                     renderer.flush();
                     state.on_submit();
@@ -7108,10 +7345,8 @@ pub(super) fn handle_plugin_job_event(
                 let _ = reload_plugins(ctx);
                 if let Some(rendered) = commands::expand_skill(ctx, "ask", &topic) {
                     renderer.render(UiLine::CommandOutput(
-                        crate::i18n::t(crate::i18n::Msg::CmdGuideAutoInvoke {
-                            topic: &topic,
-                        })
-                        .into_owned(),
+                        crate::i18n::t(crate::i18n::Msg::CmdGuideAutoInvoke { topic: &topic })
+                            .into_owned(),
                     ));
                     renderer.flush();
                     state.on_submit();
@@ -7145,7 +7380,8 @@ pub(super) fn handle_upgrade_event(
         UpgradeEvent::ManifestFetched { version } => {
             *last_pct = -1;
             renderer.render(UiLine::CommandOutput(
-                crate::i18n::t(crate::i18n::Msg::UpgradeManifestFetched { version: &version }).into_owned(),
+                crate::i18n::t(crate::i18n::Msg::UpgradeManifestFetched { version: &version })
+                    .into_owned(),
             ));
         }
         UpgradeEvent::Downloading { bytes, total } => {
@@ -7161,7 +7397,8 @@ pub(super) fn handle_upgrade_event(
                 // since there's no in-place update here.
                 if pct == 25 || pct == 50 || pct == 75 || pct == 100 {
                     renderer.render(UiLine::CommandOutput(
-                        crate::i18n::t(crate::i18n::Msg::UpgradeDownloading { pct, bytes, total }).into_owned(),
+                        crate::i18n::t(crate::i18n::Msg::UpgradeDownloading { pct, bytes, total })
+                            .into_owned(),
                     ));
                 }
             }
@@ -7176,12 +7413,17 @@ pub(super) fn handle_upgrade_event(
                 crate::i18n::t(crate::i18n::Msg::UpgradeReplacing).into_owned(),
             ));
         }
-        UpgradeEvent::Done { version, backup, exe } => {
+        UpgradeEvent::Done {
+            version,
+            backup,
+            exe,
+        } => {
             renderer.render(UiLine::CommandOutput(
                 crate::i18n::t(crate::i18n::Msg::UpgradeDone {
                     version: &version,
                     backup: &backup.display().to_string(),
-                }).into_owned(),
+                })
+                .into_owned(),
             ));
             // Push the hint in the status bar to match the new reality —
             // the little "↑ vX" arrow goes away for this session.
@@ -7214,10 +7456,11 @@ pub(super) fn handle_upgrade_event(
                     &format!("{}: ", atomcode_core::self_update::ALREADY_LATEST),
                     "",
                 );
-                let (current, latest) = parse_already_latest_versions(&friendly)
-                    .unwrap_or(("?", "?"));
+                let (current, latest) =
+                    parse_already_latest_versions(&friendly).unwrap_or(("?", "?"));
                 renderer.render(UiLine::CommandOutput(
-                    crate::i18n::t(crate::i18n::Msg::UpgradeAlreadyLatest { current, latest }).into_owned(),
+                    crate::i18n::t(crate::i18n::Msg::UpgradeAlreadyLatest { current, latest })
+                        .into_owned(),
                 ));
             } else {
                 renderer.render(UiLine::Error(
@@ -7230,7 +7473,8 @@ pub(super) fn handle_upgrade_event(
                 crate::i18n::t(crate::i18n::Msg::UpgradeRolledBack {
                     exe: &exe.display().to_string(),
                     backup: &backup.display().to_string(),
-                }).into_owned(),
+                })
+                .into_owned(),
             ));
             *done = Some(exe);
             ctx.agent.cmd_tx.send(AgentCommand::Shutdown).ok();
@@ -7723,11 +7967,7 @@ fn handle_agent_event(
                 // visual consistency with the initial child row.
                 let prefix = pending_tools
                     .remove(&call_id)
-                    .map(|(_, det, _)| format!(
-                        "{}({})",
-                        display_tool_name_short(&name),
-                        det
-                    ))
+                    .map(|(_, det, _)| format!("{}({})", display_tool_name_short(&name), det))
                     .unwrap_or_else(|| display_tool_name_short(&name));
                 renderer.render(UiLine::ToolGroupChildUpdate {
                     batch_id,
@@ -7848,10 +8088,7 @@ fn handle_agent_event(
             // The previous over-correction (screenshot 44 → 47) showed
             // that "looks like 2 blank lines" is just font line-height
             // padding — the actual row count is 1, which is correct.
-            if name == "bash"
-                && !state.show_tool_output
-                && !call_id.starts_with("local-shell-")
-            {
+            if name == "bash" && !state.show_tool_output && !call_id.starts_with("local-shell-") {
                 // Use muted style matching ToolResult's summary_style:
                 // light theme → SGR 90 (DarkGrey), dark theme → SGR 2 (faint)
                 let reset = "\x1b[0m";
@@ -8085,10 +8322,7 @@ fn handle_agent_event(
                     .unwrap_or(true);
                 if cooled {
                     ctx.usage_last_check_at = Some(std::time::Instant::now());
-                    usage_monitor::spawn_check(
-                        ctx.usage_slot.clone(),
-                        ctx.wake_tx.clone(),
-                    );
+                    usage_monitor::spawn_check(ctx.usage_slot.clone(), ctx.wake_tx.clone());
                 }
             }
 
@@ -8125,7 +8359,11 @@ fn handle_agent_event(
                 let (skills_loaded, warnings) = reload_plugins(ctx);
                 let warn_count = warnings.len();
                 renderer.render(UiLine::CommandOutput(
-                    crate::i18n::t(crate::i18n::Msg::SetupAutoReloaded { skills: skills_loaded, warnings: warn_count }).into_owned(),
+                    crate::i18n::t(crate::i18n::Msg::SetupAutoReloaded {
+                        skills: skills_loaded,
+                        warnings: warn_count,
+                    })
+                    .into_owned(),
                 ));
                 if !warnings.is_empty() {
                     for w in &warnings {
@@ -8230,12 +8468,18 @@ fn handle_agent_event(
             renderer.flush();
             state.on_turn_complete();
         }
-        AgentEvent::UndoFailed { requested, available } => {
+        AgentEvent::UndoFailed {
+            requested,
+            available,
+        } => {
             let line = if available == 0 {
                 crate::i18n::t(crate::i18n::Msg::CmdUndoNoTurns).into_owned()
             } else {
-                crate::i18n::t(crate::i18n::Msg::CmdUndoOutOfRange { requested, available })
-                    .into_owned()
+                crate::i18n::t(crate::i18n::Msg::CmdUndoOutOfRange {
+                    requested,
+                    available,
+                })
+                .into_owned()
             };
             renderer.render(UiLine::CommandOutput(line));
             renderer.flush();
@@ -8317,10 +8561,7 @@ fn handle_agent_event(
             // mislead the main model into "image failed" responses.
             let msg = crate::i18n::t(crate::i18n::Msg::VisionPreprocessSuccess { char_count })
                 .into_owned();
-            renderer.render(UiLine::VisionPreprocessSuccess {
-                msg,
-                model: vl_key,
-            });
+            renderer.render(UiLine::VisionPreprocessSuccess { msg, model: vl_key });
             renderer.flush();
         }
         AgentEvent::RestorePendingImages { images, markers } => {
@@ -8516,7 +8757,10 @@ fn handle_agent_event(
                 .collect();
             let disambiguated = disambiguate_batch_details(
                 &calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-                &calls.iter().map(|c| c.arguments.as_str()).collect::<Vec<_>>(),
+                &calls
+                    .iter()
+                    .map(|c| c.arguments.as_str())
+                    .collect::<Vec<_>>(),
                 &raw_details,
             );
             // For todo add calls, prepend batch-sequential task numbers
@@ -8565,9 +8809,7 @@ fn handle_agent_event(
 
             let call_ids: Vec<String> = calls.iter().map(|c| c.id.clone()).collect();
             for cid in &call_ids {
-                state
-                    .call_id_to_batch
-                    .insert(cid.clone(), batch_id.clone());
+                state.call_id_to_batch.insert(cid.clone(), batch_id.clone());
             }
             // Pre-populate `pending_tools` with the final (potentially
             // todo-numbered) detail so that subsequent ToolCallStarted /
@@ -8680,13 +8922,23 @@ fn handle_agent_event(
             // view. State tracking still happens via DispatchStart's
             // task list. Nothing to render here.
         }
-        AgentEvent::SubAgentTaskDone { index: _, elapsed_ms: _, turns: _, summary: _ } => {
+        AgentEvent::SubAgentTaskDone {
+            index: _,
+            elapsed_ms: _,
+            turns: _,
+            summary: _,
+        } => {
             // Per-task done lines suppressed — final count shows in
             // DispatchEnd summary. Still tick the counter so the
             // aggregate `N/M ok` reflects this completion.
             state.on_sub_agent_task_done();
         }
-        AgentEvent::SubAgentTaskFailed { index, elapsed_ms, turns: _, reason } => {
+        AgentEvent::SubAgentTaskFailed {
+            index,
+            elapsed_ms,
+            turns: _,
+            reason,
+        } => {
             // Failures KEEP their per-task line. Rationale: the user
             // needs to know which sub-agent failed for diagnosis;
             // collapsing into "1 fail" leaves them blind. Successes
@@ -8701,7 +8953,11 @@ fn handle_agent_event(
                     info.path,
                     info.dedup_suffix,
                     fmt_elapsed(elapsed_ms),
-                    if short_reason.is_empty() { "failed" } else { short_reason }
+                    if short_reason.is_empty() {
+                        "failed"
+                    } else {
+                        short_reason
+                    }
                 )));
                 renderer.flush();
             }
@@ -8743,7 +8999,12 @@ fn handle_agent_event(
             }
             state.on_sub_agent_dispatch_end();
         }
-        AgentEvent::BackgroundComplete { summary, files_edited, turns, success } => {
+        AgentEvent::BackgroundComplete {
+            summary,
+            files_edited,
+            turns,
+            success,
+        } => {
             let header = if success {
                 crate::i18n::t(crate::i18n::Msg::BackgroundComplete { turns }).into_owned()
             } else {
@@ -8966,8 +9227,10 @@ fn persist_current_session(
     // assume "the session was lost" with no idea anything went wrong.
     if let Err(e) = ctx.session_manager.save(&ctx.current_session) {
         renderer.render(UiLine::Error(
-            crate::i18n::t(crate::i18n::Msg::SessionSaveFailed { error: &e.to_string() })
-                .into_owned(),
+            crate::i18n::t(crate::i18n::Msg::SessionSaveFailed {
+                error: &e.to_string(),
+            })
+            .into_owned(),
         ));
         renderer.flush();
     }
@@ -9363,7 +9626,11 @@ fn draw_spinner_now(
         } else {
             crate::render::MenuKind::SlashCommand
         };
-        crate::render::MenuPayload { items, selected, kind }
+        crate::render::MenuPayload {
+            items,
+            selected,
+            kind,
+        }
     });
     let attachments = compute_input_attachments(state, &buf.text);
     renderer.render(UiLine::StreamingBox {
@@ -9606,7 +9873,10 @@ pub(crate) fn format_tool_detail(name: &str, args_json: &str) -> String {
                 let names: Vec<String> = files
                     .iter()
                     .filter_map(|entry| {
-                        entry.get("path").and_then(|p| p.as_str()).map(|s| basename(s))
+                        entry
+                            .get("path")
+                            .and_then(|p| p.as_str())
+                            .map(|s| basename(s))
                     })
                     .collect();
                 let detail = names.join(", ");
@@ -9732,7 +10002,9 @@ fn disambiguate_batch_details(
         let get_str = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
         match name {
             "read_file" | "edit_file" | "write_file" | "create_file" | "list_symbols"
-            | "blast_radius" | "file_dependencies" => get_str("file_path").or_else(|| get_str("file")),
+            | "blast_radius" | "file_dependencies" => {
+                get_str("file_path").or_else(|| get_str("file"))
+            }
             "search_replace" => get_str("file_path").or_else(|| get_str("file")),
             "read_symbol" => get_str("file_path"),
             _ => None,
@@ -9750,8 +10022,7 @@ fn disambiguate_batch_details(
     let mut result = raw_details.to_vec();
 
     // Collect groups of indices that share the same raw_detail.
-    let mut groups: std::collections::HashMap<&str, Vec<usize>> =
-        std::collections::HashMap::new();
+    let mut groups: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
     for (i, d) in raw_details.iter().enumerate() {
         groups.entry(d.as_str()).or_default().push(i);
     }
@@ -9768,15 +10039,19 @@ fn disambiguate_batch_details(
             // Strategy: progressively add parent path components until
             // all entries are unique. Start with 1 parent component
             // (e.g. `a/SKILL.md`), then 2 (`b/a/SKILL.md`), etc.
-            let paths: Vec<&str> = indices.iter().map(|&i| full_paths[i].as_deref().unwrap()).collect();
+            let paths: Vec<&str> = indices
+                .iter()
+                .map(|&i| full_paths[i].as_deref().unwrap())
+                .collect();
             let mut depth = 1usize;
-            let max_depth = paths.iter().map(|p| p.matches('/').count()).max().unwrap_or(0);
+            let max_depth = paths
+                .iter()
+                .map(|p| p.matches('/').count())
+                .max()
+                .unwrap_or(0);
 
             loop {
-                let candidates: Vec<String> = paths
-                    .iter()
-                    .map(|p| tail_path(p, depth))
-                    .collect();
+                let candidates: Vec<String> = paths.iter().map(|p| tail_path(p, depth)).collect();
 
                 let all_unique = {
                     let mut s = std::collections::HashSet::new();
@@ -9785,10 +10060,7 @@ fn disambiguate_batch_details(
 
                 if all_unique || depth >= max_depth {
                     for (i, &idx) in indices.iter().enumerate() {
-                        result[idx] = crate::width::truncate_with_ellipsis(
-                            &candidates[i],
-                            100,
-                        );
+                        result[idx] = crate::width::truncate_with_ellipsis(&candidates[i], 100);
                     }
                     break;
                 }
@@ -9929,4 +10201,45 @@ pub(crate) fn reasoning_effort_applicable_on_provider(ctx: &LoopCtx) -> bool {
         && atomcode_core::provider::openai::OpenAiProvider::reason_effort_applicable(
             &ctx.model_name,
         )
+}
+
+/// Install a [`crate::modals::password::PasswordModal`] as the active modal on
+/// `app`. Called from the `askpass_rx` select! arm and from the test below.
+#[cfg(unix)]
+pub(crate) fn install_password_modal(
+    app: &mut App,
+    prompt: String,
+    reply: tokio::sync::oneshot::Sender<Option<String>>,
+) {
+    app.active_modal = Some(Box::new(
+        crate::modals::password::PasswordModal::new(prompt, reply),
+    ));
+}
+
+#[cfg(test)]
+mod install_password_modal_tests {
+    use super::*;
+
+    fn caps_for_test() -> crate::terminal::TerminalCaps {
+        crate::terminal::TerminalCaps {
+            tty: false,
+            colors: false,
+            spinner: false,
+            bracketed_paste: false,
+            raw_mode: false,
+            scroll_region: false,
+            unicode_symbols: false,
+            legacy_conhost: false,
+            jediterm: false,
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_password_modal_sets_active_modal() {
+        let mut app = App::new(&caps_for_test());
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        install_password_modal(&mut app, "[sudo] password:".into(), tx);
+        assert!(app.active_modal.is_some(), "modal installed");
+    }
 }
