@@ -4,11 +4,11 @@
 //! (i.e., going in circles) by computing SHA-256 signatures of tool executions
 //! and tracking recent signatures in a rolling set.
 //!
-//! **Key insight**: for *mutating* tools (`edit`, `write`, `bash`) the
-//! arguments are included in the signature — so two edits on *different*
-//! content are counted as distinct progress even if both return "edit
-//! applied". For read-only tools (`read`, `grep`, `web_search`) only the
-//! output matters.
+//! **Key insight**: for *mutating* tools (`edit_file`, `write_file`, `bash`,
+//! `search_replace`, `create_file`) the arguments are included in the signature —
+//! so two edits on *different* content are counted as distinct progress even if
+//! both return "edit applied". For read-only tools (`read`, `grep`, `web_search`)
+//! only the output matters.
 //!
 //! This is a *companion* to [`super::loop_guard`]: loop_guard catches
 //! exact `(name, arguments)` repeats at the *dispatch* gate, while this
@@ -280,8 +280,8 @@ mod tests {
 
     #[test]
     fn set_bounded_by_max_signatures() {
-        // Fill to MAX_SIGNATURES, then one more → set clears
-        let mut sigs: HashSet<String> = (0..MAX_SIGNATURES)
+        // Fill to MAX_SIGNATURES, then one more → set clears and inserts one
+        let sigs: HashSet<String> = (0..MAX_SIGNATURES)
             .map(|i| format!("sig-{i}"))
             .collect();
         assert_eq!(sigs.len(), MAX_SIGNATURES);
@@ -291,7 +291,7 @@ mod tests {
             execution_made_progress("read", &args, "brand new output", None, &sigs);
 
         assert!(progress, "should accept new output even when full");
-        assert!(updated.len() <= MAX_SIGNATURES, "set must not grow unbounded");
+        assert_eq!(updated.len(), 1, "set cleared then inserted one signature");
     }
 
     #[test]
