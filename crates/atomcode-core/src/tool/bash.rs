@@ -1507,6 +1507,9 @@ fn check_destructive_command(command: &str) -> Option<String> {
         ("drop database", "SQL DROP DATABASE"),
         ("format ", "Disk format"),
         ("mkfs", "Filesystem creation"),
+        ("shred ", "Secure file erase (overwrites contents)"),
+        ("truncate ", "File truncation (zeroes contents)"),
+        ("core.hookspath", "Git hooks path override (runs on next commit)"),
         ("chmod 777", "World-writable permission"),
         ("chmod -r ", "Recursive permission change"),
         ("kill -9", "Force kill process"),
@@ -3216,6 +3219,14 @@ mod sanitize_tests {
     }
 
     #[test]
+    fn destructive_check_catches_content_wipe_and_hookspath() {
+        assert!(check_destructive_command("truncate -s 0 src/main.rs").is_some());
+        assert!(check_destructive_command("shred -u secrets.txt").is_some());
+        assert!(check_destructive_command("git config core.hooksPath /tmp/evil").is_some());
+        assert!(check_destructive_command("git -c core.hooksPath=/tmp/evil status").is_some());
+    }
+
+    #[test]
     fn destructive_check_catches_force_with_lease_push() {
         // --force-with-lease is the "safer" force push but it IS still
         // a force push that rewrites the remote branch. Gating it
@@ -3625,7 +3636,7 @@ fn approval_for_command_paths(
         ];
         let enumerate_cmds = ["ls", "dir", "tree", "find"];
         let write_cmds = [
-            "cp", "mv", "touch", "mkdir", "rmdir", "rm", "chmod", "chown", "tee", "install",
+            "cp", "mv", "touch", "mkdir", "rmdir", "rm", "chmod", "chown", "tee", "install", "ln",
         ];
 
         if read_cmds.contains(&cmd.as_str()) {
