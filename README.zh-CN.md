@@ -150,9 +150,9 @@ cd atomcode
 cargo install --path crates/atomcode-cli --locked
 ```
 
-编译产物位于 `target/release/atomcode`。在 macOS / Linux / HarmonyOS PC 其被安装到 `~/.cargo/bin/atomcode`，
-在 Windows 系统上其被安装到 `$env:USERPROFILE/.cargo/bin/atomcode.exe`。请确保 `~/.cargo/bin`
-（或 `%USERPROFILE%\.cargo\bin`）已经被添加到 `PATH` 环境变量中。
+编译产物位于 `target/release/atomcode`。在 macOS / Linux / HarmonyOS PC 上，它会被安装到 `~/.cargo/bin/atomcode`，
+在 Windows 系统上，它会被安装到 `$env:USERPROFILE/.cargo/bin/atomcode.exe`。请确保 `~/.cargo/bin`
+（或 `%USERPROFILE%\.cargo\bin`）已被添加到 `PATH` 环境变量中。
 
 如果只想要编译，不要安装，运行：
 
