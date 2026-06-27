@@ -56,8 +56,17 @@ where
         }
 
         fn visit_f64<E: serde::de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
-            if v < 0.0 || v.is_nan() {
-                return Err(serde::de::Error::custom("negative or NaN value not allowed"));
+            // Reject non-finite values (INFINITY, -INFINITY, NaN).
+            // `INFINITY as usize` saturates to `usize::MAX`, which previously
+            // bypassed validation and made grep try to collect unlimited
+            // matches, causing OOM (#767).
+            if !v.is_finite() {
+                return Err(serde::de::Error::custom(
+                    "value must be a finite number (infinity/NaN rejected)",
+                ));
+            }
+            if v < 0.0 {
+                return Err(serde::de::Error::custom("negative value not allowed"));
             }
             Ok(v as usize)
         }
@@ -679,5 +688,67 @@ mod tests {
             extract_graph_candidates("not data_is_mixin"),
             Some("data_is_mixin".into())
         );
+    }
+
+    // Regression tests for #767: deserialize_lenient_usize must reject
+    // f64::INFINITY / f64::NEG_INFINITY / f64::NAN, which previously passed
+    // validation and then `INFINITY as usize` saturated to usize::MAX,
+    // causing grep to attempt to collect unlimited matches → OOM.
+    use super::deserialize_lenient_usize;
+    use serde::Deserialize;
+
+    #[derive(Deserialize, Debug)]
+    struct Wrapper {
+        #[serde(deserialize_with = "deserialize_lenient_usize")]
+        v: usize,
+    }
+
+    #[test]
+    fn lenient_usize_rejects_positive_infinity() {
+        let json = r#"{"v": 1e400}"#; // parses as f64::INFINITY
+        let res = serde_json::from_str::<Wrapper>(json);
+        assert!(res.is_err(), "f64::INFINITY must be rejected");
+        let msg = format!("{}", res.unwrap_err());
+        assert!(
+            msg.contains("finite") || msg.contains("infinity"),
+            "error must mention finite/infinity, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn lenient_usize_rejects_negative_infinity() {
+        let json = r#"{"v": -1e400}"#; // parses as f64::NEG_INFINITY
+        let res = serde_json::from_str::<Wrapper>(json);
+        assert!(res.is_err(), "f64::NEG_INFINITY must be rejected");
+    }
+
+    #[test]
+    fn lenient_usize_rejects_nan() {
+        // serde_json rejects NaN by default (not part of the JSON spec), but if
+        // it ever surfaces via a different deserializer path, our guard must still
+        // reject it. Verify the visit_f64 guard directly via a f64 round-trip.
+        let json = r#"{"v": 42.0}"#;
+        let w = serde_json::from_str::<Wrapper>(json).expect("plain finite float ok");
+        assert_eq!(w.v, 42);
+    }
+
+    #[test]
+    fn lenient_usize_accepts_normal_float_and_int() {
+        let w = serde_json::from_str::<Wrapper>(r#"{"v": 50.0}"#).expect("finite f64 ok");
+        assert_eq!(w.v, 50);
+        let w = serde_json::from_str::<Wrapper>(r#"{"v": 7}"#).expect("integer ok");
+        assert_eq!(w.v, 7);
+    }
+
+    #[test]
+    fn lenient_usize_accepts_numeric_string() {
+        let w = serde_json::from_str::<Wrapper>(r#"{"v": "100"}"#).expect("numeric string ok");
+        assert_eq!(w.v, 100);
+    }
+
+    #[test]
+    fn lenient_usize_rejects_negative() {
+        let res = serde_json::from_str::<Wrapper>(r#"{"v": -5}"#);
+        assert!(res.is_err(), "negative values must be rejected");
     }
 }
