@@ -43,21 +43,36 @@ impl VerifyCadenceHook {
 
 /// Scan the conversation: returns the tool_call_id of the most recent successful edit
 /// IF it has no successful `bash` after it (i.e. unverified), else `None`.
+///
+/// Only considers tool calls that occurred **after the last User message** — i.e.
+/// within the current turn. This prevents stale edits from a previous task (already
+/// shipped/baked) from triggering the nudge in a subsequent, unrelated task.
 fn unverified_edit_id(convo: &Conversation) -> Option<String> {
     // Tool-call ids are assigned by the assistant message that precedes the matching
     // tool-result message, so a single forward pass can resolve a result's tool name.
     let mut names: HashMap<&str, &str> = HashMap::new();
     let mut last_edit_id: Option<String> = None;
     let mut bash_after_edit = false;
+    let mut in_current_turn = false;
 
     for msg in &convo.messages {
         match msg.role {
+            Role::User => {
+                // A new user message starts a new turn — reset turn-scoped state
+                // so only edits WITHIN this turn are considered.
+                in_current_turn = true;
+                last_edit_id = None;
+                bash_after_edit = false;
+                names.clear();
+            }
             Role::Assistant => {
+                if !in_current_turn { continue; }
                 for tc in &msg.tool_calls {
                     names.insert(tc.id.as_str(), tc.name.as_str());
                 }
             }
             Role::Tool => {
+                if !in_current_turn { continue; }
                 if msg.is_error {
                     continue;
                 }
@@ -198,5 +213,43 @@ mod tests {
         convo.messages.push(assistant_call("e2", "edit_file"));
         convo.messages.push(tool_result("e2", false));
         assert!(hook.offer_continuation(&convo).await.is_some(), "a fresh unverified edit re-triggers");
+    }
+
+    #[tokio::test]
+    async fn edit_in_previous_turn_does_not_nudge() {
+        // An edit in a PREVIOUS turn (before the last User message) must NOT
+        // trigger the nudge — it's from a completed task, not the current one.
+        let msgs = vec![
+            // Turn 1: edit (no verify) — but this is a PAST turn
+            assistant_call("e1", "edit_file"),
+            tool_result("e1", false),
+            // Turn 2: new user message starts a fresh turn with no edits
+            Message::user("Do something unrelated"),
+            assistant_call("r1", "read_file"),
+            tool_result("r1", false),
+        ];
+        assert!(
+            nudge_of(msgs).await.1.is_none(),
+            "edit from a previous turn must not nudge in the current turn"
+        );
+    }
+
+    #[tokio::test]
+    async fn edit_in_current_turn_after_previous_turn_edit_nudges() {
+        // An edit in the CURRENT turn should nudge, even if there was an
+        // unverified edit in a previous turn (which should be ignored).
+        let msgs = vec![
+            // Turn 1: unverified edit (stale, should be ignored)
+            assistant_call("e1", "edit_file"),
+            tool_result("e1", false),
+            // Turn 2: new user message, then a fresh edit
+            Message::user("Now edit something else"),
+            assistant_call("e2", "edit_file"),
+            tool_result("e2", false),
+        ];
+        assert!(
+            nudge_of(msgs).await.1.is_some(),
+            "edit in the current turn must nudge regardless of stale previous-turn edits"
+        );
     }
 }

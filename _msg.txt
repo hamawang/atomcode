@@ -1,0 +1,15 @@
+fix(coding): scope verify-nudge to current turn only
+
+The edit-then-verify nudge now only considers tool calls after the
+last User message (i.e. within the current turn). Previously it
+scanned the entire conversation, so a stale unverified edit from a
+previous task (already shipped/baked) would trigger the nudge in a
+subsequent unrelated task, causing confusing test output.
+
+Changes:
+- unverified_edit_id: reset state on each User message, skip
+  messages before the last User message
+- Added 2 tests: edit_in_previous_turn_does_not_nudge,
+  edit_in_current_turn_after_previous_turn_edit_nudges
+
+Fixes: atomgit_atomcode/atomcode#866
