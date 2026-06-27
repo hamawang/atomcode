@@ -117,7 +117,7 @@ atomcode/
 |--------|---------|
 | feat/ | New feature |
 | ix/ | Bug fix |
-| efactor/ | Code refactoring (no behavior change) |
+| refactor/ | Code refactoring (no behavior change) |
 | docs/ | Documentation only |
 | chore/ | Build, CI, tooling changes |
 
