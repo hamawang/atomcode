@@ -409,11 +409,13 @@ impl ShellConfig {
     }
 
     /// Resolve the effective command flag, auto-inferring when not explicitly set.
+    /// When inferring, uses the *resolved* program (respecting $SHELL override)
+    /// so the flag always matches the actual shell that will be used.
     pub fn resolve_command_flag(&self) -> String {
         if let Some(ref flag) = self.command_flag {
             return flag.clone();
         }
-        infer_command_flag(&self.program)
+        infer_command_flag(&self.resolve_program())
     }
 }
 
