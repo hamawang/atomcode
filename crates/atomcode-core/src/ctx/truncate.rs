@@ -109,6 +109,10 @@ pub fn truncate_output(result: &mut ToolResult, tool_name: &str, context_window:
 // which one actually controlled the output.
 
 /// Generic truncation: head + tail, skipping middle.
+///
+/// When `head + tail >= total lines`, head and tail would overlap, so the
+/// entire output is kept unchanged (no omission marker). This prevents
+/// duplicate lines appearing in the truncated result — see issue #853.
 pub(crate) fn truncate_generic(
     result: &mut ToolResult,
     max_lines: usize,
@@ -119,6 +123,11 @@ pub(crate) fn truncate_generic(
     if lines.len() > max_lines {
         let head_end = head.min(lines.len());
         let tail_start = lines.len().saturating_sub(tail);
+        if tail_start < head_end {
+            // Head and tail overlap — output is short enough to show in full.
+            // No omission marker needed; the content fits within head + tail.
+            return;
+        }
         let head_part: String = lines[..head_end].join("\n");
         let tail_part: String = lines[tail_start..].join("\n");
         result.output = format!(
@@ -348,6 +357,32 @@ mod tests {
         assert!(result.output.contains("line 299"));
         // Should contain omit marker
         assert!(result.output.contains("lines omitted"));
+    }
+
+    #[test]
+    fn truncate_generic_head_tail_overlap_no_duplicates() {
+        // When head + tail >= total lines, head and tail would overlap.
+        // Before the fix this produced duplicate lines in the output.
+        // After the fix, the output is left unchanged.
+        let lines: Vec<String> = (0..10).map(|i| format!("line {}", i)).collect();
+        let output = lines.join("\n");
+        let mut result = make_result(&output);
+        // head=50, tail=50, total=10 → overlap: tail_start(0) < head_end(10)
+        truncate_generic(&mut result, 5, 50, 50);
+        // Output should be unchanged (no truncation applied)
+        assert_eq!(result.output, output, "overlap case should leave output unchanged");
+        // No omission marker
+        assert!(!result.output.contains("lines omitted"));
+        // No duplicate lines
+        for i in 0..10 {
+            let needle = format!("line {}", i);
+            assert_eq!(
+                result.output.matches(&needle).count(),
+                1,
+                "line {} should appear exactly once",
+                i
+            );
+        }
     }
 
     // --- truncate_output universal cap tests ---
