@@ -153,10 +153,18 @@ fn command_output_message(output: &std::process::Output) -> String {
 fn generate_commit_message(files: &[String]) -> String {
     let file_count = files.len();
 
-    // Extract short file names for the message
-    let short_names: Vec<&str> = files
+    // Extract short file names for the message.
+    // Use `Path::file_name()` instead of `rsplit('/')` so that Windows-style
+    // paths (using `\` as separator) are handled correctly — see issue #855.
+    let short_names: Vec<String> = files
         .iter()
-        .map(|f| f.rsplit('/').next().unwrap_or(f))
+        .map(|f| {
+            std::path::Path::new(f)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(f)
+                .to_string()
+        })
         .collect();
 
     if file_count == 1 {
@@ -258,6 +266,51 @@ mod tests {
         assert_eq!(
             String::from_utf8_lossy(&status.stdout).trim(),
             "pre_staged.txt"
+        );
+    }
+
+    #[test]
+    fn generate_commit_message_unix_paths() {
+        // Unix-style paths use `/` as separator.
+        assert_eq!(
+            generate_commit_message(&["src/main.rs".to_string()]),
+            "atomcode: edit main.rs"
+        );
+        assert_eq!(
+            generate_commit_message(&[
+                "src/main.rs".to_string(),
+                "src/lib.rs".to_string(),
+            ]),
+            "atomcode: edit main.rs, lib.rs"
+        );
+    }
+
+    #[test]
+    fn generate_commit_message_windows_paths() {
+        // Windows-style paths use `\` as separator. `rsplit('/')` would fail
+        // to extract the basename and leak the full path into the message.
+        assert_eq!(
+            generate_commit_message(&["C:\\Users\\dev\\project\\src\\main.rs".to_string()]),
+            "atomcode: edit main.rs"
+        );
+        assert_eq!(
+            generate_commit_message(&[
+                "C:\\Users\\dev\\project\\src\\main.rs".to_string(),
+                "C:\\Users\\dev\\project\\src\\lib.rs".to_string(),
+            ]),
+            "atomcode: edit main.rs, lib.rs"
+        );
+    }
+
+    #[test]
+    fn generate_commit_message_many_files() {
+        // More than 3 files: only first two names are shown plus "and N more".
+        let files: Vec<String> = (0..5)
+            .map(|i| format!("src/f{}.rs", i))
+            .collect();
+        assert_eq!(
+            generate_commit_message(&files),
+            "atomcode: edit f0.rs, f1.rs and 3 more"
         );
     }
 }
