@@ -49,7 +49,7 @@ context_window = 64000
 type           = "openai"
 api_key        = "sk-..."
 model          = "deepseek-v4-pro"
-base_url       = "https://opencode.ai/zen/go/v1"
+base_url       = "https://opencode.ai/zen/v1"
 context_window = 64000
 
 # Per-turn datalog. Each turn writes a markdown summary; each LLM
