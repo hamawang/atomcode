@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
+use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
 /// Deserialize a number that may arrive as a JSON string (weak models often quote integers).
 fn deserialize_lenient_usize<'de, D>(
@@ -98,51 +99,6 @@ async fn atomic_write(path: &str, content: &str) -> Result<()> {
         .await
         .with_context(|| format!("Failed to write {}", path))?;
     Ok(())
-}
-    // D3: drop any FileStore entry for this path. peek_file against the
-    // pre-edit store_id will return a "stale" hint pointing at re-read,
-    // ensuring the model never operates on a snapshot that no longer
-    // matches disk after its own edit.
-    ctx.file_store.write().await.invalidate(&canon_path);
-    // Defense-in-depth: also purge read_cache entries for this path. The
-    // mtime gate at read.rs catches most cases, but on FS with coarse
-    // mtime granularity (ext4 sec, NFS) an edit within the same tick as
-    // the prior read leaves mtime unchanged and the gate fails open.
-    // Explicit purge closes that corner case.
-    ctx.read_cache
-        .write()
-        .await
-        .retain(|(p, _, _), _| p != &canon_path);
-
-    // 4. Post-write syntax check (needs file on disk)
-    let syntax_warn = auto_fix::post_edit_syntax_check(file_path).await;
-
-    let mut all_warnings: Vec<String> = validated.warnings;
-    if !syntax_warn.is_empty() {
-        all_warnings.push(syntax_warn);
-    }
-
-    // 5. Append surrounding context after edit — gives model the current file
-    // state around the edit point so it can construct accurate old_string
-    // for the next edit without needing a separate read_file/grep call.
-    let context_snippet = build_edit_context(&validated.fixed_content, new_string);
-    let result = ToolResult {
-        output: format!("{}{}", result.output, context_snippet),
-        ..result
-    };
-
-    if all_warnings.is_empty() {
-        Ok((result, validated.fixed_content))
-    } else {
-        let combined = all_warnings.join("");
-        Ok((
-            ToolResult {
-                output: format!("{}{}", result.output, combined),
-                ..result
-            },
-            validated.fixed_content,
-        ))
-    }
 }
 
 pub struct EditFileTool;

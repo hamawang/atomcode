@@ -1197,7 +1197,7 @@ fn check_destructive_command(command: &str) -> Option<String> {
             "systemd-run", "runuser", "su", "machinectl",
         ];
         for &tool in &priv_esc_tools {
-            if command.to_lowercase().split_whitespace().any(|tok| {
+            if cmd.split_whitespace().any(|tok| {
                 get_base_command(tok) == tool
             }) {
                 return Some(format!(
