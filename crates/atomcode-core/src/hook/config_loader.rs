@@ -51,6 +51,19 @@ impl HooksConfig {
     /// 注册所有脚本 hooks 到 HookEngine（统一引擎）
     /// 注册所有脚本 hooks 到 HookEngine
     pub fn register_hooks_to_engine(&self, engine: &mut HookEngine, base_dir: &Path) {
+        // Canonicalise base_dir once so per-hook escape checks compare apples to
+        // apples. If base_dir itself doesn't exist (e.g. unit tests pointing at
+        // /tmp), fall back to the un-canonical form so the existing behaviour
+        // (warn + skip missing scripts) still applies.
+        // SECURITY (issue #791): the original code used absolute script paths
+        // verbatim and joined relative paths with NO normalisation, so a
+        // malicious `hooks.toml` in an untrusted project could point a hook at
+        // anything on the host — `script = "/etc/cron.daily/evil"` or
+        // `script = "../../../../usr/bin/nc"` — and it would execute on the
+        // next tool call. We now canonicalise and refuse any script that
+        // resolves outside base_dir.
+        let base_canonical = std::fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
+
         for config in &self.hooks {
             if !config.enabled {
                 continue;
@@ -63,39 +76,88 @@ impl HooksConfig {
                 base_dir.join(&config.script)
             };
 
-            if !script_path.exists() {
-                tracing::warn!("[Hook] Warning: Script not found: {}", script_path.display());
-                continue;
+            // SECURITY (issue #791): canonicalise the resolved script path and
+            // refuse it if it escapes base_dir. canonicalize also resolves
+            // symlinks, so a `script = "link-to-etc"` inside the project that
+            // points outside is caught too. We canonicalise BEFORE the
+            // `exists()` check so a missing-but-escaping path is still rejected
+            // (don't leak existence info either). If canonicalize fails the
+            // script doesn't exist or is unreadable — fall through to the
+            // existing `exists()` warn path for a consistent user message.
+            match std::fs::canonicalize(&script_path) {
+                Ok(resolved) => {
+                    if !resolved.starts_with(&base_canonical) {
+                        tracing::warn!(
+                            "[Hook] SECURITY: script {:?} for hook {:?} resolves to {:?} which is OUTSIDE base_dir {:?}; refusing to register (issue #791)",
+                            script_path, config.name, resolved, base_canonical
+                        );
+                        continue;
+                    }
+                    // Use the canonical path from here on so any later
+                    // symlinks are already resolved.
+                    let script_path = resolved;
+
+                    if !script_path.exists() {
+                        tracing::warn!("[Hook] Warning: Script not found: {}", script_path.display());
+                        continue;
+                    }
+
+                    Self::register_one_script_hook(engine, config, script_path);
+                }
+                Err(_) => {
+                    // canonicalize fails on missing paths — keep the legacy
+                    // warn-and-skip behaviour so a typo'd path still surfaces
+                    // a clear 'Script not found' message rather than a cryptic
+                    // 'canonicalize failed'.
+                    if !script_path.exists() {
+                        tracing::warn!("[Hook] Warning: Script not found: {}", script_path.display());
+                        continue;
+                    }
+                    // Exists but canonicalize failed (e.g. permission) — refuse
+                    // rather than execute something we can't vet.
+                    tracing::warn!(
+                        "[Hook] SECURITY: script {:?} for hook {:?} could not be canonicalised; refusing to register (issue #791)",
+                        script_path, config.name
+                    );
+                    continue;
+                }
             }
 
-            let config_with_path = ScriptHookConfig {
-                name: config.name.clone(),
-                trigger: config.trigger.clone(),
-                script: script_path,
-                script_type: config.script_type.clone(),
-                enabled: config.enabled,
-                timeout_secs: config.timeout_secs,
-                description: config.description.clone(),
-            };
+        }
+    }
 
-            let hook = Arc::new(ScriptHook::new(config_with_path));
+    /// Register a single script hook into the right HookEngine slot once its
+    /// path has been canonicalised and verified to stay inside base_dir.
+    /// Pulled out so the issue #791 escape check doesn't have to inline the
+    /// trigger dispatch too.
+    fn register_one_script_hook(engine: &mut HookEngine, config: &ScriptHookConfig, script: PathBuf) {
+        let config_with_path = ScriptHookConfig {
+            name: config.name.clone(),
+            trigger: config.trigger.clone(),
+            script,
+            script_type: config.script_type.clone(),
+            enabled: config.enabled,
+            timeout_secs: config.timeout_secs,
+            description: config.description.clone(),
+        };
 
-            match config.trigger.as_str() {
-                "pre_tool" | "pre_tool_execution" => {
-                    engine.register_pre_tool_hook(hook);
-                }
-                "post_tool" | "post_tool_execution" => {
-                    engine.register_post_tool_hook(hook);
-                }
-                "post_turn" => {
-                    engine.register_post_turn_hook(hook);
-                }
-                "system_prompt" => {
-                    engine.register_system_prompt_hook(hook);
-                }
-                _ => {
-                    tracing::warn!("[Hook] Warning: Unknown trigger type: {}", config.trigger);
-                }
+        let hook = Arc::new(ScriptHook::new(config_with_path));
+
+        match config.trigger.as_str() {
+            "pre_tool" | "pre_tool_execution" => {
+                engine.register_pre_tool_hook(hook);
+            }
+            "post_tool" | "post_tool_execution" => {
+                engine.register_post_tool_hook(hook);
+            }
+            "post_turn" => {
+                engine.register_post_turn_hook(hook);
+            }
+            "system_prompt" => {
+                engine.register_system_prompt_hook(hook);
+            }
+            _ => {
+                tracing::warn!("[Hook] Warning: Unknown trigger type: {}", config.trigger);
             }
         }
     }
@@ -195,6 +257,18 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::path::PathBuf;
+
+    /// Create a temp project dir containing a real `good.sh` script and
+    /// return its path. Used by the register_hooks_to_engine tests that
+    /// need a script that actually exists INSIDE base_dir (after issue #791,
+    /// `script = "/bin/echo"` against `base_dir = "/tmp"` is correctly
+    /// refused as an escape, so we can't lean on /bin/echo anymore).
+    fn make_project_with_script() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("hook_engine_proj_{}", std::process::id()));
+        let _ = fs::create_dir_all(&root);
+        fs::write(root.join("good.sh"), "#!/bin/sh\necho ok\n").expect("write good.sh");
+        root
+    }
 
     // ── HooksConfig deserialization ──────────────────────────────────
 
@@ -344,50 +418,74 @@ script = "report.sh"
 
     #[test]
     fn test_register_hooks_to_engine_pre_tool() {
+        // After issue #791 the script must resolve INSIDE base_dir,
+        // so use a real in-project script under a temp project dir
+        // (the legacy `/bin/echo` against `/tmp` is now correctly
+        // refused as an escape).
+        let root = make_project_with_script();
         let config = HooksConfig {
-            hooks: vec![make_script_config("pre", "pre_tool", "/bin/echo")],
+            hooks: vec![make_script_config("pre", "pre_tool", "good.sh")],
             webhooks: vec![],
             async_webhooks: vec![],
         };
         let mut engine = HookEngine::new();
-        config.register_hooks_to_engine(&mut engine, Path::new("/tmp"));
+        config.register_hooks_to_engine(&mut engine, &root);
         assert!(engine.has_any());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn test_register_hooks_to_engine_post_tool() {
+        // After issue #791 the script must resolve INSIDE base_dir,
+        // so use a real in-project script under a temp project dir
+        // (the legacy `/bin/echo` against `/tmp` is now correctly
+        // refused as an escape).
+        let root = make_project_with_script();
         let config = HooksConfig {
-            hooks: vec![make_script_config("post", "post_tool", "/bin/echo")],
+            hooks: vec![make_script_config("post", "post_tool", "good.sh")],
             webhooks: vec![],
             async_webhooks: vec![],
         };
         let mut engine = HookEngine::new();
-        config.register_hooks_to_engine(&mut engine, Path::new("/tmp"));
+        config.register_hooks_to_engine(&mut engine, &root);
         assert!(engine.has_any());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn test_register_hooks_to_engine_post_turn() {
+        // After issue #791 the script must resolve INSIDE base_dir,
+        // so use a real in-project script under a temp project dir
+        // (the legacy `/bin/echo` against `/tmp` is now correctly
+        // refused as an escape).
+        let root = make_project_with_script();
         let config = HooksConfig {
-            hooks: vec![make_script_config("turn", "post_turn", "/bin/echo")],
+            hooks: vec![make_script_config("turn", "post_turn", "good.sh")],
             webhooks: vec![],
             async_webhooks: vec![],
         };
         let mut engine = HookEngine::new();
-        config.register_hooks_to_engine(&mut engine, Path::new("/tmp"));
+        config.register_hooks_to_engine(&mut engine, &root);
         assert!(engine.has_any());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn test_register_hooks_to_engine_system_prompt() {
+        // After issue #791 the script must resolve INSIDE base_dir,
+        // so use a real in-project script under a temp project dir
+        // (the legacy `/bin/echo` against `/tmp` is now correctly
+        // refused as an escape).
+        let root = make_project_with_script();
         let config = HooksConfig {
-            hooks: vec![make_script_config("sys", "system_prompt", "/bin/echo")],
+            hooks: vec![make_script_config("sys", "system_prompt", "good.sh")],
             webhooks: vec![],
             async_webhooks: vec![],
         };
         let mut engine = HookEngine::new();
-        config.register_hooks_to_engine(&mut engine, Path::new("/tmp"));
+        config.register_hooks_to_engine(&mut engine, &root);
         assert!(engine.has_any());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -426,6 +524,102 @@ script = "report.sh"
         let mut engine = HookEngine::new();
         config.register_hooks_to_engine(&mut engine, Path::new("/tmp"));
         assert!(!engine.has_any(), "nonexistent script should not register");
+    }
+
+    // ── issue #791: hook script path traversal ─────────────────────
+    //
+    // register_hooks_to_engine must refuse script paths that escape base_dir,
+    // whether via an absolute path outside the project, a relative `..`
+    // traversal, or a symlink pointing outside. We cannot use HookEngine
+    // internals to inspect *which* hook registered, but `has_any()` tells us
+    // whether ANY hook registered — sufficient to distinguish accepted vs
+    // refused for a single-hook config.
+
+    /// Build a temp project dir with a real in-project script `good.sh`, then
+    /// call register_hooks_to_engine with a hook whose script path varies.
+    /// Returns whether the engine registered anything (i.e. the script was
+    /// accepted). Caller chooses the script path string.
+    fn try_register_791(script_path: PathBuf) -> bool {
+        let root = std::env::temp_dir().join(format!("hook_traversal_791_{}", std::process::id()));
+        let _ = fs::create_dir_all(&root);
+        let good = root.join("good.sh");
+        fs::write(&good, "#!/bin/sh
+echo ok
+").expect("write good.sh");
+        let config = HooksConfig {
+            hooks: vec![make_script_config("t", "pre_tool", script_path.to_str().unwrap())],
+            webhooks: vec![],
+            async_webhooks: vec![],
+        };
+        let mut engine = HookEngine::new();
+        config.register_hooks_to_engine(&mut engine, &root);
+        let registered = engine.has_any();
+        let _ = fs::remove_dir_all(&root);
+        registered
+    }
+
+    #[test]
+    fn hook_absolute_path_outside_base_dir_refused_issue_791() {
+        // An absolute path pointing at /bin/sh (which exists on Unix) would
+        // previously register and execute /bin/sh as a hook on every pre_tool.
+        // After #791 it must be refused because it is outside base_dir.
+        // Use a path that actually exists so canonicalize succeeds and the
+        // starts_with check is the thing that rejects it.
+        if !cfg!(unix) {
+            return; // path semantics differ on Windows; covered by relative tests
+        }
+        let escaped = PathBuf::from("/bin/sh");
+        assert!(escaped.exists(), "/bin/sh must exist for this test");
+        let registered = try_register_791(escaped);
+        assert!(!registered, "absolute script outside base_dir must be refused (#791)");
+    }
+
+    #[test]
+    fn hook_relative_dotdot_traversal_refused_issue_791() {
+        // script = "../../etc/passwd" joined against base_dir then normalised
+        // escapes base_dir. /etc/passwd exists on Unix so canonicalize succeeds
+        // and the escape check rejects it. On Windows fall back to a traversal
+        // toward a system file via .. — canonicalize will succeed if the target
+        // exists, else the missing-path branch rejects it; either way no hook
+        // registers.
+        let target = if cfg!(unix) { "../../etc/passwd" } else { "..\\..\\..\\bootmgr" };
+        let registered = try_register_791(PathBuf::from(target));
+        assert!(!registered, "relative `..` traversal must be refused (#791)");
+    }
+
+    #[test]
+    fn hook_in_project_script_still_registers_issue_791() {
+        // A legitimate in-project script (relative path, no traversal) must
+        // still register after the #791 fix — the canonicalize + starts_with
+        // check accepts paths that resolve inside base_dir.
+        let registered = try_register_791(PathBuf::from("good.sh"));
+        assert!(registered, "in-project script must register (#791 must not break legit hooks)");
+    }
+
+    #[test]
+    fn hook_absolute_path_inside_base_dir_registers_issue_791() {
+        // An absolute path that resolves INSIDE base_dir (e.g. the user gave
+        // the full path to a script in their project) must still register.
+        // We build the absolute path to good.sh by joining the temp root;
+        // since try_register_791 creates the root itself, we recreate the same
+        // root path here to construct the absolute script path. (temp_dir is
+        // stable within a process.)
+        let root = std::env::temp_dir().join(format!("hook_traversal_791_{}", std::process::id()));
+        let _ = fs::create_dir_all(&root);
+        let good = root.join("good.sh");
+        fs::write(&good, "#!/bin/sh
+echo ok
+").expect("write good.sh");
+        // good is an absolute path inside root
+        let config = HooksConfig {
+            hooks: vec![make_script_config("t", "pre_tool", good.to_str().unwrap())],
+            webhooks: vec![],
+            async_webhooks: vec![],
+        };
+        let mut engine = HookEngine::new();
+        config.register_hooks_to_engine(&mut engine, &root);
+        assert!(engine.has_any(), "absolute script INSIDE base_dir must register (#791)");
+        let _ = fs::remove_dir_all(&root);
     }
 
     // ── register_webhooks_to_engine ─────────────────────────────────
@@ -470,12 +664,17 @@ script = "report.sh"
     #[test]
     fn test_hook_engine_load_all_from_dir() {
         let dir = std::env::temp_dir().join(format!("hook_engine_test_{}", std::process::id()));
-        let _ = fs::create_dir_all(dir.join(".atomcode").join("hooks"));
-        fs::write(dir.join(".atomcode").join("hooks").join("hooks.toml"), r#"
+        let hooks_dir = dir.join(".atomcode").join("hooks");
+        let _ = fs::create_dir_all(&hooks_dir);
+        // After issue #791 the script must resolve INSIDE base_dir
+        // (load_all passes &hooks_dir as base_dir), so write a real
+        // in-project script and reference it relatively.
+        fs::write(hooks_dir.join("good.sh"), "#!/bin/sh\necho ok\n").expect("write good.sh");
+        fs::write(hooks_dir.join("hooks.toml"), r#"
 [[hooks]]
 name = "test-hook"
 trigger = "pre_tool"
-script = "/bin/echo"
+script = "good.sh"
 enabled = true
 "#).expect("Should write test file");
 
