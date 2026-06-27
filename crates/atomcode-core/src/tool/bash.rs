@@ -151,9 +151,10 @@ fn shell_tool_description(shell_program: &str) -> String {
             message) write it to a temp file and pass the file (e.g. git commit -F msg.txt)."
         )
     } else if base_name == "pwsh" || base_name == "pwsh.exe" || base_name == "powershell" || base_name == "powershell.exe" {
+        let platform_prefix = if cfg!(target_os = "windows") { "Windows" } else { "Note" };
         format!(
             "{base}\n\
-            Windows: commands run via {shell_program} (PowerShell). Use PowerShell syntax — \
+            {platform_prefix}: commands run via {shell_program} (PowerShell). Use PowerShell syntax — \
             semicolons separate statements, $env:VAR for env vars, -eq/-ne for comparisons. \
             Chain steps with ; or &&. For multi-line text write it to a temp file and pass the file."
         )
