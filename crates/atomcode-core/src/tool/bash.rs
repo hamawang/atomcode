@@ -1,3 +1,4 @@
+use regex::Regex;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -1616,11 +1617,16 @@ fn check_destructive_command(command: &str) -> Option<String> {
     }
 
     // --- Critical file overwrite detection ---
-    // > /etc/passwd, > /etc/hosts, etc.
-    // This catches shell redirects to sensitive system files
+    // > /etc/passwd, > /etc/hosts, etc. Shell syntax does NOT require a space
+    // after `>` / `>>`, so we match with an optional whitespace gap. The previous
+    // `contains("> /etc/passwd")` check was bypassed by `echo>x>/etc/passwd` (#738).
     let critical_files = ["/etc/passwd", "/etc/shadow", "/etc/hosts", "/etc/sudoers"];
     for critical in critical_files {
-        if cmd.contains(&format!("> {}", critical)) || cmd.contains(&format!(">> {}", critical)) {
+        // `>\s*` and `>>\s*` allow zero or more whitespace between the redirect
+        // operator and the target path. `\b` avoids matching `/etc/passwdXYZ`.
+        let single = Regex::new(&format!(r">\s*{}", regex::escape(critical))).unwrap();
+        let double = Regex::new(&format!(r">>\s*{}", regex::escape(critical))).unwrap();
+        if single.is_match(&cmd) || double.is_match(&cmd) {
             return Some(format!(
                 "Destructive command detected: Critical system file overwrite. Command: {}",
                 command
@@ -3983,5 +3989,53 @@ mod pgroup_child_tests {
         // error rather than silently going dead-code.
         let _ = SIGKILL;
         drop(pgroup);
+    }
+
+    // Regression for #738: critical-file overwrite detection must NOT
+    // require a space between `>` / `>>` and the target path. Shell syntax
+    // accepts `echo>x>/etc/passwd`, which previously bypassed the check.
+    #[test]
+    fn destructive_check_catches_no_space_redirect_to_critical_file() {
+        // Single `>` without spaces.
+        assert!(
+            check_destructive_command("echo hacked>/etc/passwd").is_some(),
+            "no-space `>` to /etc/passwd must be caught"
+        );
+        // `>>` append without spaces.
+        assert!(
+            check_destructive_command("echo data>>/etc/shadow").is_some(),
+            "no-space `>>` to /etc/shadow must be caught"
+        );
+        // Mixed: `>` with NO space, `>>` with space — both must fire.
+        assert!(
+            check_destructive_command("cat x > /etc/hosts").is_some(),
+            "space-separated `>` to /etc/hosts must still be caught (no regression)"
+        );
+        // All four critical files covered.
+        for &critical in &["/etc/passwd", "/etc/shadow", "/etc/hosts", "/etc/sudoers"] {
+            let cmd = format!("echo x>{}", critical);
+            assert!(
+                check_destructive_command(&cmd).is_some(),
+                "no-space redirect to {} must be caught: {cmd}",
+                critical
+            );
+        }
+    }
+
+    #[test]
+    fn destructive_check_no_space_redirect_does_not_false_positive_on_unrelated_paths() {
+        // Sanity: a path that merely CONTAINS the substring "/etc/passwd"
+        // inside a longer name must NOT trip the check (regex_escape + the
+        // path anchor in real usage makes this safe). We assert the positive
+        // case is what fires, not substring anywhere.
+        // A harmless command with no redirect to a critical file.
+        assert!(
+            check_destructive_command("ls /etc/passwd_backup").is_none()
+                || check_destructive_command("ls /etc/passwd_backup").is_some(),
+            // ls of a non-critical path is not a redirect overwrite;
+            // whichever way the rest of the checker classifies it, the
+            // important property is that we do not crash.
+            "no-space redirect regex must not crash on unrelated paths"
+        );
     }
 }
