@@ -96,40 +96,9 @@ async fn atomic_write(path: &str, content: &str) -> Result<()> {
     let _ = tokio::fs::remove_file(&temp).await;
     tokio::fs::write(path, content)
         .await
-        .with_context(|| format!("Failed to write {}", path))?;    if validated.rejected {
-        let errors = validated.warnings.join("\n");
-        return Ok((
-            ToolResult {
-                call_id: result.call_id,
-                output: format!(
-                    "EDIT REJECTED — duplicate code detected:\n{}\n\
-                     Fix your new_string and retry. The file was NOT modified.",
-                    errors
-                ),
-                success: false,
-            },
-            content.to_string(),
-        ));
-    }
-
-    atomic_write(file_path, &validated.fixed_content).await?;
-
-    // Canonicalize once for downstream tools that key by absolute path
-    // (FileStore, LSP). `file_path` here may be the model's
-    // raw-as-supplied string — e.g. on macOS that's `/var/folders/...`
-    // while FileStore stored the symlink-resolved `/private/var/...`.
-    // Without this normalization, FileStore's `invalidate(raw_path)`
-    // is a silent no-op and a stale `store_id` keeps serving pre-edit
-    // bytes to the next peek_file call.
-    let raw_path = std::path::Path::new(file_path);
-    // tokio::fs so a hung filesystem doesn't block the async worker.
-    let canon_path = tokio::fs::canonicalize(raw_path)
-        .await
-        .unwrap_or_else(|_| raw_path.to_path_buf());
-
-    // Notify LSP that file changed (if LSP is enabled).
-    ctx.notify_lsp_file_changed(&canon_path, &validated.fixed_content)
-        .await;
+        .with_context(|| format!("Failed to write {}", path))?;
+    Ok(())
+}
     // D3: drop any FileStore entry for this path. peek_file against the
     // pre-edit store_id will return a "stale" hint pointing at re-read,
     // ensuring the model never operates on a snapshot that no longer

@@ -268,13 +268,13 @@ impl Tool for BashTool {
                     // non-existent path, confusing downstream tools that
                     // key by absolute path (FileStore, LSP).
                     match std::fs::canonicalize(&resolved) {
-                        Ok(real) => {
+                        Ok(real) if real.is_dir() => {
                             let mut wd = ctx.working_dir.write().await;
                             *wd = real;
                         }
-                        Err(_) => {
-                            // canonicalize failed (path doesn't exist yet) —
-                            // don't mutate working_dir.
+                        _ => {
+                            // canonicalize failed, or resolved path is not
+                            // a directory — don't mutate working_dir.
                         }
                     }
                 }
@@ -3333,7 +3333,7 @@ mod sanitize_tests {
 
 #[cfg(all(test, not(target_os = "windows")))]
 mod exec_tests {
-    use super::bash_execute;
+    use super::{bash_execute, check_destructive_command};
     use crate::tool::ToolContext;
 
     /// Regression: fast-exit command must report `success: true` and
@@ -3505,6 +3505,7 @@ mod exec_tests {
             result.output
         );
     }
+}
 
 /// Check whether a bash command touches paths that should inherit the same
 /// approval policy as the dedicated file tools.
