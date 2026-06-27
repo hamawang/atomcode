@@ -115,7 +115,7 @@ atomcode/
 
 | Prefix | Purpose |
 |--------|---------|
-| eat/ | New feature |
+| feat/ | New feature |
 | ix/ | Bug fix |
 | efactor/ | Code refactoring (no behavior change) |
 | docs/ | Documentation only |
