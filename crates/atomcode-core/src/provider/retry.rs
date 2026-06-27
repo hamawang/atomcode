@@ -103,6 +103,10 @@ fn compute_backoff(attempt: u32, policy: &RetryPolicy) -> Duration {
 /// +25% (latest). Injected so production passes real randomness while tests
 /// pass fixed fractions and assert exact bounds.
 fn compute_backoff_jittered(attempt: u32, policy: &RetryPolicy, jitter: f64) -> Duration {
+    // attempt 0 is the initial request (no retry yet) — no backoff needed.
+    if attempt == 0 {
+        return Duration::ZERO;
+    }
     let exp = policy
         .base_delay
         .saturating_mul(1u32 << attempt.saturating_sub(1).min(16));
@@ -176,6 +180,10 @@ pub async fn send_with_retry(
     builder: reqwest::RequestBuilder,
     policy: &RetryPolicy,
 ) -> Result<reqwest::Response, reqwest::Error> {
+    // Guard: max_attempts == 0 is a misconfiguration (the loop would be
+    // empty and fall through to an expect() panic). Clamp to 1 so we
+    // make a single attempt with no retries — see issue #854.
+    let max_attempts = policy.max_attempts.max(1);
     // Split the builder into (client, Result<Request>). The Err
     // variant carries the actual root cause of any failed chain
     // call; `?` propagates it as a proper reqwest::Error instead
@@ -183,7 +191,7 @@ pub async fn send_with_retry(
     let (client, built) = builder.build_split();
     let req = built?;
     let mut last_err: Option<reqwest::Error> = None;
-    for attempt in 1..=policy.max_attempts {
+    for attempt in 1..=max_attempts {
         // `Request::try_clone` returns None only for stream bodies
         // (our callers use `.json(...)` → Bytes, never streams). If
         // a future caller ever attaches a stream, fall back rather
@@ -202,7 +210,7 @@ pub async fn send_with_retry(
         match client.execute(this_req).await {
             Ok(resp) => {
                 let status = resp.status();
-                if is_retryable_status(status) && attempt < policy.max_attempts {
+                if is_retryable_status(status) && attempt < max_attempts {
                     let retry_after = parse_retry_after(resp.headers());
                     // A 429 may be a non-recoverable quota exhaustion (fixed
                     // future reset) rather than a transient limit — peek the
@@ -220,7 +228,7 @@ pub async fn send_with_retry(
                 return Ok(resp);
             }
             Err(e) => {
-                if is_retryable_error(&e) && attempt < policy.max_attempts {
+                if is_retryable_error(&e) && attempt < max_attempts {
                     let wait = compute_backoff(attempt, policy);
                     last_err = Some(e);
                     tokio::time::sleep(wait).await;
@@ -230,8 +238,8 @@ pub async fn send_with_retry(
             }
         }
     }
-    // Unreachable in practice (the loop always returns or continues), but
-    // keeps the type system happy if max_attempts == 0.
+    // Unreachable: max_attempts is clamped to ≥ 1, so the loop always
+    // executes at least once and every branch returns or continues.
     Err(last_err.expect("send_with_retry: loop terminated without error or response"))
 }
 
@@ -256,8 +264,9 @@ pub async fn send_with_retry_resign<F>(
 where
     F: FnMut() -> reqwest::RequestBuilder,
 {
+    let max_attempts = policy.max_attempts.max(1);
     let mut last_err: Option<reqwest::Error> = None;
-    for attempt in 1..=policy.max_attempts {
+    for attempt in 1..=max_attempts {
         let builder = builder_factory();
         let (client, built) = builder.build_split();
         let req = match built {
@@ -272,7 +281,7 @@ where
         match client.execute(req).await {
             Ok(resp) => {
                 let status = resp.status();
-                if is_retryable_status(status) && attempt < policy.max_attempts {
+                if is_retryable_status(status) && attempt < max_attempts {
                     let retry_after = parse_retry_after(resp.headers());
                     // Fail fast on a non-recoverable quota-exhausted 429 (see
                     // `classify_429`) rather than retrying a request that can't
@@ -290,7 +299,7 @@ where
                 return Ok(resp);
             }
             Err(e) => {
-                if is_retryable_error(&e) && attempt < policy.max_attempts {
+                if is_retryable_error(&e) && attempt < max_attempts {
                     let wait = compute_backoff(attempt, policy);
                     last_err = Some(e);
                     tokio::time::sleep(wait).await;
@@ -310,10 +319,11 @@ pub fn send_with_retry_blocking(
     builder: reqwest::blocking::RequestBuilder,
     policy: &RetryPolicy,
 ) -> Result<reqwest::blocking::Response, reqwest::Error> {
+    let max_attempts = policy.max_attempts.max(1);
     let (client, built) = builder.build_split();
     let req = built?;
     let mut last_err: Option<reqwest::Error> = None;
-    for attempt in 1..=policy.max_attempts {
+    for attempt in 1..=max_attempts {
         let this_req = match req.try_clone() {
             Some(c) => c,
             None => {
@@ -325,7 +335,7 @@ pub fn send_with_retry_blocking(
         };
         match client.execute(this_req) {
             Ok(resp) => {
-                if is_retryable_status(resp.status()) && attempt < policy.max_attempts {
+                if is_retryable_status(resp.status()) && attempt < max_attempts {
                     let wait = parse_retry_after(resp.headers())
                         .unwrap_or_else(|| compute_backoff(attempt, policy));
                     std::thread::sleep(wait);
@@ -334,7 +344,7 @@ pub fn send_with_retry_blocking(
                 return Ok(resp);
             }
             Err(e) => {
-                if is_retryable_error(&e) && attempt < policy.max_attempts {
+                if is_retryable_error(&e) && attempt < max_attempts {
                     let wait = compute_backoff(attempt, policy);
                     last_err = Some(e);
                     std::thread::sleep(wait);
@@ -451,6 +461,21 @@ mod tests {
             assert!(chain_has_transient_io(&Wrap(Error::new(kind, "x"))), "{kind:?}");
         }
         assert!(!chain_has_transient_io(&Wrap(Error::new(ErrorKind::NotFound, "nf"))));
+    }
+
+    #[test]
+    fn backoff_attempt_zero_returns_zero() {
+        // attempt 0 = initial request (no retry yet) — must return ZERO delay.
+        // Before the fix this returned a non-zero backoff, causing an
+        // unnecessary sleep before the first attempt — see issue #854.
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(500),
+            max_delay: Duration::from_secs(8),
+        };
+        assert_eq!(compute_backoff_jittered(0, &policy, 0.5), Duration::ZERO);
+        assert_eq!(compute_backoff_jittered(0, &policy, 0.0), Duration::ZERO);
+        assert_eq!(compute_backoff_jittered(0, &policy, 0.99), Duration::ZERO);
     }
 
     #[test]
