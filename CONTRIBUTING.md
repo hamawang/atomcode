@@ -116,7 +116,7 @@ atomcode/
 | Prefix | Purpose |
 |--------|---------|
 | feat/ | New feature |
-| ix/ | Bug fix |
+| fix/ | Bug fix |
 | refactor/ | Code refactoring (no behavior change) |
 | docs/ | Documentation only |
 | chore/ | Build, CI, tooling changes |
