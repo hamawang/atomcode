@@ -1,0 +1,22 @@
+fix(tuix): spinner timer accumulates across sequential tool calls
+
+The spinner's elapsed-time suffix now accumulates across sequential
+tool calls within a turn instead of resetting to 0 on each call.
+
+Before: read_file(3s) -> grep(2s) -> bash(5s) displayed as
+  "Preparing... 3s" -> "Preparing... 2s" -> "Preparing... 5s"
+  (timer jumps back, confusing the user)
+
+After: same sequence now displays as
+  "Preparing... 3s" -> "Preparing... 5s" -> "Preparing... 10s"
+  (monotonically increasing, shows cumulative wait time)
+
+Changes:
+- on_tool_call_started: no longer resets phase_started_at
+- on_tool_call_streaming: no longer resets phase_started_at
+- Updated test: standalone_tool_event_preserves_phase_clock
+
+The clock is still reset on genuine phase transitions:
+on_submit, on_thinking, on_tool_batch_started, on_approval_needed.
+
+Fixes: atomgit_atomcode/atomcode#863

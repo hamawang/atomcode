@@ -623,24 +623,26 @@ impl UiState {
 
     /// Set the spinner label to `"Running {name}"` (no trailing ellipsis —
     /// the renderer appends `...` uniformly so it looks right even when
-    /// the elapsed-time suffix is appended). Resets the phase clock so
-    /// the spinner timer starts fresh on this tool execution.
+    /// the elapsed-time suffix is appended). Does NOT reset the phase clock
+    /// so the spinner timer accumulates across sequential tool calls within
+    /// the same turn, giving the user a cumulative wait-time instead of a
+    /// per-tool timer that flickers back to 0 on each call.
     pub fn on_tool_call_started(&mut self, name: &str) {
         self.spinner_label = format!("Running {}", name);
-        // During a parallel batch many tool events interleave; resetting the
-        // phase clock on each made the spinner's elapsed-ms flicker 0→N→0. The
-        // batch anchors the clock once (`on_tool_batch_started`); only a
-        // standalone tool call resets it here.
-        if self.active_tool_batches.is_empty() {
-            self.phase_started_at = Some(std::time::Instant::now());
-        }
+        // Deliberately do NOT reset phase_started_at here. Previously each
+        // standalone tool call reset the clock, making the spinner's elapsed-ms
+        // flicker 0→N→0 across sequential calls (the reported "Preparing … · 0ms"
+        // bug). The batch case already preserved the clock; now the standalone
+        // case does too. The clock is still reset on genuine phase transitions:
+        // on_submit, on_thinking, on_tool_batch_started, on_approval_needed.
     }
 
     pub fn on_tool_call_streaming(&mut self, name: &str) {
         self.spinner_label = format!("Preparing {}", name);
-        if self.active_tool_batches.is_empty() {
-            self.phase_started_at = Some(std::time::Instant::now());
-        }
+        // Do NOT reset phase_started_at — same rationale as on_tool_call_started:
+        // the spinner timer should accumulate across sequential tool calls within
+        // a turn, not reset to 0 on each one (the "Preparing … · 0ms" flicker).
+        // The clock is anchored on on_submit / on_tool_batch_started instead.
     }
 
     /// A parallel tool batch is starting. Anchor the spinner clock once here so
@@ -1143,16 +1145,20 @@ mod tests {
     }
 
     #[test]
-    fn standalone_tool_event_resets_phase_clock() {
-        // No active batch → a single tool call anchors a fresh clock (unchanged).
+    fn standalone_tool_event_preserves_phase_clock() {
+        // No active batch → a single tool call no longer resets the clock.
+        // The spinner timer now accumulates across sequential tool calls within
+        // a turn (fixing the "Preparing … · 0ms" flicker). The clock is still
+        // reset on genuine phase transitions: on_submit, on_thinking,
+        // on_tool_batch_started, on_approval_needed.
         let mut s = UiState::new();
         s.on_submit();
-        let before = s.phase_started_at.unwrap();
+        let anchor = s.phase_started_at.unwrap();
         std::thread::sleep(std::time::Duration::from_millis(15));
         s.on_tool_call_streaming("Bash(x)");
-        assert!(
-            s.phase_started_at.unwrap() > before,
-            "standalone tool event must reset the clock"
+        assert_eq!(
+            s.phase_started_at, Some(anchor),
+            "standalone tool event must NOT reset the clock (cumulative timer)"
         );
     }
 
