@@ -2718,7 +2718,12 @@ impl AgentLoop {
                                     datalog.log_tool_result(&output, success);
                                     let _ = event_tx.send(AgentEvent::ToolCallResult {
                                         call_id, name, output, success, duration,
-                                    });
+参照 `tool_dispatch.rs` 中 `forward_turn_event` 的实现，在内联处理器中补充以下逻辑：
+1. 在析构块（第 2517 行附近）添加 `let session_file_changes = &mut self.session_file_changes;`
+2. 在 "Edited" 分支的 `files_edited_this_turn.push(file)` 旁添加对 `session_file_changes` 的更新（`modified`）
+3. 在 "Wrote/Overwrote/Created new file" 分支中添加 `op_kind` 检测，并根据结果更新 `session_file_changes`
+4. 在 `track_tool_modified_files` 调用后，记录新增文件到 `session_file_changes`（`modified`）
+建议提取一个辅助方法（如 `record_session_file_change`）供两处共用，避免代码重复。
 需要在两处同步添加 `session_file_changes` 追踪逻辑：
 
 1. 在析构块（第 2493–2518 行）中添加 `let session_file_changes = &mut self.session_file_changes;`
