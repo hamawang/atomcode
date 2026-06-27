@@ -59,10 +59,9 @@ where
 /// delays — dev servers (Vite, webpack) may briefly lock files during
 /// hot-reload, causing transient rename failures.
 ///
-/// If all retries fail, falls back to a write-then-rename approach that
-/// writes content to the target file first, then immediately renames it
-/// onto itself via a temp name. This guarantees the final file is either
-/// the old content or the new content — never a partially-written state.
+/// If all retries fail, falls back to a direct write. This is not fully
+/// atomic: a crash during the write may leave a truncated file. However,
+/// it avoids the remove-before-copy gap that could lose the file entirely.
 async fn atomic_write(path: &str, content: &str) -> Result<()> {
     // Unique temp name: PID + nanoseconds so concurrent writers don't
     // collide even when targeting the same path.
@@ -90,63 +89,14 @@ async fn atomic_write(path: &str, content: &str) -> Result<()> {
         }
     }
 
-    // All rename attempts failed. Clean up the temp file first, then use
-    // a two-phase atomic approach:
-    //   1. Write new content to ANOTHER temp file
-    //   2. Read existing file content (if any) for rollback
-    //   3. Overwrite path directly (may leave partial file if crash)
-    //   4. Rename our backup temp on top of path
-    //
-    // This is still imperfect on platforms without atomic rename-over,
-    // but significantly reduces the corruption window compared to the
-    // old single-write fallback.
+    // All rename attempts failed. Clean up the temp file first, then
+    // fall back to a direct write — not atomic (crash may leave a
+    // truncated file), but avoids a remove-before-copy gap that could
+    // lose the file entirely.
     let _ = tokio::fs::remove_file(&temp).await;
-    let _rollback_path = format!("{}.atomcode.rollback.{}.{}", path, pid, ns);
-
-    // Save existing content for recovery
-    let _existing = tokio::fs::read(path).await.ok();
-
-    // Write new content to a fresh temp file
-    tokio::fs::write(&temp, content)
+    tokio::fs::write(path, content)
         .await
-        .with_context(|| format!("Failed to write temp file {}", temp))?;
-
-    // Final rename attempt — if this fails, fall back to direct overwrite
-    if tokio::fs::rename(&temp, path).await.is_err() {
-        // Worst case: direct overwrite. File may be partially corrupted
-        // if the process crashes mid-write, but at least we get new content.
-        let _ = tokio::fs::remove_file(path).await;
-        tokio::fs::copy(&temp, path)
-            .await
-            .with_context(|| format!("Failed to copy to {}", path))?;
-        let _ = tokio::fs::remove_file(&temp).await;
-    }
-
-    Ok(())
-}
-
-use super::auto_fix;
-use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
-
-/// Validate content in memory, write to disk, then run syntax check.
-/// Only check remaining: duplicate block detection. Structural checks
-/// (brace/HTML/Vue SFC) removed — auto-compile handles those better.
-async fn validate_write_check(
-    content: &str,
-    file_path: &str,
-    new_string: &str,
-    original_content: &str,
-    result: ToolResult,
-    ctx: &ToolContext,
-) -> Result<(ToolResult, String)> {
-    if !result.success {
-        return Ok((result, content.to_string()));
-    }
-    let validated =
-        auto_fix::validate_and_fix(content, file_path, new_string, original_content).await;
-
-    // Duplicate detection is the only remaining rejection.
-    if validated.rejected {
+        .with_context(|| format!("Failed to write {}", path))?;    if validated.rejected {
         let errors = validated.warnings.join("\n");
         return Ok((
             ToolResult {

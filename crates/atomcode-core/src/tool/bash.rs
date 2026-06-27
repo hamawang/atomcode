@@ -3398,7 +3398,6 @@ mod exec_tests {
             "sudo env rm -rf / must be caught"
         );
     }
-}
 
     /// Background mode (`run_in_background: true`) must (1) return almost
     /// immediately instead of blocking for the command's lifetime, (2) report
