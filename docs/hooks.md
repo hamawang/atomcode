@@ -22,7 +22,7 @@ mkdir -p .atomcode/hooks
 
 ```bash
 #!/bin/bash
-# 通 过 stdin 接收上下文 JSON
+# 通过 stdin 接收上下文 JSON
 INPUT=$(cat)
 
 # 解析关键信息（推荐安装 jq：brew install jq / apt-get install jq）
