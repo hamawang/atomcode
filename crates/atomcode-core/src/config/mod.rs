@@ -18,8 +18,73 @@ use provider::ProviderConfig;
 
 /// Windows-specific rules appended to the system prompt.
 /// Only injected on Windows builds — macOS/Linux never see these.
+/// Parameterized by the shell program so the model gets correct syntax hints.
 #[allow(clippy::needless_raw_string_hashes)]
-pub const WINDOWS_RULES: &str = r##"\
+pub fn windows_rules(shell_program: &str) -> String {
+    let lower = shell_program.to_lowercase();
+    let base_name = lower.rsplit(|c: char| c == '/' || c == '\\').next().unwrap_or(&lower);
+    if base_name == "pwsh" || base_name == "pwsh.exe" || base_name == "powershell" || base_name == "powershell.exe" {
+        r##"\
+
+## WINDOWS PLATFORM RULES:
+
+- Bash runs via {shell_program} (PowerShell). Use PowerShell syntax: semicolons separate statements, $env:VAR for env vars, -eq/-ne for comparisons.
+- Path separators: use \\ in commands. Example: cd src\\components
+- Install tools: use winget, choco, or direct download. NOT apt/brew.
+- Check tools: where <tool_name> (not which).
+- Virtual environments: check for Scripts\\ subdirectory (not bin/)"##.replace("{shell_program}", shell_program)
+    } else {
+        // cmd.exe (default) or other
+        r##"\
+
+## WINDOWS PLATFORM RULES:
+
+- Bash runs via cmd.exe, NOT WSL. Use Windows syntax: dir (not ls), where (not which), type (not cat).
+- Path separators: use \\ in commands. Example: cd src\\components
+- Install tools: use winget, choco, or direct download. NOT apt/brew.
+- Check tools: where <tool_name> (not which).
+- PowerShell: for complex scripts, use powershell -Command "..."
+- Virtual environments: check for Scripts\\ subdirectory (not bin/)"##.to_string()
+    }
+}
+
+/// macOS-specific rules (minimal — macOS is the primary dev platform).
+pub const MACOS_RULES: &str = "";
+
+/// Linux-specific rules.
+pub const LINUX_RULES: &str = "";
+
+/// Get platform-specific rules for the current OS.
+/// On Windows, the rules are parameterized by the shell program.
+pub fn platform_rules(_shell_program: &str) -> &'static str {
+    // NOTE: On Windows we now use windows_rules(shell_program) which returns
+    // an owned String. This const-returning function is kept for backward
+    // compatibility with call sites that don't yet pass shell_program.
+    // Those sites should migrate to platform_rules_owned().
+    if cfg!(target_os = "windows") {
+        WINDOWS_RULES_FALLBACK
+    } else if cfg!(target_os = "macos") {
+        MACOS_RULES
+    } else {
+        LINUX_RULES
+    }
+}
+
+/// Get platform-specific rules as an owned String (needed for Windows
+/// because the rules are now parameterized by shell_program).
+pub fn platform_rules_owned(shell_program: &str) -> String {
+    if cfg!(target_os = "windows") {
+        windows_rules(shell_program)
+    } else if cfg!(target_os = "macos") {
+        MACOS_RULES.to_string()
+    } else {
+        LINUX_RULES.to_string()
+    }
+}
+
+/// Fallback constant for compile-time use (cmd.exe default).
+#[allow(clippy::needless_raw_string_hashes)]
+const WINDOWS_RULES_FALLBACK: &str = r##"\
 
 ## WINDOWS PLATFORM RULES:
 
@@ -29,23 +94,6 @@ pub const WINDOWS_RULES: &str = r##"\
 - Check tools: where <tool_name> (not which).
 - PowerShell: for complex scripts, use powershell -Command "..."
 - Virtual environments: check for Scripts\\ subdirectory (not bin/)"##;
-
-/// macOS-specific rules (minimal — macOS is the primary dev platform).
-pub const MACOS_RULES: &str = "";
-
-/// Linux-specific rules.
-pub const LINUX_RULES: &str = "";
-
-/// Get platform-specific rules for the current OS.
-pub fn platform_rules() -> &'static str {
-    if cfg!(target_os = "windows") {
-        WINDOWS_RULES
-    } else if cfg!(target_os = "macos") {
-        MACOS_RULES
-    } else {
-        LINUX_RULES
-    }
-}
 
 /// Sub-agent execution policy (enable + resilience knobs).
 /// Drives `agent::parallel_edit::SubAgentTask::execute` and the
@@ -160,6 +208,11 @@ pub struct Config {
     /// HTML-scraping backend.
     #[serde(default)]
     pub web_search: WebSearchConfig,
+    /// Shell program configuration. Missing from older configs → defaults to
+    /// `cmd.exe /C` on Windows, `bash -c` on Unix. Override to use pwsh,
+    /// PowerShell, or another shell.
+    #[serde(default)]
+    pub shell: ShellConfig,
 }
 
 /// Web search backend configuration. Persisted as the `[web_search]` table.
@@ -293,7 +346,88 @@ impl Default for Config {
             ui: UiConfig::default(),
             plugin: PluginConfig::default(),
             web_search: WebSearchConfig::default(),
+            shell: ShellConfig::default(),
         }
+    }
+}
+
+/// Shell configuration. Persisted as the `[shell]` table.
+///
+/// Controls which shell program the `bash` tool, hooks, and sub-agents use
+/// on Windows. Unix always uses `bash`/`sh` (the `$SHELL` env var is
+/// respected as an override on all platforms).
+///
+/// Resolution order: `$SHELL` env var → `[shell].program` config → platform default.
+///
+/// Example TOML:
+/// ```toml
+/// [shell]
+/// program = "pwsh"
+/// command_flag = "-Command"
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShellConfig {
+    /// Shell program name or absolute path.
+    /// Windows default: `"cmd.exe"`; Unix default: `"bash"`.
+    /// Common overrides: `"pwsh"`, `"powershell"`, `"bash"` (via Git Bash/WSL).
+    #[serde(default = "default_shell_program")]
+    pub program: String,
+
+    /// Flag used to pass a command string to the shell.
+    /// When `None`, auto-inferred from `program`:
+    ///   pwsh/powershell → `"-Command"`, cmd/cmd.exe → `"/C"`, others → `"-c"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_flag: Option<String>,
+}
+
+fn default_shell_program() -> String {
+    if cfg!(windows) {
+        "cmd.exe".to_string()
+    } else {
+        "bash".to_string()
+    }
+}
+
+impl Default for ShellConfig {
+    fn default() -> Self {
+        Self {
+            program: default_shell_program(),
+            command_flag: None,
+        }
+    }
+}
+
+impl ShellConfig {
+    /// Resolve the effective shell program, respecting `$SHELL` env var override.
+    pub fn resolve_program(&self) -> String {
+        if let Ok(shell) = std::env::var("SHELL") {
+            if !shell.is_empty() {
+                return shell;
+            }
+        }
+        self.program.clone()
+    }
+
+    /// Resolve the effective command flag, auto-inferring when not explicitly set.
+    pub fn resolve_command_flag(&self) -> String {
+        if let Some(ref flag) = self.command_flag {
+            return flag.clone();
+        }
+        infer_command_flag(&self.program)
+    }
+}
+
+/// Auto-infer the command flag from the shell program name.
+fn infer_command_flag(program: &str) -> String {
+    let base = program
+        .rsplit(|c: char| c == '/' || c == '\\')
+        .next()
+        .unwrap_or(program)
+        .to_lowercase();
+    match base.as_str() {
+        "pwsh.exe" | "pwsh" | "powershell.exe" | "powershell" => "-Command".to_string(),
+        "cmd.exe" | "cmd" => "/C".to_string(),
+        _ => "-c".to_string(),
     }
 }
 

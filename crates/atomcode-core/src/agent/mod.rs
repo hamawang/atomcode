@@ -756,6 +756,8 @@ impl AgentRuntimeFactory {
             "default",
             self.telemetry.clone(),
         );
+        tool_context.shell_program = self.config.shell.resolve_program();
+        tool_context.shell_flag = self.config.shell.resolve_command_flag();
         let runtime_label = self.next_runtime_label();
         tool_context.file_history = std::sync::Arc::new(tokio::sync::Mutex::new(
             crate::tool::file_history::FileHistory::new(&runtime_label),

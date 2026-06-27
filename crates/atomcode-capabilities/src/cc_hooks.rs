@@ -238,20 +238,12 @@ fn glob_match(pat: &str, s: &str) -> bool {
 // ───────────────────────────── command exec ─────────────────────────────
 
 /// Build a shell invocation for a hook command (so pipes / `&&` / globs work,
-/// matching CC). `sh -c` on unix, `cmd /C` on Windows.
+/// matching CC). Uses `$SHELL` env var or platform default.
 fn shell_command(command: &str) -> tokio::process::Command {
-    #[cfg(windows)]
-    {
-        let mut c = tokio::process::Command::new("cmd");
-        c.arg("/C").arg(command);
-        c
-    }
-    #[cfg(not(windows))]
-    {
-        let mut c = tokio::process::Command::new("sh");
-        c.arg("-c").arg(command);
-        c
-    }
+    let (program, flag) = crate::tools::bash::resolve_shell();
+    let mut c = tokio::process::Command::new(&program);
+    c.arg(&flag).arg(command);
+    c
 }
 
 /// Run one hook: pipe `stdin_json` to it (CC's `json.load(sys.stdin)` contract),

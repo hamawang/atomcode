@@ -119,9 +119,39 @@ fn build_command(command: &str) -> tokio::process::Command {
 
 #[cfg(windows)]
 fn build_command(command: &str) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new("cmd.exe");
-    cmd.arg("/C").arg(command);
+    let (program, flag) = resolve_shell();
+    let mut cmd = tokio::process::Command::new(&program);
+    cmd.arg(&flag).arg(command);
     cmd
+}
+
+/// Resolve the shell program and flag from `$SHELL` env var or platform default.
+/// Shared logic for the capabilities crate (no dependency on core Config).
+pub(crate) fn resolve_shell() -> (String, String) {
+    if let Ok(shell) = std::env::var("SHELL") {
+        if !shell.is_empty() {
+            let flag = infer_flag(&shell);
+            return (shell, flag);
+        }
+    }
+    #[cfg(windows)]
+    {
+        ("cmd.exe".to_string(), "/C".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        ("bash".to_string(), "-c".to_string())
+    }
+}
+
+fn infer_flag(program: &str) -> String {
+    let lower = program.to_lowercase();
+    let base = lower.rsplit(|c: char| c == '/' || c == '\\').next().unwrap_or(&lower);
+    match base {
+        "pwsh.exe" | "pwsh" | "powershell.exe" | "powershell" => "-Command".to_string(),
+        "cmd.exe" | "cmd" => "/C".to_string(),
+        _ => "-c".to_string(),
+    }
 }
 
 /// Decode subprocess output to text. UTF-8 is the fast path; if that fails we fall

@@ -54,8 +54,7 @@ impl SessionContextHook {
     }
 
     fn env_block(&self) -> String {
-        let shell = std::env::var("SHELL")
-            .unwrap_or_else(|_| if cfg!(windows) { "cmd.exe".into() } else { "sh".into() });
+        let (shell, _) = crate::tools::bash::resolve_shell();
         format!(
             "Working directory: {}\nPlatform: {}\nShell: {}",
             self.working_dir.display(),

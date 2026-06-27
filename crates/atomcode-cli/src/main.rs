@@ -1489,7 +1489,8 @@ async fn run() -> Result<i32> {
         tool_registry.register_sync(Box::new(EditFileTool));
     }
     if enabled("bash") {
-        tool_registry.register_sync(Box::new(BashTool));
+        let shell_program = config.shell.resolve_program();
+        tool_registry.register_sync(Box::new(BashTool { shell_program }));
     }
     // change_dir is opt-in: weak models (e.g. deepseek-v4-flash) repeatedly
     // emit empty `arguments: {}` for it, looping the same broken call until

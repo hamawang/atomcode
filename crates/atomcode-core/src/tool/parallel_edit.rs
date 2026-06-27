@@ -356,11 +356,8 @@ impl Tool for ParallelEditTool {
                 .flatten()
         };
         if let Some((cmd, build_dir)) = build_detect {
-            // Use platform-appropriate shell: Windows uses cmd.exe, Unix uses sh
-            #[cfg(windows)]
-            let (shell, flag) = ("cmd.exe", "/C");
-            #[cfg(not(windows))]
-            let (shell, flag) = ("sh", "-c");
+            // Use the configured shell from ToolContext
+            let (shell, flag) = (&*ctx.shell_program, &*ctx.shell_flag);
 
             let mut build_cmd = tokio::process::Command::new(shell);
             build_cmd.args([flag, &cmd])

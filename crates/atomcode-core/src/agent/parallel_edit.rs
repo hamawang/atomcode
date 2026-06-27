@@ -830,7 +830,7 @@ mod tests {
         r.register_sync(Box::new(crate::tool::read::ReadFileTool));
         r.register_sync(Box::new(crate::tool::write::WriteFileTool));
         r.register_sync(Box::new(crate::tool::edit::EditFileTool));
-        r.register_sync(Box::new(crate::tool::bash::BashTool));
+        r.register_sync(Box::new(crate::tool::bash::BashTool { shell_program: crate::config::ShellConfig::default().resolve_program() }));
         r.register_sync(Box::new(crate::tool::cd::CdTool));
         r.register_sync(Box::new(crate::tool::grep::GrepTool));
         r.register_sync(Box::new(crate::tool::glob::GlobTool));

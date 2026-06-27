@@ -999,6 +999,12 @@ pub struct ToolContext {
     /// entries on success so a stale entry cannot serve outdated
     /// bytes.
     pub file_store: Arc<RwLock<crate::ctx::file_store::FileStore>>,
+    /// Resolved shell program (e.g. "pwsh", "cmd.exe", "bash").
+    /// Set from `Config::shell` at construction time.
+    pub shell_program: String,
+    /// Resolved shell command flag (e.g. "-Command", "/C", "-c").
+    /// Set from `Config::shell` at construction time.
+    pub shell_flag: String,
 }
 
 impl ToolContext {
@@ -1034,7 +1040,18 @@ impl ToolContext {
             current_call_id: None,
             tool_registry: None,
             file_store: Arc::new(RwLock::new(crate::ctx::file_store::FileStore::new())),
+            shell_program: crate::config::ShellConfig::default().resolve_program(),
+            shell_flag: crate::config::ShellConfig::default().resolve_command_flag(),
         }
+    }
+
+    /// Create a ToolContext with an explicitly configured shell.
+    pub fn with_shell(working_dir: PathBuf, shell_program: String, shell_flag: String) -> Self {
+        let telemetry = disabled_telemetry();
+        let mut ctx = Self::with_telemetry(working_dir, "default", telemetry);
+        ctx.shell_program = shell_program;
+        ctx.shell_flag = shell_flag;
+        ctx
     }
 
     /// Create an isolated copy: same working directory value, independent Arc.
@@ -1049,7 +1066,7 @@ impl ToolContext {
     /// - `read_budget_tokens`: reset to MAX — subagent has own budget
     pub async fn isolate(&self) -> Self {
         let wd = self.working_dir.read().await.clone();
-        let mut ctx = Self::new(wd);
+        let mut ctx = Self::with_shell(wd, self.shell_program.clone(), self.shell_flag.clone());
         ctx.graph = self.graph.clone();
         ctx.telemetry = self.telemetry.clone();
         ctx.lsp = self.lsp.clone();

@@ -240,9 +240,9 @@ Use the `use_skill` tool to invoke a skill when relevant to the task.\n",
         ));
 
         // Platform-specific rules — only injected on the target OS.
-        let platform = crate::config::platform_rules();
+        let platform = crate::config::platform_rules_owned(&self.turn_runner.context.shell_program);
         if !platform.is_empty() {
-            prompt.push_str(platform);
+            prompt.push_str(&platform);
             prompt.push('\n');
         }
 

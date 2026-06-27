@@ -33,12 +33,14 @@ impl AgentLoop {
         let event_tx = self.event_tx.clone();
         let cid = call_id.clone();
         let start = std::time::Instant::now();
+        let shell_program = self.turn_runner.context.shell_program.clone();
+        let shell_flag = self.turn_runner.context.shell_flag.clone();
         let outcome = crate::tool::bash::run_shell(&cmd, &wd, 300, move |chunk| {
             let _ = event_tx.send(crate::agent::AgentEvent::ToolOutputChunk {
                 call_id: cid.clone(),
                 chunk: chunk.to_string(),
             });
-        })
+        }, &shell_program, &shell_flag)
         .await;
 
         let success = matches!(

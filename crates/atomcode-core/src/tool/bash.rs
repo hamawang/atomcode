@@ -12,7 +12,11 @@ use std::os::windows::process::CommandExt;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
-pub struct BashTool;
+pub struct BashTool {
+    /// The shell program this tool will execute commands through (e.g. "cmd.exe", "pwsh", "bash").
+    /// Used to generate the correct tool description for the model.
+    pub shell_program: String,
+}
 
 /// Default overall timeout for bash commands. Bumped from 30→60 so common long
 /// commands (cargo build cold, mvn download, npm install, git clone) don't need
@@ -122,24 +126,23 @@ struct BashArgs {
     run_in_background: bool,
 }
 
-/// Build the `bash` tool description for the current platform.
+/// Build the `bash` tool description for the current shell.
 ///
 /// The tool keeps the name `bash` (every provider's model is trained to
-/// reach for a `bash` tool), but on Windows it actually executes via
-/// `cmd.exe` (see the spawn in `bash_execute`). Left unsaid, weak models
-/// follow the `bash` name and emit bash-only syntax — heredocs, `$(...)`,
-/// `printf '\n'` — which cmd.exe can't parse, so multi-line commands
-/// (e.g. a multi-line commit message) fail and the model thrashes into a
-/// temp-file workaround. Telling the model the real shell here removes the
-/// contradiction (the prompt's env line already reports `Shell: cmd.exe`).
-fn shell_tool_description(is_windows: bool) -> String {
+/// reach for a `bash` tool), but on Windows it may execute via
+/// `cmd.exe`, `pwsh`, or another shell (see the spawn in `bash_execute`).
+/// Telling the model the real shell here removes the contradiction
+/// (the prompt's env line already reports `Shell: <program>`).
+fn shell_tool_description(shell_program: &str) -> String {
     let base = "Execute a shell command. Use for: build, test, git, install deps.\n\
         Do NOT use for: reading files (use read_file), searching (use grep), editing (use edit_file).\n\
         For a long-running process (dev server, watcher, tunnel), set run_in_background=true \
         instead of backgrounding with `&`/nohup yourself: it detaches into its own session, \
         returns immediately, and writes output to a log file you can read later with cat/read_file.\n\
         Default timeout: 60s. Destructive commands require user confirmation.";
-    if is_windows {
+    let lower = shell_program.to_lowercase();
+    let base_name = lower.rsplit(|c: char| c == '/' || c == '\\').next().unwrap_or(&lower);
+    if base_name == "cmd.exe" || base_name == "cmd" {
         format!(
             "{base}\n\
             Windows: commands run via cmd.exe, NOT bash. Use cmd.exe syntax — do NOT use \
@@ -147,7 +150,15 @@ fn shell_tool_description(is_windows: bool) -> String {
             printf '\\n'. Chain steps with &&. For multi-line text (e.g. a multi-line commit \
             message) write it to a temp file and pass the file (e.g. git commit -F msg.txt)."
         )
+    } else if base_name == "pwsh" || base_name == "pwsh.exe" || base_name == "powershell" || base_name == "powershell.exe" {
+        format!(
+            "{base}\n\
+            Windows: commands run via {shell_program} (PowerShell). Use PowerShell syntax — \
+            semicolons separate statements, $env:VAR for env vars, -eq/-ne for comparisons. \
+            Chain steps with ; or &&. For multi-line text write it to a temp file and pass the file."
+        )
     } else {
+        // bash / sh / zsh / fish etc — standard POSIX-ish shell
         base.to_string()
     }
 }
@@ -157,7 +168,7 @@ impl Tool for BashTool {
     fn definition(&self) -> ToolDef {
         ToolDef {
             name: "bash",
-            description: shell_tool_description(cfg!(target_os = "windows")),
+            description: shell_tool_description(&self.shell_program),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -644,6 +655,8 @@ async fn bash_execute_background(
     command: &str,
     wd: &std::path::Path,
     start_instant: Instant,
+    shell_program: &str,
+    shell_flag: &str,
 ) -> Result<ToolResult> {
     let log_path = background_log_path()?;
     let log_file = std::fs::OpenOptions::new()
@@ -657,9 +670,15 @@ async fn bash_execute_background(
     let mut child = {
         // DETACHED_PROCESS (0x8) + CREATE_NEW_PROCESS_GROUP (0x200): no console,
         // own process group, outlives the parent — the Windows analogue of setsid.
-        let mut cmd = Command::new("cmd.exe");
-        cmd.arg("/C");
-        cmd.as_std_mut().raw_arg(command);
+        let mut cmd = Command::new(shell_program);
+        cmd.arg(shell_flag);
+        let is_cmd = shell_program.eq_ignore_ascii_case("cmd.exe")
+            || shell_program.eq_ignore_ascii_case("cmd");
+        if is_cmd {
+            cmd.as_std_mut().raw_arg(command);
+        } else {
+            cmd.arg(command);
+        }
         cmd.as_std_mut().creation_flags(0x0000_0008 | 0x0000_0200);
         cmd.current_dir(wd)
             .stdin(std::process::Stdio::null())
@@ -671,11 +690,17 @@ async fn bash_execute_background(
 
     #[cfg(not(target_os = "windows"))]
     let mut child = {
-        #[cfg(not(target_env = "ohos"))]
-        let mut cmd = Command::new("bash");
-        #[cfg(target_env = "ohos")]
-        let mut cmd = Command::new("sh"); // bash is absent on ohos; use sh (mksh)
-        cmd.arg("-c")
+        let program = if shell_program.is_empty() {
+            #[cfg(not(target_env = "ohos"))]
+            { "bash" }
+            #[cfg(target_env = "ohos")]
+            { "sh" }
+        } else {
+            shell_program
+        };
+        let flag = if shell_flag.is_empty() { "-c" } else { shell_flag };
+        let mut cmd = Command::new(program);
+        cmd.arg(flag)
             .arg(command)
             .current_dir(wd)
             .stdin(std::process::Stdio::null())
@@ -752,22 +777,31 @@ pub(crate) async fn run_shell(
     wd: &std::path::Path,
     timeout_secs: u64,
     chunk_cb: impl Fn(&str),
+    shell_program: &str,
+    shell_flag: &str,
 ) -> ShellOutcome {
     let start_instant = Instant::now();
 
-    // Platform-aware shell: cmd.exe on Windows, bash on Unix
+    // Configurable shell: uses shell_program/shell_flag from ToolContext.
+    // On Windows, cmd.exe uses raw_arg to avoid quote mangling; other
+    // shells (pwsh) use regular .arg().
     #[cfg(target_os = "windows")]
     let mut child = {
-        let mut cmd = Command::new("cmd.exe");
-        cmd.arg("/C");
-        cmd.as_std_mut().raw_arg(command);
+        let mut cmd = Command::new(shell_program);
+        cmd.arg(shell_flag);
+        // cmd.exe's /C mangles quotes — raw_arg passes the command string
+        // verbatim. Other shells (pwsh -Command) handle quoting normally.
+        let is_cmd = shell_program.eq_ignore_ascii_case("cmd.exe")
+            || shell_program.eq_ignore_ascii_case("cmd");
+        if is_cmd {
+            cmd.as_std_mut().raw_arg(command);
+        } else {
+            cmd.arg(command);
+        }
         cmd.current_dir(wd)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            // kill_on_drop covers the direct cmd.exe PID on `tokio::select!`
-            // cancel / hard timeout. NOTE: Windows process trees still leak
-            // grandchildren — that's #3's Job Object work.
             .kill_on_drop(true);
         crate::process_utils::suppress_console_window(&mut cmd);
         match cmd.spawn() {
@@ -785,12 +819,20 @@ pub(crate) async fn run_shell(
 
     #[cfg(not(target_os = "windows"))]
     let mut child = {
-        #[cfg(not(target_env = "ohos"))]
-        let mut cmd = Command::new("bash");
-        #[cfg(target_env = "ohos")]
-        let mut cmd = Command::new("sh");
+        // Use configured shell on Unix too (e.g. user set $SHELL to zsh/fish).
+        // Fall back to platform default only if shell_program is empty.
+        let program = if shell_program.is_empty() {
+            #[cfg(not(target_env = "ohos"))]
+            { "bash" }
+            #[cfg(target_env = "ohos")]
+            { "sh" }
+        } else {
+            shell_program
+        };
+        let flag = if shell_flag.is_empty() { "-c" } else { shell_flag };
+        let mut cmd = Command::new(program);
 
-        cmd.arg("-c")
+        cmd.arg(flag)
             .arg(command)
             .current_dir(wd)
             .stdin(std::process::Stdio::null())
@@ -955,7 +997,7 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
     // run_shell. Restored on the pr_224 merge — its run_shell refactor predated
     // the background-execution feature and dropped this branch.
     if parsed.run_in_background {
-        return bash_execute_background(&parsed.command, &wd, Instant::now()).await;
+        return bash_execute_background(&parsed.command, &wd, Instant::now(), &ctx.shell_program, &ctx.shell_flag).await;
     }
 
     let event_tx = ctx.event_tx.clone();
@@ -968,7 +1010,7 @@ async fn bash_execute(args: &str, ctx: &ToolContext) -> Result<ToolResult> {
                 chunk: chunk.to_string(),
             });
         }
-    })
+    }, &ctx.shell_program, &ctx.shell_flag)
     .await;
 
     let stdout_str = outcome.stdout;
@@ -2062,7 +2104,7 @@ mod exit_code_tests {
     #[tokio::test]
     async fn success_marker_includes_exit_zero() {
         let (_d, ctx) = ctx();
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"true"}"#, &ctx)
             .await
             .unwrap();
@@ -2076,7 +2118,7 @@ mod exit_code_tests {
     #[tokio::test]
     async fn bash_runs_model_pipes_verbatim() {
         let (_d, ctx) = ctx();
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"printf 'a\nb\nc\n' | tail -1"}"#, &ctx)
             .await
             .unwrap();
@@ -2099,7 +2141,7 @@ mod exit_code_tests {
     #[tokio::test]
     async fn failure_marker_includes_specific_exit_code() {
         let (_d, ctx) = ctx();
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"exit 7"}"#, &ctx)
             .await
             .unwrap();
@@ -2118,7 +2160,7 @@ mod exit_code_tests {
     #[tokio::test]
     async fn empty_output_failure_has_diagnostic_hint() {
         let (_d, ctx) = ctx();
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"exit 3"}"#, &ctx)
             .await
             .unwrap();
@@ -2138,7 +2180,7 @@ mod exit_code_tests {
     #[tokio::test]
     async fn stderr_survives_with_exit_code() {
         let (_d, ctx) = ctx();
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"echo boom >&2; exit 2"}"#, &ctx)
             .await
             .unwrap();
@@ -2183,7 +2225,7 @@ mod exit_code_tests {
         // `echo ... > file` is a pure shell redirect — no tool name to match.
         // Old pattern list wouldn't catch it; effect-based detection does.
         let (_d, ctx) = git_ctx().await;
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"echo hello > src_new.rs"}"#, &ctx)
             .await
             .unwrap();
@@ -2209,7 +2251,7 @@ mod exit_code_tests {
         // `ls` doesn't modify anything — no nudge.
         let (dir, ctx) = git_ctx().await;
         std::fs::write(dir.path().join("existing.txt"), "hi").unwrap();
-        let r = BashTool.execute(r#"{"command":"ls"}"#, &ctx).await.unwrap();
+        let r = BashTool { shell_program: "bash".into() }.execute(r#"{"command":"ls"}"#, &ctx).await.unwrap();
         assert!(
             !r.output.contains("workspace modified via bash"),
             "read-only command must not trigger nudge: {}",
@@ -2254,7 +2296,7 @@ mod exit_code_tests {
             tmp.display(),
             path.display()
         );
-        let r = BashTool.execute(&cmd, &ctx).await.unwrap();
+        let r = BashTool { shell_program: "bash".into() }.execute(&cmd, &ctx).await.unwrap();
         assert!(
             r.output.contains("workspace modified via bash"),
             "sed -i effect must be flagged: {}",
@@ -2268,7 +2310,7 @@ mod exit_code_tests {
         // errors or attach spurious notes. Silent no-op is the contract.
         let dir = TempDir::new().unwrap();
         let ctx = ToolContext::new(dir.path().to_path_buf());
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"echo hello > marker.txt"}"#, &ctx)
             .await
             .unwrap();
@@ -2308,7 +2350,7 @@ mod exit_code_tests {
             .await
             .unwrap();
         std::fs::create_dir_all(dir.path().join("target")).unwrap();
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"echo built > target/out.o"}"#, &ctx)
             .await
             .unwrap();
@@ -2325,7 +2367,7 @@ mod exit_code_tests {
         let target = dir.path().join("~cache");
         std::fs::create_dir_all(&target).unwrap();
 
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"cd '~cache'"}"#, &ctx)
             .await
             .unwrap();
@@ -2347,7 +2389,7 @@ mod exit_code_tests {
     async fn resolved_error_nudge_fires_after_fix() {
         let (_d, ctx) = ctx();
         // Turn 1: bash fails with a distinctive line.
-        let r1 = BashTool
+        let r1 = BashTool { shell_program: "bash".into() }
             .execute(
                 r#"{"command":"echo distinctive_compile_error_xyz >&2; exit 1"}"#,
                 &ctx,
@@ -2368,7 +2410,7 @@ mod exit_code_tests {
         // → nudge should fire. New wording after 21-06 hermes session is
         // informational only (no "stop" directive, no quoted line) so the
         // weak-model doesn't skip remaining user-requested steps.
-        let r2 = BashTool
+        let r2 = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"echo all good"}"#, &ctx)
             .await
             .unwrap();
@@ -2391,7 +2433,7 @@ mod exit_code_tests {
     #[tokio::test]
     async fn resolved_nudge_suppressed_when_sig_still_present() {
         let (_d, ctx) = ctx();
-        let _ = BashTool
+        let _ = BashTool { shell_program: "bash".into() }
             .execute(
                 r#"{"command":"echo compile_error_KEEP_ME >&2; exit 1"}"#,
                 &ctx,
@@ -2401,7 +2443,7 @@ mod exit_code_tests {
 
         // Later success that STILL echoes the error string (e.g. build ran
         // but same error recurred from a different path). Must NOT nudge.
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(
                 r#"{"command":"echo 'still seeing: compile_error_KEEP_ME'"}"#,
                 &ctx,
@@ -2420,7 +2462,7 @@ mod exit_code_tests {
     async fn no_nudge_without_prior_failure() {
         let (_d, ctx) = ctx();
         // Clean session — nudge must never fire when nothing failed yet.
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"echo hello"}"#, &ctx)
             .await
             .unwrap();
@@ -2516,7 +2558,7 @@ error: could not compile `hermes-tauri` (bin \"hermes-tauri\") due to 1 previous
     #[tokio::test]
     async fn chained_command_failure_reports_failure_not_background() {
         let (_d, ctx) = ctx();
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"true && exit 42"}"#, &ctx)
             .await
             .unwrap();
@@ -2536,13 +2578,13 @@ error: could not compile `hermes-tauri` (bin \"hermes-tauri\") due to 1 previous
     async fn resolved_nudge_fires_on_real_cargo_failure_then_success() {
         let (_d, ctx) = ctx();
         let failing = r#"{"command":"echo 'Blocking waiting for file lock on build directory'; echo '    Checking demo v0.1.0 (/path/foo)'; echo 'error[E0425]: cannot find function `xyz_specific` in this scope'; echo 'error: could not compile `demo` (bin \"demo\") due to 1 previous error' >&2; exit 101"}"#;
-        let r1 = BashTool.execute(failing, &ctx).await.unwrap();
+        let r1 = BashTool { shell_program: "bash".into() }.execute(failing, &ctx).await.unwrap();
         assert!(!r1.success, "test setup: first run must fail");
 
         // Success rerun with only ambient status — the distinctive error
         // lines are gone.
         let passing = r#"{"command":"echo 'Blocking waiting for file lock on build directory'; echo '    Checking demo v0.1.0 (/path/foo)'; echo '    Finished `dev` profile in 0.5s'"}"#;
-        let r2 = BashTool.execute(passing, &ctx).await.unwrap();
+        let r2 = BashTool { shell_program: "bash".into() }.execute(passing, &ctx).await.unwrap();
         assert!(r2.success);
         assert!(
             r2.output.contains("key diagnostic lines"),
@@ -2558,7 +2600,7 @@ error: could not compile `hermes-tauri` (bin \"hermes-tauri\") due to 1 previous
         // the fix this looked identical to a hard failure — now exit:1
         // tells the agent "no match" vs exit:2 "bad regex / missing file".
         let (_d, ctx) = ctx();
-        let r = BashTool
+        let r = BashTool { shell_program: "bash".into() }
             .execute(r#"{"command":"echo hello | grep xyz"}"#, &ctx)
             .await
             .unwrap();
@@ -2573,7 +2615,7 @@ error: could not compile `hermes-tauri` (bin \"hermes-tauri\") due to 1 previous
     #[tokio::test]
     async fn run_shell_captures_stdout_and_exit_zero() {
         let dir = TempDir::new().unwrap();
-        let outcome = run_shell("echo hello", dir.path(), 30, |_| {}).await;
+        let outcome = run_shell("echo hello", dir.path(), 30, |_| {}, "bash", "-c").await;
         assert!(matches!(outcome.exit, ShellExit::Exited { success: true, code: Some(0) }));
         assert!(outcome.stdout.contains("hello"), "stdout was: {:?}", outcome.stdout);
     }
@@ -2581,7 +2623,7 @@ error: could not compile `hermes-tauri` (bin \"hermes-tauri\") due to 1 previous
     #[tokio::test]
     async fn run_shell_captures_stderr_and_nonzero_exit() {
         let dir = TempDir::new().unwrap();
-        let outcome = run_shell("echo boom >&2; exit 2", dir.path(), 30, |_| {}).await;
+        let outcome = run_shell("echo boom >&2; exit 2", dir.path(), 30, |_| {}, "bash", "-c").await;
         match outcome.exit {
             ShellExit::Exited { success, code } => {
                 assert!(!success);
@@ -2600,7 +2642,7 @@ error: could not compile `hermes-tauri` (bin \"hermes-tauri\") due to 1 previous
         let seen2 = seen.clone();
         let outcome = run_shell("echo streamed", dir.path(), 30, move |c| {
             seen2.lock().unwrap().push_str(c);
-        })
+        }, "bash", "-c")
         .await;
         assert!(matches!(outcome.exit, ShellExit::Exited { success: true, .. }));
         assert!(seen.lock().unwrap().contains("streamed"));
@@ -3016,7 +3058,7 @@ mod sanitize_tests {
     async fn bash_tool_sensitive_paths_are_not_bypassed_by_session_allow() {
         let workspace = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(workspace.path().to_path_buf());
-        let tool = BashTool;
+        let tool = BashTool { shell_program: "bash".into() };
         let args = r#"{"command":"cat /etc/hosts"}"#;
 
         assert!(matches!(
@@ -3147,7 +3189,7 @@ mod sanitize_tests {
         for args in cases {
             assert!(
                 matches!(
-                    BashTool.approval(args),
+                    BashTool { shell_program: "bash".into() }.approval(args),
                     ApprovalRequirement::RequireApprovalAlways(_)
                 ),
                 "{args} should return RequireApprovalAlways so session grant cannot bypass approval; \
@@ -3165,7 +3207,7 @@ mod sanitize_tests {
         use crate::tool::{PermissionDecision, PermissionStore};
         let mut store = PermissionStore::new();
         store.grant_session("bash"); // simulate prior [A] on a safe command
-        let approval = BashTool.approval(r#"{"command":"rmdir /s /q D:\\proj"}"#);
+        let approval = BashTool { shell_program: "bash".into() }.approval(r#"{"command":"rmdir /s /q D:\\proj"}"#);
         let decision = store.check("bash", &approval);
         assert!(
             matches!(decision, PermissionDecision::Ask(_)),
@@ -3189,7 +3231,7 @@ mod sanitize_tests {
         ];
         for args in cases {
             assert!(
-                matches!(BashTool.approval(args), ApprovalRequirement::AutoApprove),
+                matches!(BashTool { shell_program: "bash".into() }.approval(args), ApprovalRequirement::AutoApprove),
                 "args {args:?} should AutoApprove (executor will reject), \
                  not trigger an empty Bash() prompt"
             );
@@ -3739,7 +3781,7 @@ mod shell_tool_def_tests {
     // can't parse (the multi-line-commit thrash bug). Keep it shell-neutral.
     #[test]
     fn command_param_description_is_shell_neutral_not_bash() {
-        let def = BashTool.definition();
+        let def = BashTool { shell_program: "bash".into() }.definition();
         let desc = def.parameters["properties"]["command"]["description"]
             .as_str()
             .unwrap();
@@ -3758,7 +3800,7 @@ mod shell_tool_def_tests {
     // plain (bash really is the shell there).
     #[test]
     fn windows_description_steers_to_cmd_not_bash() {
-        let win = shell_tool_description(true);
+        let win = shell_tool_description("cmd.exe");
         assert!(win.contains("cmd.exe"), "windows desc must name cmd.exe");
         let lc = win.to_lowercase();
         assert!(lc.contains("heredoc"), "windows desc must warn off heredocs");
@@ -3771,11 +3813,15 @@ mod shell_tool_def_tests {
             "windows desc must say it is not bash"
         );
 
-        let unix = shell_tool_description(false);
+        let unix = shell_tool_description("bash");
         assert!(
             !unix.contains("cmd.exe"),
             "unix desc must not mention cmd.exe"
         );
+
+        // pwsh description should mention PowerShell
+        let pwsh = shell_tool_description("pwsh");
+        assert!(pwsh.to_lowercase().contains("powershell"), "pwsh desc must mention PowerShell");
     }
 }
 
