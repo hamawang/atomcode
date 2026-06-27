@@ -1093,7 +1093,7 @@ fn check_destructive_command(command: &str) -> Option<String> {
 
     // Helper: Get the base command name (handles path-qualified commands)
     fn get_base_command(token: &str) -> &str {
-        token.rsplit('/').next().unwrap_or(token)
+        std::path::Path::new(token).file_name().and_then(|n| n.to_str()).unwrap_or(token)
     }
 
     // Shell syntax can spell a command name without containing the final literal token,
@@ -1142,7 +1142,7 @@ fn check_destructive_command(command: &str) -> Option<String> {
         }
 
         let path = trimmed.trim_end_matches('/');
-        let last_segment = path.rsplit('/').next().unwrap_or(path);
+        let last_segment = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
         matches!(
             last_segment,
             "node_modules" | "dist" | "build" | ".cache" | "target" | "__pycache__" | ".tmp"
