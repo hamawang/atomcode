@@ -41,12 +41,12 @@ bell = true
 background_only = true
 # ===== GLM (Zhipu AI) Example =====
     # Uncomment and fill in your API key to use GLM models.
-    # GLM-5.2 supports up to 1M tokens context, great for long codebase analysis.
+    # GLM-5.2 supports up to 1M tokens context; we set 128K as a practical default.
     # Get your API key at: https://open.bigmodel.cn/
-    # [providers.glm]
-    # type = "openai"
-    # api_key = "your-zhipu-api-key"
-    # model = "glm-5.2"
-    # base_url = "https://open.bigmodel.cn/api/paas/v4"
-    # context_window = 128000
-    # reasoning_history = "include"
+    #[providers.glm]
+    #type = "openai"
+    #api_key = "your-zhipu-api-key"
+    #model = "glm-5.2"
+    #base_url = "https://open.bigmodel.cn/api/paas/v4"
+    #context_window = 128000
+    #reasoning_history = "include"
