@@ -1598,7 +1598,19 @@ fn check_destructive_command(command: &str) -> Option<String> {
     // --- Robust dd detection (handle if=/of= variants) ---
     // dd if=... can be written with spaces: dd if =/dev/zero
     let dd_normalized: String = cmd.split_whitespace().collect();
-    if dd_normalized.starts_with("ddif=") || dd_normalized.contains("if=/dev/") || dd_normalized.contains("if=/dev/") {
+    // SECURITY (issue #737): detect dd writing to a /dev/ block device (of=/dev/),
+    //    which is the genuinely destructive dd usage — `dd if=/dev/zero of=/dev/sda`
+    //    wipes a whole disk. The previous check only flagged if=/dev/ (the INPUT
+    //    device) and had a duplicate `if=/dev/` branch (copy-paste typo where the
+    //    second branch was meant to be of=/dev/). Now detect EITHER if= or of=
+    //    targeting /dev/ — reading a raw device is destructive too (can leak
+    //    disk contents / bypass fs perms), and writing is catastrophic.
+    if dd_normalized.starts_with("ddif=")
+        || dd_normalized.contains("if=/dev/")
+        || dd_normalized.contains("of=/dev/")
+        || dd_normalized.contains("of =/dev/")
+        || dd_normalized.contains("if =/dev/")
+    {
         return Some(format!(
             "Destructive command detected: Raw disk write. Command: {}",
             command
@@ -2803,6 +2815,44 @@ mod sanitize_tests {
         assert!(check_destructive_command("dd if=/dev/zero of=/dev/sda").is_some());
         // Bypass: space in if=
         assert!(check_destructive_command("dd if =/dev/zero of=/dev/sda").is_some());
+    }
+
+    // ── issue #737: dd of=/dev/ detection (the dangerous output-device case) ──
+    //
+    //    The previous check only flagged `if=/dev/` (the INPUT device). A dd
+    //    writing to a /dev/ block device via of= WITHOUT an if=/dev/ source
+    //    bypassed detection — e.g. `dd of=/dev/sda` (zeros a disk via the
+    //    default stdin), `dd bs=1M of=/dev/sda` (same), `dd of =/dev/sda` (space
+    //    bypass). These are the genuinely destructive dd usages. The fix adds
+    //    of=/dev/ (and the space variant) to the detection.
+    #[test]
+    fn destructive_check_catches_dd_of_dev_variants_issue_737() {
+        // of=/dev/ alone (no if=/dev/) — the main #737 bypass.
+        assert!(
+            check_destructive_command("dd of=/dev/sda").is_some(),
+            "dd of=/dev/sda must be flagged (issue #737)"
+        );
+        // of=/dev/ with a non-/dev/ input — still destructive (writes the disk).
+        assert!(
+            check_destructive_command("dd if=/dev/zero of=/dev/sda bs=1M").is_some(),
+            "dd if=/dev/zero of=/dev/sda must be flagged"
+        );
+        // bs + of=/dev/ (no if= at all) — wipes the disk via default stdin.
+        assert!(
+            check_destructive_command("dd bs=1M of=/dev/sda").is_some(),
+            "dd bs=1M of=/dev/sda must be flagged (issue #737)"
+        );
+        // Space bypass in of=: `of =/dev/sda` (split_whitespace collapses to of=/dev/sda).
+        assert!(
+            check_destructive_command("dd of =/dev/sda").is_some(),
+            "dd of =/dev/sda must be flagged (space bypass, issue #737)"
+        );
+        // A benign dd NOT touching /dev/ must still be allowed (no false positive).
+        //    dd writing to a regular file is non-destructive at the disk level.
+        assert!(
+            check_destructive_command("dd if=/dev/zero of=/tmp/testfile bs=1k count=10").is_none(),
+            "dd of=/tmp/testfile (non-/dev/ target) must NOT be flagged (no false positive)"
+        );
     }
 
     #[test]
