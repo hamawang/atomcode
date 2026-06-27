@@ -1,0 +1,10 @@
+docs(tuix): update phase_started_at doc comment to match new behavior
+
+The struct-level doc for `phase_started_at` still listed
+`on_tool_call_streaming` and `on_tool_call_started` as reset points,
+which is stale after the previous commit. Update to list the actual
+reset points (on_submit, on_thinking, on_tool_batch_started,
+on_approval_needed, on_approval_resolved) and clarify that tool call
+events no longer reset the clock.
+
+Addresses bot review feedback on PR #385.

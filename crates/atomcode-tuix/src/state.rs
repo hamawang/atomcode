@@ -196,13 +196,16 @@ pub struct UiState {
     /// turn-complete / turn-cancelled / error. Used to surface the
     /// total wall-clock duration in the TurnComplete event payload.
     pub turn_started_at: Option<std::time::Instant>,
-    /// When the current phase began. Reset on every phase transition
-    /// (on_submit, on_thinking, on_tool_call_streaming,
-    /// on_tool_call_started) so the spinner shows time spent on the
-    /// CURRENT operation — `Pondering… 12s`, `Running ReadFile… 4s`
-    /// — instead of accumulating over the whole turn. Cleared on
-    /// turn-complete / turn-cancelled / error so the idle spinner
-    /// (rare) doesn't tick a stale duration.
+    /// When the current phase began. Reset on genuine phase transitions
+    /// (on_submit, on_thinking, on_tool_batch_started,
+    /// on_approval_needed, on_approval_resolved) so the spinner shows
+    /// time spent on the CURRENT operation — `Pondering… 12s`,
+    /// `Running ReadFile… 4s`. NOT reset on individual tool call events
+    /// (on_tool_call_started, on_tool_call_streaming) so the timer
+    /// accumulates across sequential tool calls within a turn instead of
+    /// flickering back to 0 on each call. Cleared on turn-complete /
+    /// turn-cancelled / error so the idle spinner (rare) doesn't tick a
+    /// stale duration.
     pub phase_started_at: Option<std::time::Instant>,
     /// When the last stream activity (any foreground agent event) was observed.
     /// Set on submit and refreshed on every received event; the spinner reads its
