@@ -3830,7 +3830,7 @@ impl AgentLoop {
                 created_count, modified_count, total
             );
 
-            // Show file list when there are few files; otherwise just the count
+            // Show file list when there are few files; show first 10 when many
             if total <= 10 {
                 for (path, kind) in &self.session_file_changes {
                     let icon = if *kind == "created" { "✨" } else { "📝" };
