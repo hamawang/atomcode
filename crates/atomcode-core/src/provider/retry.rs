@@ -182,6 +182,16 @@ pub async fn send_with_retry(
     // of letting `try_clone` below return None and panic.
     let (client, built) = builder.build_split();
     let req = built?;
+    // Guard against `max_attempts == 0`: the `1..=0` loop body never runs,
+    // `last_err` stays `None`, and the post-loop `.expect()` would panic.
+    // Surfaced as a reqwest::Error so callers see a proper error instead of
+    // a process abort under `panic = "abort"`.
+    if policy.max_attempts == 0 {
+        return Err(reqwest::Error::from(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "send_with_retry: RetryPolicy.max_attempts is 0, no attempt was made",
+        )));
+    }
     let mut last_err: Option<reqwest::Error> = None;
     for attempt in 1..=policy.max_attempts {
         // `Request::try_clone` returns None only for stream bodies
@@ -232,7 +242,18 @@ pub async fn send_with_retry(
     }
     // Unreachable in practice (the loop always returns or continues), but
     // keeps the type system happy if max_attempts == 0.
-    Err(last_err.expect("send_with_retry: loop terminated without error or response"))
+    // Unreachable in practice (the loop always returns or continues); the
+    // `max_attempts == 0` guard above ensures the loop runs at least once,
+    // so `last_err` is always `Some` here. `unwrap_or_else` is kept as a
+    // defensive fallback that constructs a meaningful error instead of
+    // panicking under `panic = "abort"` if a future refactor breaks the
+    // invariant.
+    Err(last_err.unwrap_or_else(|| {
+        reqwest::Error::from(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "send_with_retry: retry loop exhausted without attempting any request",
+        ))
+    }))
 }
 
 /// Like `send_with_retry`, but rebuilds the request from scratch on
@@ -256,6 +277,17 @@ pub async fn send_with_retry_resign<F>(
 where
     F: FnMut() -> reqwest::RequestBuilder,
 {
+    // Guard against `max_attempts == 0`: the `1..=0` loop body never runs,
+    // `last_err` stays `None`, and the post-loop `.expect()` would panic.
+    // Surfaced as a reqwest::Error so callers see a proper error instead of
+    // a process abort under `panic = "abort"`. (Same guard as the other two
+    // `send_with_retry*` variants.)
+    if policy.max_attempts == 0 {
+        return Err(reqwest::Error::from(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "send_with_retry_resign: RetryPolicy.max_attempts is 0, no attempt was made",
+        )));
+    }
     let mut last_err: Option<reqwest::Error> = None;
     for attempt in 1..=policy.max_attempts {
         let builder = builder_factory();
@@ -300,7 +332,13 @@ where
             }
         }
     }
-    Err(last_err.expect("send_with_retry_resign: loop terminated without error or response"))
+    // See `send_with_retry` for rationale on the `unwrap_or_else` fallback.
+    Err(last_err.unwrap_or_else(|| {
+        reqwest::Error::from(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "send_with_retry_resign: retry loop exhausted without attempting any request",
+        ))
+    }))
 }
 
 /// Blocking variant for sync code paths (e.g. OAuth token refresh in `create_provider`).
@@ -312,6 +350,16 @@ pub fn send_with_retry_blocking(
 ) -> Result<reqwest::blocking::Response, reqwest::Error> {
     let (client, built) = builder.build_split();
     let req = built?;
+    // Guard against `max_attempts == 0`: the `1..=0` loop body never runs,
+    // `last_err` stays `None`, and the post-loop `.expect()` would panic.
+    // Surfaced as a reqwest::Error so callers see a proper error instead of
+    // a process abort under `panic = "abort"`.
+    if policy.max_attempts == 0 {
+        return Err(reqwest::Error::from(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "send_with_retry_blocking: RetryPolicy.max_attempts is 0, no attempt was made",
+        )));
+    }
     let mut last_err: Option<reqwest::Error> = None;
     for attempt in 1..=policy.max_attempts {
         let this_req = match req.try_clone() {
@@ -344,7 +392,13 @@ pub fn send_with_retry_blocking(
             }
         }
     }
-    Err(last_err.expect("send_with_retry_blocking: loop terminated without error or response"))
+    // See `send_with_retry` for rationale on the `unwrap_or_else` fallback.
+    Err(last_err.unwrap_or_else(|| {
+        reqwest::Error::from(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "send_with_retry_blocking: retry loop exhausted without attempting any request",
+        ))
+    }))
 }
 
 #[cfg(test)]
@@ -749,6 +803,88 @@ mod tests {
             err.is_builder(),
             "expected is_builder() error, got {:?}",
             err
+        );
+    }
+
+    /// Regression for #754: `RetryPolicy { max_attempts: 0, .. }` must NOT panic.
+    /// Previously the `1..=0` loop skipped, `last_err` stayed `None`, and the
+    /// post-loop `.expect()` aborted the process under `panic = "abort"`. The
+    /// guard now returns a proper reqwest::Error.
+    #[tokio::test]
+    async fn send_with_retry_zero_attempts_returns_error_not_panic() {
+        let client = reqwest::Client::new();
+        let builder = client.get("http://127.0.0.1:1/never-bound");
+        let policy = RetryPolicy {
+            max_attempts: 0,
+            base_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(10),
+        };
+        let result =
+            futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+                send_with_retry(builder, &policy),
+            ))
+            .await;
+        let err = match result {
+            Ok(Err(e)) => e,
+            Ok(Ok(_)) => panic!("zero attempts must not execute any request"),
+            Err(_) => panic!("send_with_retry panicked on max_attempts=0 (regression of #754)"),
+        };
+        assert!(
+            err.to_string().contains("max_attempts is 0"),
+            "expected guard error message, got: {err}"
+        );
+    }
+
+    /// Same regression for the resign variant (#754).
+    #[tokio::test]
+    async fn send_with_retry_resign_zero_attempts_returns_error_not_panic() {
+        let client = reqwest::Client::new();
+        let policy = RetryPolicy {
+            max_attempts: 0,
+            base_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(10),
+        };
+        let result =
+            futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+                send_with_retry_resign(
+                    move || client.get("http://127.0.0.1:1/never-bound"),
+                    &policy,
+                ),
+            ))
+            .await;
+        let err = match result {
+            Ok(Err(e)) => e,
+            Ok(Ok(_)) => panic!("zero attempts must not execute any request"),
+            Err(_) => panic!("send_with_retry_resign panicked on max_attempts=0 (regression of #754)"),
+        };
+        assert!(
+            err.to_string().contains("max_attempts is 0"),
+            "expected guard error message, got: {err}"
+        );
+    }
+
+    /// Same regression for the blocking variant. Uses catch_unwind directly
+    /// (no tokio) because the blocking client must not be awaited in async.
+    #[test]
+    fn send_with_retry_blocking_zero_attempts_returns_error_not_panic() {
+        let client = reqwest::blocking::Client::new();
+        let builder = client.get("http://127.0.0.1:1/never-bound");
+        let policy = RetryPolicy {
+            max_attempts: 0,
+            base_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(10),
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            send_with_retry_blocking(builder, &policy)
+        }));
+        let err = match outcome {
+            Ok(Err(e)) => e,
+            Ok(Ok(_)) => panic!("zero attempts must not execute any request"),
+            Err(_) => panic!("send_with_retry_blocking panicked on max_attempts=0 (regression of #754)"),
+        };
+        assert!(
+            err.to_string().contains("max_attempts is 0"),
+            "expected guard error message, got: {err}"
         );
     }
 }
