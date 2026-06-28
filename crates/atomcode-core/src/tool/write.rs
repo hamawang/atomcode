@@ -2,6 +2,9 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
+// BufRead trait needed for `BufReader::new(f).lines()` in the streaming line-count
+// path (overwrite diff hint) — keeps large-file writes from OOM-ing (#873).
+use std::io::BufRead;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
@@ -143,14 +146,25 @@ impl Tool for WriteFileTool {
             .backup_before_write(&path.to_string_lossy())
             .await;
 
-        // Check if overwriting existing file — build appropriate output message
+        // Check if overwriting existing file — build appropriate output message.
+        // Stream-count lines via BufReader instead of read_to_string to avoid
+        // loading the entire file into memory (OOM on large files — #873).
+        // The line count is only a display hint ("was N lines, now M"), so for
+        // files > 10 MB we skip counting entirely rather than pay the I/O cost.
+        // Mirrors capabilities/src/tools/write.rs (PR #421).
         let overwrite_info = if path.exists() {
-            // tokio::fs so a hung filesystem doesn't block the async worker.
-            let old_lines = tokio::fs::read_to_string(&path)
-                .await
-                .map(|c| c.lines().count())
-                .unwrap_or(0);
-            Some(old_lines)
+            let p = path.clone();
+            tokio::task::spawn_blocking(move || {
+                let meta = std::fs::metadata(&p).ok()?;
+                if meta.len() > 10 * 1024 * 1024 {
+                    return None;
+                }
+                let f = std::fs::File::open(&p).ok()?;
+                Some(std::io::BufReader::new(f).lines().filter_map(|l| l.ok()).count())
+            })
+            .await
+            .ok()
+            .flatten()
         } else {
             None
         };

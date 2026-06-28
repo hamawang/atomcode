@@ -7,6 +7,12 @@ use serde_json::json;
 
 use super::{ApprovalRequirement, Tool, ToolContext, ToolDef, ToolResult};
 
+/// Upper bound on a single file's size before `read_to_string`-ing it for grep.
+/// Files larger than this are skipped (with a counted reason) to prevent OOM
+/// when a multi-GB file sits in the search path. 10 MiB is well above any
+/// reasonable source file and matches the capabilities grep guard (PR #389).
+const MAX_GREP_FILE_SIZE: u64 = 10 * 1024 * 1024;
+
 pub struct GrepTool;
 
 #[derive(Deserialize)]
@@ -192,13 +198,13 @@ impl Tool for GrepTool {
         // Run the whole traversal on the blocking pool so the executor stays
         // responsive: cancel aborts the turn promptly (the orphaned blocking
         // thread is abandoned and dies when the OS I/O finally errors).
-        let (matches, files_searched) = tokio::task::spawn_blocking({
+        let (matches, files_searched, skipped_oversized) = tokio::task::spawn_blocking({
             let resolved = resolved.clone();
             let wd = wd.clone();
             move || grep_walk(&resolved, &re, &wd, max, context_lines)
         })
         .await
-        .unwrap_or_else(|_| (Vec::new(), 0usize));
+        .unwrap_or_else(|_| (Vec::new(), 0usize, 0u64));
 
         // Annotate matching lines with enclosing function name (tree-sitter)
         let mut searcher = ctx.semantic.lock().await;
@@ -245,6 +251,9 @@ impl Tool for GrepTool {
                 parsed.pattern, path
             ));
             output.push_str(&format!(" ({} files searched)", files_searched));
+            if skipped_oversized > 0 {
+                output.push_str(&format!(", {} files skipped (>10 MiB size guard)", skipped_oversized));
+            }
         } else {
             let total = annotated.len();
             output.push_str(&annotated.join("\n"));
@@ -320,7 +329,7 @@ fn grep_walk(
     wd: &std::path::Path,
     max: usize,
     context_lines: usize,
-) -> (Vec<String>, usize) {
+) -> (Vec<String>, usize, u64) {
     let walker = WalkBuilder::new(resolved)
         .hidden(true)
         .git_ignore(true)
@@ -329,7 +338,8 @@ fn grep_walk(
         .build();
 
     let mut matches: Vec<String> = Vec::new();
-    let mut files_searched = 0usize;
+    let mut files_searched = 0;
+        let mut skipped_oversized: u64 = 0usize;
     let mut match_count = 0usize;
 
     for entry in walker {
@@ -361,6 +371,18 @@ fn grep_walk(
             continue;
         }
 
+        // Size guard: skip files larger than MAX_GREP_FILE_SIZE before reading
+        // to prevent OOM on multi-GB files in the search path (#769). The
+        // metadata call is cheap (lstat, no read); on error we skip the file
+        // conservatively. Mirrors capabilities/src/tools/grep.rs (PR #389).
+        let oversized = match std::fs::metadata(file_path) {
+            Ok(m) => m.len() > MAX_GREP_FILE_SIZE,
+            Err(_) => continue, // unreadable metadata → skip
+        };
+        if oversized {
+            skipped_oversized += 1;
+            continue;
+        }
         // Read file (skip binary)
         let content = match std::fs::read_to_string(file_path) {
             Ok(c) => c,
@@ -421,7 +443,7 @@ fn grep_walk(
             break;
         }
     }
-    (matches, files_searched)
+    (matches, files_searched, skipped_oversized)
 }
 
 /// Extract a likely code identifier from a grep pattern for graph lookup.
