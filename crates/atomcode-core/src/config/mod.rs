@@ -33,8 +33,8 @@ pub fn windows_rules(shell_program: &str) -> String {
 - Install tools: use winget, choco, or direct download. NOT apt/brew.
 - Check tools: where <tool_name> (not which).
 - Virtual environments: check for Scripts\\ subdirectory (not bin/)"##.replace("{shell_program}", shell_program)
-    } else {
-        // cmd.exe (default) or other
+    } else if base_name == "cmd.exe" || base_name == "cmd" {
+        // cmd.exe — the default Windows shell
         r##"\
 
 ## WINDOWS PLATFORM RULES:
@@ -45,6 +45,18 @@ pub fn windows_rules(shell_program: &str) -> String {
 - Check tools: where <tool_name> (not which).
 - PowerShell: for complex scripts, use powershell -Command "..."
 - Virtual environments: check for Scripts\\ subdirectory (not bin/)"##.to_string()
+    } else {
+        // Other shell (bash via Git Bash, zsh, fish, nu, etc.)
+        r##"\
+
+## WINDOWS PLATFORM RULES:
+
+- Bash runs via {shell_program}. Use standard POSIX/shell syntax appropriate for your shell.
+- Path separators: use \\ in commands. Example: cd src\\components
+- Install tools: use winget, choco, or direct download. NOT apt/brew.
+- Check tools: where <tool_name> (not which).
+- PowerShell: for complex scripts, use powershell -Command "..."
+- Virtual environments: check for Scripts\\ subdirectory (not bin/)"##.replace("{shell_program}", shell_program)
     }
 }
 
