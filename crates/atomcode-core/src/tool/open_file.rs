@@ -294,8 +294,10 @@ impl Tool for OpenFileTool {
                 // (which would add another layer of quotes and mangle the path).
                 // Path is wrapped in double quotes so `start "" "<path>"` treats
                 // the entire path as a single document target. Any embedded `"`
-                // in the path is escaped as `""` (cmd.exe's convention).
-                let escaped = target_str.replace('"', "\"\"");
+                // in the path is escaped as `""` (cmd.exe's convention). `%`
+                // must also be escaped as `%%` so cmd.exe does not expand
+                // environment variables like `%USERPROFILE%` in file paths.
+                let escaped = target_str.replace('"', "\"\"").replace("%", "%%");
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;
