@@ -451,10 +451,17 @@ impl McpRegistry {
         tool_name: &str,
         arguments: serde_json::Value,
     ) -> Result<String> {
-        let servers = self.servers.read().await;
-        let client = servers
-            .get(server_name)
-            .ok_or_else(|| anyhow::anyhow!("MCP server '{}' not found", server_name))?;
+        // Clone the Arc before dropping the read lock — never hold the
+        // registry lock across an .await: call_tool can be slow (MCP server
+        // may be remote) and status/reload should remain responsive.
+        // Same pattern as list_all_tools. See #787.
+        let client: Arc<dyn McpClient> = {
+            let servers = self.servers.read().await;
+            servers
+                .get(server_name)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("MCP server '{}' not found", server_name))?
+        };
 
         let result = client.call_tool(tool_name, arguments).await?;
 
