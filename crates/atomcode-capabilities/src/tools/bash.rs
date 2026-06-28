@@ -110,10 +110,9 @@ impl Tool for BashTool {
 
 #[cfg(unix)]
 fn build_command(command: &str) -> tokio::process::Command {
-    // Prefer bash for the bash-isms models emit; the OS PATH resolves it. If bash is
-    // absent the spawn fails and the model sees a clear error (it can retry with sh).
-    let mut cmd = tokio::process::Command::new("bash");
-    cmd.arg("-c").arg(command);
+    let (program, flag) = resolve_shell();
+    let mut cmd = tokio::process::Command::new(&program);
+    cmd.arg(&flag).arg(command);
     cmd
 }
 
