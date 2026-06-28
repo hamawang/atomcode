@@ -224,6 +224,77 @@ impl Session {
     pub fn short_id(&self) -> &str {
         &self.id.0[..8]
     }
+
+    /// Render the whole conversation as a Markdown transcript for `/export`,
+    /// aligned with opencode's `/export` shape.
+    ///
+    /// Header (title + session id + created/updated) followed by each
+    /// surviving message, every block terminated by a `---` rule. Tool
+    /// results are paired back under their originating tool call (by
+    /// `call_id`) instead of standing alone, and their now-redundant
+    /// standalone messages are skipped. `System` messages and `synthetic`
+    /// (agent-authored) user injections are skipped — they are plumbing,
+    /// not conversation a human wants to read back.
+    pub fn to_markdown(&self) -> String {
+        use crate::conversation::message::ToolOutput;
+        use std::collections::{HashMap, HashSet};
+
+        // call_ids that originate from an assistant tool call → their result
+        // messages can be paired into the assistant block and skipped here.
+        let mut tool_call_ids: HashSet<String> = HashSet::new();
+        for m in &self.messages {
+            for id in m.tool_call_ids() {
+                tool_call_ids.insert(id.to_string());
+            }
+        }
+
+        // call_id → rendered tool output (full, or summary for ToolResultRef).
+        let mut outputs: HashMap<String, ToolOutput> = HashMap::new();
+        for m in &self.messages {
+            if let Some(cid) = m.tool_result_call_id() {
+                if let Some(out) = m.tool_output() {
+                    outputs.insert(cid.to_string(), out);
+                }
+            }
+        }
+
+        let mut out = String::new();
+        out.push_str(&format!("# {}\n\n", self.name));
+        out.push_str(&format!("**Session ID:** {}\n", self.id.as_str()));
+        out.push_str(&format!("**Created:** {}\n", fmt_local(self.created_at)));
+        out.push_str(&format!("**Updated:** {}\n\n", fmt_local(self.updated_at)));
+        out.push_str("---\n\n");
+
+        for m in &self.messages {
+            if matches!(m.role, Role::System) || m.synthetic {
+                continue;
+            }
+            // Skip tool-result messages already paired into their assistant
+            // tool call above (opencode renders them inline, not standalone).
+            let paired = m
+                .tool_result_call_id()
+                .map(|cid| tool_call_ids.contains(cid))
+                .unwrap_or(false);
+            if paired {
+                continue;
+            }
+
+            let block = m.render_markdown_block(&outputs);
+            if block.is_empty() {
+                continue;
+            }
+            out.push_str(&block);
+            out.push_str("---\n\n");
+        }
+        out
+    }
+
+    /// Render the session as pretty-printed JSON — the native persisted
+    /// shape, faithful for programmatic consumption. Round-trips through
+    /// `serde_json::from_str::<Session>` unchanged.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
 }
 
 fn should_auto_name_session(name: &str) -> bool {
@@ -509,9 +580,71 @@ fn format_timestamp(ts: u64) -> String {
     dt.format("%Y%m%d-%H%M%S").to_string()
 }
 
+/// Format a UNIX timestamp (seconds) as a local-time string for the
+/// `/export` header (mirrors opencode's `toLocaleString`). Falls back to
+/// the raw integer when the value is outside chrono's representable range.
+fn fmt_local(ts: u64) -> String {
+    use chrono::{Local, TimeZone};
+    Local
+        .timestamp_opt(ts as i64, 0)
+        .single()
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| ts.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── /export tests ────────────────────────────────────────────────────
+
+    #[test]
+    fn to_markdown_header_contains_metadata() {
+        let s = Session::new(PathBuf::from("/tmp/x"));
+        let md = s.to_markdown();
+        assert!(md.starts_with("# "), "md={md}");
+        assert!(md.contains("**Session ID:** "), "md={md}");
+        assert!(md.contains("**Created:** "), "md={md}");
+        assert!(md.contains("**Updated:** "), "md={md}");
+    }
+
+    #[test]
+    fn to_markdown_skips_system_and_synthetic_messages() {
+        let mut s = Session::new(PathBuf::from("/tmp/x"));
+        s.messages.push(Message::new(Role::System, "system prompt"));
+        s.messages
+            .push(Message::synthetic_user("[Context was compressed]"));
+        s.messages.push(Message::new(Role::User, "real question"));
+        s.messages.push(Message::new(Role::Assistant, "real answer"));
+        let md = s.to_markdown();
+        assert!(!md.contains("system prompt"), "md={md}");
+        assert!(!md.contains("Context was compressed"), "md={md}");
+        assert!(md.contains("## User\n\nreal question"), "md={md}");
+        assert!(md.contains("## Assistant\n\nreal answer"), "md={md}");
+    }
+
+    #[test]
+    fn to_markdown_separates_messages_with_rules() {
+        let mut s = Session::new(PathBuf::from("/tmp/x"));
+        s.messages.push(Message::new(Role::User, "q1"));
+        s.messages.push(Message::new(Role::Assistant, "a1"));
+        let md = s.to_markdown();
+        // one divider after the header + one after each message (opencode
+        // terminates every block with a rule), so 1 + 2 = 3.
+        assert_eq!(md.matches("\n---\n").count(), 3, "md={md}");
+    }
+
+    #[test]
+    fn to_json_round_trips_through_serde() {
+        let mut s = Session::new(PathBuf::from("/tmp/x"));
+        s.messages.push(Message::new(Role::User, "hi"));
+        let json = s.to_json().expect("serialize");
+        let back: Session =
+            serde_json::from_str(&json).expect("session JSON must round-trip");
+        assert_eq!(back.id, s.id);
+        assert_eq!(back.messages.len(), 1);
+        assert_eq!(back.messages[0].text(), Some("hi"));
+    }
 
     #[test]
     fn test_session_id_is_unique() {

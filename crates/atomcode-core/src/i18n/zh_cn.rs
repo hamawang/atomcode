@@ -517,6 +517,14 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
         Msg::InitFailed { error } =>
             format!("  /init 失败：{}\n", error).into(),
 
+        // ── /export ──
+        Msg::ExportEmpty =>
+            "没有可导出的内容——当前对话为空。".into(),
+        Msg::ExportOk { path, bytes, messages, format } =>
+            format!("已导出 {messages} 条消息到 {path}（{format}，{bytes} 字节）。").into(),
+        Msg::ExportFailed { error } =>
+            format!("/export 失败：{error}").into(),
+
         // ── /cd ──
         Msg::CdWorkingDir { cwd } =>
             format!("  工作目录：{}\n  无最近项目。使用 `/cd <路径>` 切换。\n", cwd).into(),
@@ -807,6 +815,7 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
         Msg::CodeBlockCopied => "📋 代码块已复制到剪贴板".into(),
         Msg::CmdDescGuide => "向 atomcode-guide 提问使用方法".into(),
         Msg::CmdDescView => "在浮层窗口中查看文件内容".into(),
+        Msg::CmdDescExport => "导出当前对话为 Markdown 或 JSON（/export [--json] [路径]）".into(),
         Msg::ViewUsage => "用法：/view <文件路径>".into(),
         Msg::GuideMenuHeader => "📖 AtomCode 使用指南 — 输入 /guide <问题> 提问".into(),
         Msg::GuideMenuTopics => "常用话题：".into(),

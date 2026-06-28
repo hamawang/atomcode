@@ -534,6 +534,85 @@ pub(super) fn execute_slash_command(
                 }
             }
         }
+        "export" => {
+            // `/export` writes the current conversation to a Markdown file
+            // (default) or JSON (`--json`). An optional path overrides the
+            // default `session-<short_id>.<ext>` written into the working
+            // directory. Mirrors opencode's `/export`; overwrites on conflict.
+            let json = arg.split_whitespace().any(|t| t == "--json");
+            let path_arg = arg.split_whitespace().find(|t| !t.starts_with("--"));
+            let ext = if json { "json" } else { "md" };
+            let path = match path_arg {
+                Some(p) => {
+                    let mut pb = std::path::PathBuf::from(p);
+                    if pb.extension().is_none() {
+                        pb.set_extension(ext);
+                    }
+                    if pb.is_absolute() {
+                        pb
+                    } else {
+                        ctx.working_dir.join(pb)
+                    }
+                }
+                None => ctx
+                    .working_dir
+                    .join(format!("session-{}.{}", ctx.current_session.short_id(), ext)),
+            };
+            if ctx.current_session.messages.is_empty() {
+                renderer.render(UiLine::Warning(t(Msg::ExportEmpty).into_owned()));
+                renderer.flush();
+                return Ok(());
+            }
+            let content = if json {
+                match ctx.current_session.to_json() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        renderer.render(UiLine::Error(
+                            t(Msg::ExportFailed {
+                                error: &format!("{}", e),
+                            })
+                            .into_owned(),
+                        ));
+                        renderer.flush();
+                        return Ok(());
+                    }
+                }
+            } else {
+                ctx.current_session.to_markdown()
+            };
+            // Markdown skips System/synthetic/paired ToolResult — count the
+            // blocks actually rendered (header rule + one per message). JSON
+            // serializes the full session, so the total message count is right.
+            let messages = if json {
+                ctx.current_session.messages.len()
+            } else {
+                content.matches("\n---\n").count().saturating_sub(1)
+            };
+            match std::fs::write(&path, &content) {
+                Ok(()) => {
+                    let path_str = path.display().to_string();
+                    let format_label = if json { "JSON" } else { "Markdown" };
+                    renderer.render(UiLine::CommandOutput(
+                        t(Msg::ExportOk {
+                            path: &path_str,
+                            bytes: content.len(),
+                            messages,
+                            format: format_label,
+                        })
+                        .into_owned(),
+                    ));
+                }
+                Err(e) => {
+                    renderer.render(UiLine::Error(
+                        t(Msg::ExportFailed {
+                            error: &format!("{}", e),
+                        })
+                        .into_owned(),
+                    ));
+                }
+            }
+            renderer.flush();
+        }
         "plan" => {
             state.agent_mode = AgentMode::Plan;
             ctx.agent.cmd_tx.send(AgentCommand::SetPlanMode(true)).ok();
