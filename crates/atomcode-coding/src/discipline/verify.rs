@@ -11,7 +11,8 @@
 //! examples.
 
 use async_trait::async_trait;
-use atomcode_kernel::hook::LifecycleHooks;
+use atomcode_kernel::event::StopReason;
+use atomcode_kernel::hook::{LifecycleHooks, TurnCtx};
 use atomcode_kernel::message::{Conversation, Role};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -43,6 +44,12 @@ impl VerifyCadenceHook {
 
 /// Scan the conversation: returns the tool_call_id of the most recent successful edit
 /// IF it has no successful `bash` after it (i.e. unverified), else `None`.
+///
+/// Scope: CURRENT TURN ONLY — messages from the last `Role::User` message onward.
+/// A user message marks the start of a new turn, so edits from a previous (already-
+/// terminated) turn must NOT trigger the nudge in a later turn (#866). Previously this
+/// scanned the whole conversation, so "task A edited code, task B writes a report" would
+/// wrongly nudge during task B and re-run task A's test suite.
 fn unverified_edit_id(convo: &Conversation) -> Option<String> {
     // Tool-call ids are assigned by the assistant message that precedes the matching
     // tool-result message, so a single forward pass can resolve a result's tool name.
@@ -50,7 +57,16 @@ fn unverified_edit_id(convo: &Conversation) -> Option<String> {
     let mut last_edit_id: Option<String> = None;
     let mut bash_after_edit = false;
 
-    for msg in &convo.messages {
+    // Turn boundary: the LAST user message starts the current turn. Only scan from
+    // there onward so edits from earlier turns cannot leak into the nudge decision.
+    // If there is no user message (degenerate), scan everything (preserves prior
+    // behavior for edge cases like a fresh convo with only assistant/tool messages).
+    let turn_start = convo
+        .messages
+        .iter()
+        .rposition(|m| m.role == Role::User);
+    let scan_from = turn_start.unwrap_or(0);
+    for msg in &convo.messages[scan_from..] {
         match msg.role {
             Role::Assistant => {
                 for tc in &msg.tool_calls {
@@ -95,6 +111,13 @@ impl LifecycleHooks for VerifyCadenceHook {
         if !resumed {
             self.state.lock().unwrap_or_else(|e| e.into_inner()).nudged_for = None;
         }
+    }
+
+    /// Turn boundary (#866): clear the per-edit nudge memory when a turn terminates, so
+    /// a later turn starts fresh. Combined with `unverified_edit_id`'s current-turn
+    scope, this guarantees a no-edit turn NEVER nudges based on a prior turn's edits.
+    async fn turn_complete(&self, _convo: &Conversation, _reason: &StopReason, _ctx: &TurnCtx) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).nudged_for = None;
     }
 
     async fn offer_continuation(&self, convo: &Conversation) -> Option<String> {
