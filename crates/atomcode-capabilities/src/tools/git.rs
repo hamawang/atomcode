@@ -17,6 +17,14 @@ const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 300;
 
 /// Git operations classified as read-only (Safe).
+///
+/// # Convention
+/// `Args::operation` is the FIRST token of the git subcommand only (e.g. `"stash"`),
+/// NOT a multi-word phrase like `"stash list"`. The remaining words go in `Args::args`.
+/// The entries below that happen to contain a space (`"stash list"`, `"stash show"`)
+/// are composite keys matched against `"{operation} {args[0]}"` in [`GitTool::risk`]
+/// so a model that emits `{"operation":"stash","args":["list"]}` is still recognized
+/// as Safe — without requiring the model to know our internal split rule.
 const SAFE_OPS: &[&str] = &[
     "log",
     "diff",
@@ -43,6 +51,9 @@ struct Args {
     /// Optional working directory (default: ctx.working_dir)
     #[serde(default)]
     path: Option<String>,
+    /// Optional timeout in seconds (default 120, max 300)
+    #[serde(default)]
+    timeout: Option<u64>,
 }
 
 #[async_trait]
@@ -74,6 +85,10 @@ impl Tool for GitTool {
                 "path": {
                     "type": "string",
                     "description": "Optional working directory (default: project root)"
+                },
+                "timeout": {
+                    "type": "integer",
+                    "description": "Max seconds to wait (default 120, max 300)"
                 }
             },
             "required": ["operation"]
@@ -83,7 +98,13 @@ impl Tool for GitTool {
     fn risk(&self, args: &str) -> RiskLevel {
         match serde_json::from_str::<Args>(args) {
             Ok(a) => {
-                if SAFE_OPS.contains(&a.operation.as_str()) {
+                // Build the lookup key: just `operation` for single-word ops,
+                // or `"operation args[0]"` for composite ops like `stash list`.
+                let key = match a.args.first() {
+                    Some(first) => format!("{} {}", a.operation, first),
+                    None => a.operation.clone(),
+                };
+                if SAFE_OPS.contains(&key.as_str()) {
                     RiskLevel::Safe
                 } else {
                     RiskLevel::Risky
