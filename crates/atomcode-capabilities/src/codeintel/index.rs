@@ -35,7 +35,7 @@ fn classify_symbol_kind(ts: &str) -> SymbolKind {
         "class" => SymbolKind::Class,             // Ruby
         "protocol_declaration" => SymbolKind::Interface,  // Swift
         "object_declaration" => SymbolKind::Class,        // Kotlin
-        "enum_declaration" => SymbolKind::Enum,           // Swift / Kotlin / Zig
+        "object_declaration" => SymbolKind::Class,        // Kotlin
         other => SymbolKind::Other(other.to_string()),
     }
 }
