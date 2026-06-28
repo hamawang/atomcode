@@ -172,7 +172,7 @@ fn strategy_command_name(s: &OpenStrategy) -> &'static str {
     match s {
         OpenStrategy::MacOpen => "open",
         OpenStrategy::XdgOpen => "xdg-open",
-        OpenStrategy::WindowsStart => "cmd /c start",
+        OpenStrategy::WindowsStart => "explorer.exe",
         OpenStrategy::Wslview => "wslview",
         OpenStrategy::Headless(_) => "(headless)",
     }
@@ -288,44 +288,28 @@ impl Tool for OpenFileTool {
                 c
             }
             OpenStrategy::WindowsStart => {
-                // Safety: cmd.exe interprets shell metacharacters (&, |, >, ^)
-                // even inside unquoted arguments. We use raw_arg to craft the
-                // exact command line, bypassing Command::arg's Windows quoting
-                // (which would add another layer of quotes and mangle the path).
+                // We launch via `explorer.exe <path>` rather than
+                // `cmd /c start "" <path>`. This is deliberate: cmd.exe
+                // performs `%VAR%` expansion on the command-line string it
+                // parses, including inside double quotes, and there is NO
+                // way to escape `%` within quoted text in `cmd /c` direct
+                // input (`%%` only collapses inside `.bat/.cmd` batch
+                // parsing; `^%` is NOT an escape inside double quotes — the
+                // `^` is preserved literally, corrupting the path).
+                // explorer.exe opens the file with its default associated
+                // application and does not reinterpret `%`, `^`, `&`, `|`,
+                // `>` on its argument. Rust's `Command::arg` applies
+                // Windows CRT quoting (wrapping in `"..."` and escaping
+                // embedded quotes), which is correct here because the
+                // argument is consumed by explorer.exe's own argv parsing,
+                // not by cmd.exe's command-line tokenizer.
                 //
-                // We pass `start`, `""` (empty window title), and the path as
-                // SEPARATE raw_arg tokens so cmd.exe's `%VAR%` expansion does
-                // NOT fire on the path (cmd.exe only expands `%` in the
-                // command-line string it parses itself; raw_arg bypasses the
-                // Command::arg quoting, but cmd.exe still sees the joined
-                // string — so we DO need to neutralize `%`). The robust fix
-                // is `^%`: cmd.exe's inline escape character. `^%` renders
-                // literally as `%` and is NOT treated as a variable reference.
-                // (Using `%%` is WRONG here — that doubling only collapses
-                // inside .bat/.cmd batch files, not in `cmd /c` direct input,
-                // where it would leave a literal `%%` in the path.)
-                // `^` itself must also be escaped as `^^` so cmd.exe does not
-                // interpret it as an escape prefix for the next character.
-                // Order matters: `"` → `""`, then `^` → `^^`, then `%` → `^%`.
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    let escaped = target_str
-                        .replace('"', "\"\"")
-                        .replace('^', "^^")
-                        .replace('%', "^%");
-                    let mut c = Command::new("cmd");
-                    c.raw_arg(&format!("/c start \"\" \"{}\"", escaped));
-                    c
-                }
-                #[cfg(not(windows))]
-                {
-                    // Fallback — shouldn't be reached on non-Windows,
-                    // but keeps the code compilable.
-                    let mut c = Command::new("cmd");
-                    c.arg("/c").arg("start").arg("").arg(&target_str);
-                    c
-                }
+                // Edge case: if the path does not exist, explorer.exe opens
+                // a folder window instead of failing — but we already
+                // verified `target.exists()` above, so this is safe.
+                let mut c = Command::new("explorer.exe");
+                c.arg(&target_str);
+                c
             }
             OpenStrategy::Wslview => {
                 let mut c = Command::new("wslview");
