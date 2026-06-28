@@ -3,6 +3,37 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
+/// Coerce every line ending in `s` to `eol` (`"\n"` or `"\r\n"`): collapse any `\r\n`
+/// to `\n`, then expand to the target. Idempotent for `"\n"`. Mirrors
+/// `atomcode-capabilities/src/tools/mod.rs::coerce_eol` so a model that copied LF text
+/// from `read_file` (which strips `\r` via `str::lines()`) can still match — and not
+/// corrupt — a CRLF file on disk. Used by the reconstruct paths to preserve the file's
+/// native line ending instead of silently downgrading CRLF to LF (whole-file corruption).
+fn coerce_eol(s: &str, eol: &str) -> String {
+    if eol == "\r\n" {
+        s.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        s.replace("\r\n", "\n")
+    }
+}
+
+/// Reconstruct file content from edited lines, preserving the original file's line
+/// ending convention. `lines()` stripped every `\r`, so without this a CRLF file would
+/// be rewritten to LF across the WHOLE file (incl. untouched lines) — a silent
+/// whole-file EOL downgrade. `trailing_newline` mirrors the original `content.ends_with('\n')`
+/// check; `is_crlf` selects `\r\n` vs `\n` as the join separator.
+fn reconstruct_with_eol(result_lines: &[&str], is_crlf: bool, trailing_newline: bool) -> String {
+    let eol = if is_crlf { "\r\n" } else { "\n" };
+    let body = result_lines.join(eol);
+    if trailing_newline && !body.ends_with(eol) {
+        let mut s = body;
+        s.push_str(eol);
+        s
+    } else {
+        body
+    }
+}
+
 /// Deserialize a number that may arrive as a JSON string (weak models often quote integers).
 fn deserialize_lenient_usize<'de, D>(
     deserializer: D,
@@ -546,11 +577,11 @@ impl Tool for EditFileTool {
             if end < total {
                 new_lines.extend_from_slice(&lines[end..]);
             }
-            let new_content = if content.ends_with('\n') {
-                format!("{}\n", new_lines.join("\n"))
-            } else {
-                new_lines.join("\n")
-            };
+            // Preserve the file's native line ending: `lines()` stripped every `\r`, so
+            // without this a CRLF file would be silently downgraded to LF across the
+            // whole file (incl. untouched lines) — a whole-file EOL corruption (#155).
+            let is_crlf = content.contains("\r\n");
+            let new_content = reconstruct_with_eol(&new_lines, is_crlf, content.ends_with('\n'));
 
             let diff = build_compact_diff(&old_text, &new_string);
             let _new_end = start + added.saturating_sub(1);
@@ -1074,11 +1105,11 @@ impl EditFileTool {
         // Reverse so summary is top-to-bottom
         summary_parts.reverse();
 
-        let new_content = if content.ends_with('\n') {
-            format!("{}\n", result_lines.join("\n"))
-        } else {
-            result_lines.join("\n")
-        };
+        // Preserve the file's native line ending across the whole file (same fix as
+        // single-edit reconstruct above): `lines()` stripped every `\r`, so a CRLF
+        // file would otherwise be silently downgraded to LF (#155).
+        let is_crlf = content.contains("\r\n");
+        let new_content = reconstruct_with_eol(&result_lines, is_crlf, content.ends_with('\n'));
 
         let edit_count = resolved.len();
         let all_new_strings: String = edits
@@ -1845,4 +1876,101 @@ mod security_tests {
             "edit_file must not write relative paths against the process cwd"
         );
     }
+
+    // Regression for #155: a CRLF (Windows) file edited via old_string mode must stay
+    // CRLF across the WHOLE file — `lines()` strips every `\r`, so without EOL
+    // preservation the reconstruct would silently downgrade the entire file to LF
+    // (incl. untouched lines), corrupting every line ending and producing a whole-file
+    // git diff. The model sees LF text from read_file (which strips `\r`), so it sends
+    // an LF old_string; the edit must still match and the file must stay CRLF.
+    #[tokio::test]
+    async fn single_edit_preserves_crlf_line_endings() {
+        let d = TempDir::new().unwrap();
+        std::fs::write(
+            d.path().join("a.rs"),
+            "fn main() {\r\n    let x = 1;\r\n    let y = 2;\r\n}\r\n",
+        )
+        .unwrap();
+        let result = EditFileTool
+            .execute(
+                r#"{"file_path":"a.rs","old_string":"let x = 1;","new_string":"let x = 9;"}"#,
+                &ToolContext::new(d.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{}", result.output);
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("a.rs")).unwrap(),
+            "fn main() {\r\n    let x = 9;\r\n    let y = 2;\r\n}\r\n",
+            "CRLF must be preserved across the WHOLE file, not just the edited region"
+        );
+    }
+
+    // Multi-edit variant of the same CRLF preservation contract: `execute_multi_edit`
+    // reconstructs via `result_lines.join("\n")`, which would downgrade every line
+    // (including untouched ones) to LF. Both reconstruct paths must honor the file's EOL.
+    #[tokio::test]
+    async fn multi_edit_preserves_crlf_line_endings() {
+        let d = TempDir::new().unwrap();
+        std::fs::write(
+            d.path().join("m.rs"),
+            "fn a() {\r\n    1;\r\n}\r\nfn b() {\r\n    2;\r\n}\r\n",
+        )
+        .unwrap();
+        let args = serde_json::json!({
+            "file_path": "m.rs",
+            "edits": [
+                {"old_string": "1;", "new_string": "10;"},
+                {"old_string": "2;", "new_string": "20;"}
+            ]
+        })
+        .to_string();
+        let result = EditFileTool
+            .execute(&args, &ToolContext::new(d.path().to_path_buf()))
+            .await
+            .unwrap();
+        assert!(result.success, "{}", result.output);
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("m.rs")).unwrap(),
+            "fn a() {\r\n    10;\r\n}\r\nfn b() {\r\n    20;\r\n}\r\n",
+            "multi_edit must preserve CRLF across the whole file"
+        );
+    }
+
+    // LF files must be unaffected by the CRLF-preservation path (no `\r\n` injected).
+    #[tokio::test]
+    async fn lf_file_unaffected_by_eol_preservation() {
+        let d = TempDir::new().unwrap();
+        std::fs::write(d.path().join("lf.rs"), "fn main() {\n    1;\n}\n").unwrap();
+        let result = EditFileTool
+            .execute(
+                r#"{"file_path":"lf.rs","old_string":"1;","new_string":"2;"}"#,
+                &ToolContext::new(d.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{}", result.output);
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("lf.rs")).unwrap(),
+            "fn main() {\n    2;\n}\n",
+            "LF file must stay LF (no CRLF injection)"
+        );
+    }
+
+    // coerce_eol unit contracts: idempotent for LF, round-trips CRLF, collapses mixed.
+    #[test]
+    fn coerce_eol_idempotent_for_lf() {
+        let s = "a\nb\nc\n";
+        assert_eq!(coerce_eol(s, "\n"), s);
+    }
+    #[test]
+    fn coerce_eol_round_trips_crlf() {
+        let s = "a\r\nb\r\nc\r\n";
+        assert_eq!(coerce_eol(s, "\r\n"), s);
+    }
+    #[test]
+    fn coerce_eol_collapses_crlf_to_lf() {
+        assert_eq!(coerce_eol("a\r\nb\r\n", "\n"), "a\nb\n");
+    }
+
 }
