@@ -1655,8 +1655,8 @@ async fn run_local_shell(cmd: &str, cwd: &std::path::Path) -> (String, String, b
         }
     };
 
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = atomcode_core::process_utils::decode_subprocess_output(&out.stdout).trim().to_string();
+    let stderr = atomcode_core::process_utils::decode_subprocess_output(&out.stderr).trim().to_string();
     let code = out.status.code();
     let success = out.status.success();
 
