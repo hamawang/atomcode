@@ -56,26 +56,15 @@ pub fn extract_symbols(source: &str, lang: Lang) -> Option<Vec<Symbol>> {
         let (mut ds, mut de, mut dsr, mut der) = (0usize, 0usize, 0usize, 0usize);
         let mut kind = "";
         let mut has_def = false;
-        for cap in m.captures {
-            if cap.index == name_idx {
-                name = Some(source[cap.node.start_byte()..cap.node.end_byte()].to_string());
-            }
-            if cap.index == def_idx {
-                ds = cap.node.start_byte();
-                de = cap.node.end_byte();
-                dsr = cap.node.start_position().row;
-                der = cap.node.end_position().row;
-                kind = cap.node.kind();
-                has_def = true;
-            }
-            if let Some(ki) = kind_idx {
-                if cap.index == ki {
-                    kind = cap.node.kind();
-                }
-        let mut name = None;
-        let (mut ds, mut de, mut dsr, mut der) = (0usize, 0usize, 0usize, 0usize);
-        let mut kind = "";
-        let mut has_def = false;
+        // When a query declares a `@kind` capture (e.g. Zig's
+        // `variable_declaration ... type: (struct_declaration) @kind`),
+        // the kind captured by `@kind` must OVERRIDE the kind captured by
+        // `@definition`. Zig wraps struct/union/enum definitions inside a
+        // `variable_declaration`, so `@definition` yields the misleading
+        // `variable_declaration` kind; `@kind` carries the real type kind
+        // (`struct_declaration` / `union_declaration` / `enum_declaration`).
+        // `kind_from_kind_capture` tracks whether we've seen `@kind` for this
+        // match so a later `@definition` capture does not clobber it.
         let mut kind_from_kind_capture = false;
         for cap in m.captures {
             if cap.index == name_idx {
@@ -97,7 +86,6 @@ pub fn extract_symbols(source: &str, lang: Lang) -> Option<Vec<Symbol>> {
                     kind_from_kind_capture = true;
                 }
             }
-        }
         }
         if let (Some(name), true) = (name, has_def) {
             if seen.insert((ds, de)) {
@@ -266,5 +254,39 @@ mod tests {
         let src = "// 注释\nfn 计算(参数: i32) -> i32 {\n    参数 + 1\n}\n";
         let syms = extract_symbols(src, Lang::Rust).expect("parse");
         assert!(syms.iter().any(|s| s.name == "计算"), "{:?}", syms.iter().map(|s| &s.name).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn zig_kind_capture_overrides_variable_declaration_kind() {
+        // Zig wraps struct/union/enum definitions inside a `variable_declaration`,
+        // so the `@definition` capture yields the misleading `variable_declaration`
+        // kind. The Zig .scm query declares `@kind` on the real type node
+        // (struct_declaration / union_declaration / enum_declaration), which must
+        // OVERRIDE the `@definition` kind. Regression guard for the previously
+        // broken `kind_from_kind_capture` fix that was nested in a shadowing scope.
+        let src = "const S = struct { x: i32 };\nconst E = enum { A, B };\nconst U = union { a: i32, b: f32 };\nfn f() void {}\n";
+        let syms = extract_symbols(src, Lang::Zig).expect("parse");
+        let s = syms.iter().find(|s| s.name == "S")
+            .expect("Zig struct symbol S must be found");
+        assert_eq!(s.kind, "struct_declaration",
+            "struct wrapped in variable_declaration must report struct_declaration, got {:?}",
+            s.kind);
+        let e = syms.iter().find(|s| s.name == "E")
+            .expect("Zig enum symbol E must be found");
+        assert_eq!(e.kind, "enum_declaration",
+            "enum wrapped in variable_declaration must report enum_declaration, got {:?}",
+            e.kind);
+        let u = syms.iter().find(|s| s.name == "U")
+            .expect("Zig union symbol U must be found");
+        assert_eq!(u.kind, "union_declaration",
+            "union wrapped in variable_declaration must report union_declaration, got {:?}",
+            u.kind);
+        // A bare function_declaration has no @kind capture, so it keeps the
+        // @definition node kind (function_declaration).
+        let f = syms.iter().find(|s| s.name == "f")
+            .expect("Zig function symbol f must be found");
+        assert_eq!(f.kind, "function_declaration",
+            "function_declaration must keep its own kind, got {:?}",
+            f.kind);
     }
 }
