@@ -19,7 +19,7 @@ fn classify_symbol_kind(ts: &str) -> SymbolKind {
     match ts {
         "function_item" | "function_definition" | "function_declaration" | "func_literal" => SymbolKind::Function,
         "method_definition" | "method_declaration" => SymbolKind::Method,
-        "struct_item" | "struct_specifier" | "struct_type" => SymbolKind::Struct,
+        "struct_item" | "struct_specifier" | "struct_type" | "struct_declaration" | "union_declaration" => SymbolKind::Struct,
         "class_definition" | "class_declaration" | "class_specifier" => SymbolKind::Class,
         "trait_item" => SymbolKind::Trait,
         "interface_declaration" | "interface_type" => SymbolKind::Interface,

@@ -10,12 +10,12 @@
 
 (variable_declaration
   name: (identifier) @name
-  type: (struct_declaration)) @definition
+  type: (struct_declaration) @kind) @definition
 
 (variable_declaration
   name: (identifier) @name
-  type: (union_declaration)) @definition
+  type: (union_declaration) @kind) @definition
 
 (variable_declaration
   name: (identifier) @name
-  type: (enum_declaration)) @definition
+  type: (enum_declaration) @kind) @definition

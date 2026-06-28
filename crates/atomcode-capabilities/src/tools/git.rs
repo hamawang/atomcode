@@ -233,6 +233,45 @@ mod tests {
         assert_eq!(tool.always_grant_scope(r#"{"operation":"push"}"#), "git");
     }
 
+    #[test]
+    fn composite_key_safe_via_args_works() {
+        let tool = GitTool;
+        // "stash list" and "stash show" are in SAFE_OPS as composite keys.
+        assert_eq!(
+            tool.risk(r#"{"operation":"stash","args":["list"]}"#),
+            RiskLevel::Safe,
+            "stash + list must be Safe (composite key)"
+        );
+        assert_eq!(
+            tool.risk(r#"{"operation":"stash","args":["show"]}"#),
+            RiskLevel::Safe,
+            "stash + show must be Safe (composite key)"
+        );
+    }
+
+    #[test]
+    fn bare_ambiguous_op_is_risky() {
+        let tool = GitTool;
+        // Bare "stash" with no args is NOT in SAFE_OPS (only "stash list" and
+        // "stash show" are), so it must be Risky.
+        assert_eq!(
+            tool.risk(r#"{"operation":"stash"}"#),
+            RiskLevel::Risky,
+            "bare 'stash' without args must be Risky (only composite keys are safe)"
+        );
+    }
+
+    #[test]
+    fn composite_key_unknown_subop_is_risky() {
+        let tool = GitTool;
+        // "stash push" is not in SAFE_OPS → Risky.
+        assert_eq!(
+            tool.risk(r#"{"operation":"stash","args":["push"]}"#),
+            RiskLevel::Risky,
+            "stash + push must be Risky (not in SAFE_OPS)"
+        );
+    }
+
     #[tokio::test]
     async fn git_not_installed_errors_gracefully() {
         // Run git in a directory where git is NOT available.

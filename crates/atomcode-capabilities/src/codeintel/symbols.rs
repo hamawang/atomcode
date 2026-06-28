@@ -37,6 +37,7 @@ pub fn extract_symbols(source: &str, lang: Lang) -> Option<Vec<Symbol>> {
     let query = Query::new(&grammar, lang.symbols_query()).ok()?;
     let def_idx = query.capture_index_for_name("definition")?;
     let name_idx = query.capture_index_for_name("name")?;
+    let kind_idx = query.capture_index_for_name("kind");
 
     let mut cursor = QueryCursor::new();
     let mut symbols = Vec::new();
@@ -66,6 +67,11 @@ pub fn extract_symbols(source: &str, lang: Lang) -> Option<Vec<Symbol>> {
                 der = cap.node.end_position().row;
                 kind = cap.node.kind();
                 has_def = true;
+            }
+            if let Some(ki) = kind_idx {
+                if cap.index == ki {
+                    kind = cap.node.kind();
+                }
             }
         }
         if let (Some(name), true) = (name, has_def) {
