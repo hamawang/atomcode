@@ -529,6 +529,14 @@ pub(super) fn en(msg: Msg<'_>) -> Cow<'static, str> {
         Msg::InitFailed { error } =>
             format!("  /init failed: {}\n", error).into(),
 
+        // ── /export ──
+        Msg::ExportEmpty =>
+            "Nothing to export — this conversation is empty.".into(),
+        Msg::ExportOk { path, bytes, messages, format } =>
+            format!("Exported {messages} message(s) to {path} ({format}, {bytes} bytes).").into(),
+        Msg::ExportFailed { error } =>
+            format!("/export failed: {error}").into(),
+
         // ── /cd ──
         Msg::CdWorkingDir { cwd } =>
             format!("  Working directory: {}\n  No recent projects. Use `/cd <path>` to switch.\n", cwd).into(),
@@ -820,6 +828,7 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
         Msg::CodeBlockCopied => "📋 Copied code block to clipboard".into(),
         Msg::CmdDescGuide => "Ask atomcode-guide how to use".into(),
         Msg::CmdDescView => "View file content in an overlay modal".into(),
+        Msg::CmdDescExport => "Export current conversation to Markdown or JSON (/export [--json] [path])".into(),
         Msg::ViewUsage => "Usage: /view <filepath>".into(),
         Msg::GuideMenuHeader => "📖 AtomCode Guide — type /guide <question>".into(),
         Msg::GuideMenuTopics => "Common topics:".into(),

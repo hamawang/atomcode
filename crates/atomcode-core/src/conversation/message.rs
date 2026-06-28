@@ -136,6 +136,129 @@ impl Message {
         }
     }
 
+    /// Render this message as a Markdown block for `/export`, standalone
+    /// (no tool outputs paired in).
+    pub fn to_markdown_block(&self) -> String {
+        self.render_markdown_block(&Default::default())
+    }
+
+    /// Render this message as a Markdown block, pairing each tool call with
+    /// its result looked up by `call_id` in `tool_outputs` — mirroring
+    /// opencode's `/export`, where a tool's Input and Output appear in one
+    /// block. atomcode stores them as two messages (`AssistantWithToolCalls`
+    /// and a standalone `ToolResult`); this rejoins them. `Session::to_markdown`
+    /// builds the map and skips already-paired result messages.
+    pub(crate) fn render_markdown_block(
+        &self,
+        tool_outputs: &std::collections::HashMap<String, ToolOutput>,
+    ) -> String {
+        let mut out = String::new();
+        match &self.content {
+            MessageContent::Text(text) => {
+                out.push_str(&format!("## {}\n\n", role_heading(&self.role)));
+                out.push_str(text);
+                out.push_str("\n\n");
+            }
+            MessageContent::MultiPart { text, images } => {
+                out.push_str(&format!("## {}\n\n", role_heading(&self.role)));
+                if let Some(t) = text.as_deref().filter(|t| !t.is_empty()) {
+                    out.push_str(t);
+                    out.push_str("\n\n");
+                }
+                if !images.is_empty() {
+                    out.push_str(&format!("_[{} image(s) attached]_\n\n", images.len()));
+                }
+            }
+            MessageContent::AssistantWithToolCalls {
+                text,
+                tool_calls,
+                reasoning_content,
+                thinking_blocks,
+            } => {
+                out.push_str("## Assistant\n\n");
+                if let Some(t) = text.as_deref().filter(|t| !t.is_empty()) {
+                    out.push_str(t);
+                    out.push_str("\n\n");
+                }
+                for tb in thinking_blocks {
+                    if !tb.text.is_empty() {
+                        out.push_str("_Thinking:_\n\n");
+                        out.push_str(&tb.text);
+                        out.push_str("\n\n");
+                    }
+                }
+                if let Some(r) = reasoning_content.as_deref().filter(|r| !r.is_empty()) {
+                    out.push_str("_Reasoning:_\n\n");
+                    out.push_str(r);
+                    out.push_str("\n\n");
+                }
+                for tc in tool_calls {
+                    out.push_str(&format!("**Tool: {}**\n", tc.name));
+                    out.push_str(&format!(
+                        "\n**Input:**\n```json\n{}\n```\n",
+                        pretty_json(&tc.arguments)
+                    ));
+                    if let Some(o) = tool_outputs.get(tc.id.as_str()) {
+                        let label = if o.success { "Output" } else { "Error" };
+                        if o.is_summary {
+                            out.push_str(&format!(
+                                "\n**{} (summary — full output cached on disk):**\n{}\n",
+                                label, o.text
+                            ));
+                        } else {
+                            out.push_str(&format!("\n**{}:**\n```\n{}\n```\n", label, o.text));
+                        }
+                    }
+                    out.push('\n');
+                }
+            }
+            // Standalone tool results are normally skipped by Session::to_markdown
+            // (already paired into the assistant block above). Rendered here only
+            // for orphan results with no matching tool call.
+            MessageContent::ToolResult(r) => {
+                let label = if r.success { "Output" } else { "Error" };
+                out.push_str(&format!("**{}:**\n```\n{}\n```\n\n", label, r.output));
+            }
+            MessageContent::ToolResultRef(r) => {
+                let label = if r.success { "Output" } else { "Error" };
+                out.push_str(&format!(
+                    "**{} (summary — full output cached on disk, {} bytes):**\n{}\n\n",
+                    label, r.byte_size, r.summary
+                ));
+            }
+        }
+        out
+    }
+
+    /// If this is an assistant message with tool calls, return their ids
+    /// (used to decide which standalone tool results can be paired away).
+    pub fn tool_call_ids(&self) -> Vec<&str> {
+        match &self.content {
+            MessageContent::AssistantWithToolCalls { tool_calls, .. } => {
+                tool_calls.iter().map(|tc| tc.id.as_str()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// If this is a tool-result message, return its rendered output for
+    /// pairing into the originating tool call.
+    pub(crate) fn tool_output(&self) -> Option<ToolOutput> {
+        match &self.content {
+            MessageContent::ToolResult(r) => Some(ToolOutput {
+                text: r.output.clone(),
+                success: r.success,
+                is_summary: false,
+            }),
+            MessageContent::ToolResultRef(r) => Some(ToolOutput {
+                text: r.summary.clone(),
+                success: r.success,
+                is_summary: true,
+            }),
+            _ => None,
+        }
+    }
+
     /// Rough token estimate: bytes / 4 with a per-message overhead.
     ///
     /// Note on accuracy: this is a coarse approximation regardless of language.
@@ -361,10 +484,249 @@ fn compress_file_to_skeleton(output: &str) -> String {
     result
 }
 
+/// Map a [`Role`] to its `## ` heading text for `/export`.
+fn role_heading(role: &Role) -> &'static str {
+    match role {
+        Role::User => "User",
+        Role::Assistant => "Assistant",
+        Role::Tool => "Tool",
+        Role::System => "System",
+    }
+}
+
+/// A tool call's rendered output, for pairing a standalone `ToolResult`
+/// back under its originating tool call (opencode-style export).
+#[derive(Clone)]
+pub(crate) struct ToolOutput {
+    /// Full output, or the summary for a `ToolResultRef`.
+    pub text: String,
+    pub success: bool,
+    /// True when `text` is a `ToolResultRef` summary (full output on disk).
+    pub is_summary: bool,
+}
+
+/// Pretty-print a JSON string; fall back to the raw string when it isn't
+/// valid JSON. Tool arguments are normally a JSON object, but defensiveness
+/// beats a panic on malformed input.
+fn pretty_json(raw: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+        .unwrap_or_else(|| raw.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool::ToolResult;
+    use crate::tool::result_store::ToolResultRef;
+    use crate::tool::{ToolCall, ToolResult};
+
+    // ── /export (to_markdown_block) tests ─────────────────────────────────
+
+    #[test]
+    fn to_markdown_block_renders_user_and_assistant_text() {
+        let user = Message::new(Role::User, "Hello");
+        let asst = Message::new(Role::Assistant, "Hi there");
+        assert_eq!(user.to_markdown_block(), "## User\n\nHello\n\n");
+        assert_eq!(asst.to_markdown_block(), "## Assistant\n\nHi there\n\n");
+    }
+
+    #[test]
+    fn to_markdown_block_renders_tool_call_with_pretty_input() {
+        let msg = Message {
+            role: Role::Assistant,
+            content: MessageContent::AssistantWithToolCalls {
+                text: Some("Running it".to_string()),
+                tool_calls: vec![ToolCall {
+                    id: "c1".to_string(),
+                    name: "bash".to_string(),
+                    arguments: r#"{"cmd":"ls -la"}"#.to_string(),
+                }],
+                reasoning_content: None,
+                thinking_blocks: vec![],
+            },
+            synthetic: false,
+        };
+        let md = msg.to_markdown_block();
+        assert!(md.contains("## Assistant\n\nRunning it"), "md={md}");
+        assert!(md.contains("**Tool: bash**"), "md={md}");
+        // pretty_json reformats the compact args object
+        assert!(md.contains("\"cmd\": \"ls -la\""), "md={md}");
+    }
+
+    #[test]
+    fn render_markdown_block_pairs_tool_output_into_tool_call() {
+        use std::collections::HashMap;
+
+        let msg = Message {
+            role: Role::Assistant,
+            content: MessageContent::AssistantWithToolCalls {
+                text: Some("running".to_string()),
+                tool_calls: vec![ToolCall {
+                    id: "c1".to_string(),
+                    name: "bash".to_string(),
+                    arguments: r#"{"cmd":"ls"}"#.to_string(),
+                }],
+                reasoning_content: None,
+                thinking_blocks: vec![],
+            },
+            synthetic: false,
+        };
+        let mut outputs: HashMap<String, ToolOutput> = HashMap::new();
+        outputs.insert(
+            "c1".to_string(),
+            ToolOutput {
+                text: "file_a\nfile_b".to_string(),
+                success: true,
+                is_summary: false,
+            },
+        );
+        let md = msg.render_markdown_block(&outputs);
+        let input_pos = md.find("**Input:**").expect("input");
+        let output_pos = md.find("**Output:**").expect("output paired in");
+        assert!(output_pos > input_pos, "md={md}");
+        // Input and Output share one tool block: no `---` divider between them
+        assert!(
+            !md[input_pos..output_pos].contains("---"),
+            "no divider between input/output: {md}"
+        );
+        assert!(md.contains("file_a\nfile_b"), "md={md}");
+    }
+
+    #[test]
+    fn session_to_markdown_pairs_standalone_tool_result_into_assistant() {
+        use crate::session::Session;
+        use std::path::PathBuf;
+
+        let mut s = Session::new(PathBuf::from("/tmp/x"));
+        s.messages.push(Message::new(Role::User, "list files"));
+        s.messages.push(Message {
+            role: Role::Assistant,
+            content: MessageContent::AssistantWithToolCalls {
+                text: Some("running ls".to_string()),
+                tool_calls: vec![ToolCall {
+                    id: "call_1".to_string(),
+                    name: "bash".to_string(),
+                    arguments: r#"{"cmd":"ls"}"#.to_string(),
+                }],
+                reasoning_content: None,
+                thinking_blocks: vec![],
+            },
+            synthetic: false,
+        });
+        s.messages.push(Message {
+            role: Role::Tool,
+            content: MessageContent::ToolResult(ToolResult {
+                call_id: "call_1".to_string(),
+                output: "file_a\nfile_b".to_string(),
+                success: true,
+            }),
+            synthetic: false,
+        });
+
+        let md = s.to_markdown();
+        let input_pos = md.find("**Input:**").expect("input");
+        let output_pos = md.find("**Output:**").expect("output paired");
+        assert!(output_pos > input_pos, "md={md}");
+        // The standalone ToolResult was paired into the assistant block, so
+        // its Output must sit right after the Input with no `---` between.
+        assert!(
+            !md[input_pos..output_pos].contains("---"),
+            "Input/Output must be paired without a divider: {md}"
+        );
+        assert!(md.contains("file_a\nfile_b"), "md={md}");
+    }
+
+    #[test]
+    fn to_markdown_block_renders_thinking_and_reasoning() {
+        let msg = Message {
+            role: Role::Assistant,
+            content: MessageContent::AssistantWithToolCalls {
+                text: Some("answer".to_string()),
+                tool_calls: vec![],
+                reasoning_content: Some("step by step".to_string()),
+                thinking_blocks: vec![ThinkingBlock {
+                    text: "let me think".to_string(),
+                    signature: "sig".to_string(),
+                }],
+            },
+            synthetic: false,
+        };
+        let md = msg.to_markdown_block();
+        assert!(md.contains("_Thinking:_\n\nlet me think"), "md={md}");
+        assert!(md.contains("_Reasoning:_\n\nstep by step"), "md={md}");
+    }
+
+    #[test]
+    fn to_markdown_block_renders_inlined_and_ref_tool_results() {
+        let full = Message {
+            role: Role::Tool,
+            content: MessageContent::ToolResult(ToolResult {
+                call_id: "c1".to_string(),
+                output: "file_a\nfile_b".to_string(),
+                success: true,
+            }),
+            synthetic: false,
+        };
+        let md = full.to_markdown_block();
+        assert!(md.contains("**Output:**"), "md={md}");
+        assert!(md.contains("file_a\nfile_b"), "md={md}");
+
+        let refr = Message {
+            role: Role::Tool,
+            content: MessageContent::ToolResultRef(ToolResultRef {
+                call_id: "c2".to_string(),
+                hash: "deadbeef".to_string(),
+                summary: "42 lines changed".to_string(),
+                byte_size: 4096,
+                success: true,
+            }),
+            synthetic: false,
+        };
+        let md_ref = refr.to_markdown_block();
+        assert!(md_ref.contains("42 lines changed"), "md={md_ref}");
+        assert!(md_ref.contains("cached on disk"), "md={md_ref}");
+        assert!(md_ref.contains("4096 bytes"), "md={md_ref}");
+    }
+
+    #[test]
+    fn to_markdown_block_labels_failed_tool_result_as_error() {
+        let msg = Message {
+            role: Role::Tool,
+            content: MessageContent::ToolResult(ToolResult {
+                call_id: "c1".to_string(),
+                output: "boom".to_string(),
+                success: false,
+            }),
+            synthetic: false,
+        };
+        assert!(msg.to_markdown_block().contains("**Error:**"));
+    }
+
+    #[test]
+    fn to_markdown_block_renders_multipart_image_count() {
+        let msg = Message {
+            role: Role::User,
+            content: MessageContent::MultiPart {
+                text: Some("describe these".to_string()),
+                images: vec![
+                    ImagePart {
+                        media_type: "image/png".to_string(),
+                        data: "AAAA".to_string(),
+                    },
+                    ImagePart {
+                        media_type: "image/png".to_string(),
+                        data: "BBBB".to_string(),
+                    },
+                ],
+            },
+            synthetic: false,
+        };
+        let md = msg.to_markdown_block();
+        assert!(md.contains("## User"), "md={md}");
+        assert!(md.contains("describe these"), "md={md}");
+        assert!(md.contains("_[2 image(s) attached]_"), "md={md}");
+    }
 
     fn tool_result_msg(output: &str) -> Message {
         Message {
