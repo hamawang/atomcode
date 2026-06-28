@@ -208,6 +208,14 @@ mod tests {
             (Cpp, "namespace N {}\nclass C {};\nvoid f() {}\n", &["N", "C", "f"]),
             (CSharp, "class C {\n  void M() {}\n}\n", &["C", "M"]),
             (Php, "<?php\nfunction f() {}\nclass C {}\n", &["f", "C"]),
+            // ── 新增语言 ──
+            // NOTE: These test sources MAY produce zero symbols if the .scm query
+            // node names don't exactly match the grammar. The test uses unwrap_or_default
+            // so missing symbols fail the expected-name assertion (not panic).
+            (Ruby, "def f\nend\nclass C\nend\n", &["f", "C"]),
+            (Swift, "func f() {}\nclass C {}\n", &["f", "C"]),
+            (Kotlin, "fun f() {}\nclass C {}\n", &["f", "C"]),
+            (Zig, "fn f() void {}\nconst S = struct {};\n", &["f", "S"]),
         ];
         for (lang, src, expected) in cases {
             let syms = extract_symbols(src, *lang).unwrap_or_default();

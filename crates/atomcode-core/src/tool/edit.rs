@@ -39,7 +39,8 @@ where
             if v < 0.0 || v.is_nan() {
                 return Err(de::Error::custom("negative or NaN value not allowed"));
             }
-            Ok(Some(v as usize))
+            // Use round() so 10.7 becomes Some(11) instead of Some(10) via truncation.
+            Ok(Some(v.round() as usize))
         }
         fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
             v.trim()
@@ -53,10 +54,13 @@ where
 }
 
 /// Atomic write: write to temp file then rename. Prevents corruption on crash.
+/// Temp file name includes the PID so concurrent processes editing the same
+/// file don't clash on the same temp path.
 /// Retries rename once after a short delay — dev servers (Vite, webpack) may
 /// briefly lock files during hot-reload, causing transient rename failures.
 async fn atomic_write(path: &str, content: &str) -> Result<()> {
-    let temp = format!("{}.atomcode.tmp", path);
+    let pid = std::process::id();
+    let temp = format!("{}.atomcode.{pid}.tmp", path);
     tokio::fs::write(&temp, content)
         .await
         .with_context(|| format!("Failed to write temp file {}", temp))?;

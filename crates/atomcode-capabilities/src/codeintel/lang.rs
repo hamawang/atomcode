@@ -20,6 +20,10 @@ pub enum Lang {
     CSharp,
     Html,
     Php,
+    Ruby,
+    Swift,
+    Kotlin,
+    Zig,
 }
 
 impl Lang {
@@ -38,6 +42,10 @@ impl Lang {
             Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
             Lang::Html => tree_sitter_html::LANGUAGE.into(),
             Lang::Php => tree_sitter_php::LANGUAGE_PHP.into(),
+            Lang::Ruby => tree_sitter_ruby::LANGUAGE.into(),
+            Lang::Swift => tree_sitter_swift::LANGUAGE.into(),
+            Lang::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
+            Lang::Zig => tree_sitter_zig::LANGUAGE.into(),
         }
     }
 
@@ -57,6 +65,10 @@ impl Lang {
             Lang::CSharp => include_str!("queries/csharp.scm"),
             Lang::Html => include_str!("queries/html.scm"),
             Lang::Php => include_str!("queries/php.scm"),
+            Lang::Ruby => include_str!("queries/ruby.scm"),
+            Lang::Swift => include_str!("queries/swift.scm"),
+            Lang::Kotlin => include_str!("queries/kotlin.scm"),
+            Lang::Zig => include_str!("queries/zig.scm"),
         }
     }
 
@@ -79,6 +91,7 @@ impl Lang {
         matches!(
             self,
             Lang::Rust | Lang::Python | Lang::JavaScript | Lang::TypeScript | Lang::Tsx | Lang::Go | Lang::Java | Lang::C | Lang::Cpp
+            | Lang::Ruby | Lang::Swift | Lang::Kotlin | Lang::Zig
         )
     }
 
@@ -98,6 +111,10 @@ impl Lang {
             "cs" => Lang::CSharp,
             "html" | "htm" => Lang::Html,
             "php" => Lang::Php,
+            "rb" => Lang::Ruby,
+            "swift" => Lang::Swift,
+            "kt" | "kts" => Lang::Kotlin,
+            "zig" => Lang::Zig,
             _ => return None,
         })
     }
@@ -114,6 +131,11 @@ mod tests {
         assert_eq!(Lang::detect(Path::new("x/y/z.py")), Some(Lang::Python));
         assert_eq!(Lang::detect(Path::new("a.tsx")), Some(Lang::Tsx));
         assert_eq!(Lang::detect(Path::new("a.hpp")), Some(Lang::Cpp));
+        assert_eq!(Lang::detect(Path::new("a.rb")), Some(Lang::Ruby));
+        assert_eq!(Lang::detect(Path::new("a.swift")), Some(Lang::Swift));
+        assert_eq!(Lang::detect(Path::new("a.kt")), Some(Lang::Kotlin));
+        assert_eq!(Lang::detect(Path::new("a.kts")), Some(Lang::Kotlin));
+        assert_eq!(Lang::detect(Path::new("a.zig")), Some(Lang::Zig));
         assert_eq!(Lang::detect(Path::new("a.unknownext")), None);
         assert_eq!(Lang::detect(Path::new("noext")), None);
     }
@@ -124,6 +146,7 @@ mod tests {
         for lang in [
             Lang::Rust, Lang::Python, Lang::JavaScript, Lang::TypeScript, Lang::Tsx, Lang::Go,
             Lang::Java, Lang::C, Lang::Cpp, Lang::CSharp, Lang::Html, Lang::Php,
+            Lang::Ruby, Lang::Swift, Lang::Kotlin, Lang::Zig,
         ] {
             match tree_sitter::Query::new(&lang.grammar(), lang.symbols_query()) {
                 Ok(q) => {

@@ -5164,29 +5164,47 @@ mod classifier_tests {
         assert_eq!(parse_retry_after_hint("try again in soon"), None);
     }
 
-    #[test]
-    fn invalid_request_is_summarized_without_raw_body() {
-        let old = std::env::var("ATOMCODE_SHOW_RAW_API_ERROR").ok();
-        unsafe { std::env::set_var("ATOMCODE_SHOW_RAW_API_ERROR", "0") };
-        let raw = "API error (400 Bad Request) at `https://x`:\nstack=secret detail";
-        assert_eq!(public_error_reason(raw), "请求参数无效");
-        assert!(!public_error_message(raw).contains("secret detail"));
-        if let Some(v) = old {
-            unsafe { std::env::set_var("ATOMCODE_SHOW_RAW_API_ERROR", v) };
-        } else {
-            unsafe { std::env::remove_var("ATOMCODE_SHOW_RAW_API_ERROR") };
+    /// RAII guard that saves an env var's current value and restores it on Drop.
+    /// Prevents env-var pollution when a test panics mid-way.
+    struct EnvGuard {
+        key: &'static str,
+        saved: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn new(key: &'static str) -> Self {
+            let saved = std::env::var(key).ok();
+            EnvGuard { key, saved }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if let Some(ref v) = self.saved {
+                    std::env::set_var(self.key, v);
+                } else {
+                    std::env::remove_var(self.key);
+                }
+            }
         }
     }
 
     #[test]
+    fn invalid_request_is_summarized_without_raw_body() {
+        let _guard = EnvGuard::new("ATOMCODE_SHOW_RAW_API_ERROR");
+        unsafe { std::env::set_var("ATOMCODE_SHOW_RAW_API_ERROR", "0") };
+        let raw = "API error (400 Bad Request) at `https://x`:\nstack=secret detail";
+        assert_eq!(public_error_reason(raw), "请求参数无效");
+        assert!(!public_error_message(raw).contains("secret detail"));
+    }
+
+    #[test]
     fn raw_error_is_shown_by_default() {
-        let old = std::env::var("ATOMCODE_SHOW_RAW_API_ERROR").ok();
+        let _guard = EnvGuard::new("ATOMCODE_SHOW_RAW_API_ERROR");
         unsafe { std::env::remove_var("ATOMCODE_SHOW_RAW_API_ERROR") };
         let raw = "API error (400 Bad Request) at `https://x`:\nstack=secret detail";
         assert_eq!(public_error_message(raw), raw);
-        if let Some(v) = old {
-            unsafe { std::env::set_var("ATOMCODE_SHOW_RAW_API_ERROR", v) };
-        }
     }
 }
 

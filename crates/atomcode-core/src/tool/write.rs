@@ -144,13 +144,19 @@ impl Tool for WriteFileTool {
             .await;
 
         // Check if overwriting existing file — build appropriate output message
-        let overwrite_info = if path.exists() {
-            // tokio::fs so a hung filesystem doesn't block the async worker.
-            let old_lines = tokio::fs::read_to_string(&path)
-                .await
-                .map(|c| c.lines().count())
-                .unwrap_or(0);
-            Some(old_lines)
+        // Distinguish three cases:
+        //   Some(Some(n)) — file exists and was readable (n = old line count)
+        //   Some(None)    — file exists but could NOT be read (e.g. permission error)
+        //   None          — file does not exist (new file)
+        let overwrite_info: Option<Option<usize>> = if path.exists() {
+            match tokio::fs::read_to_string(&path).await {
+                Ok(c) => Some(Some(c.lines().count())),
+                Err(_) => {
+                    // File exists but can't be read. Don't silently claim 0 lines —
+                    // report the ambiguity to the user instead.
+                    Some(None)
+                }
+            }
         } else {
             None
         };
@@ -183,32 +189,51 @@ impl Tool for WriteFileTool {
         // Notify LSP that file changed (if LSP is enabled).
         ctx.notify_lsp_file_changed(&path, &parsed.content).await;
 
-        let output = if let Some(old_lines) = overwrite_info {
-            let diff = new_lines as i64 - old_lines as i64;
-            let sign = if diff >= 0 { "+" } else { "" };
-            let mut msg = format!(
-                "Overwrote {} (was {} lines, now {} lines, {}{})",
-                path.display(),
-                old_lines,
-                new_lines,
-                sign,
-                diff
-            );
-            // Warn if significant content reduction (might have lost code)
-            if old_lines > 20 && new_lines < old_lines / 2 {
-                msg.push_str(&format!(
-                    "\n⚠ WARNING: File shrank by {}%. Verify no important code was lost. Use /undo to revert if needed.",
-                    100 - (new_lines * 100 / old_lines)
-                ));
+        let output = match overwrite_info {
+            Some(Some(old_lines)) => {
+                // File existed and we read its old line count.
+                let diff = new_lines as i64 - old_lines as i64;
+                let sign = if diff >= 0 { "+" } else { "" };
+                let mut msg = format!(
+                    "Overwrote {} (was {} lines, now {} lines, {}{})",
+                    path.display(),
+                    old_lines,
+                    new_lines,
+                    sign,
+                    diff
+                );
+                // Warn if significant content reduction (might have lost code)
+                if old_lines > 20 && new_lines < old_lines / 2 {
+                    // Use u64 arithmetic to prevent theoretical overflow on 32-bit
+                    // platforms (new_lines * 100 could exceed u32::MAX).
+                    let pct = 100u64.saturating_sub(
+                        (new_lines as u64).saturating_mul(100) / old_lines as u64,
+                    );
+                    msg.push_str(&format!(
+                        "\n⚠ WARNING: File shrank by {}%. Verify no important code was lost. Use /undo to revert if needed.",
+                        pct,
+                    ));
+                }
+                msg
             }
-            msg
-        } else {
-            format!(
-                "Created new file {} ({} bytes, {} lines)",
-                path.display(),
-                bytes,
-                new_lines
-            )
+            Some(None) => {
+                // File existed but could not be read (permission issue, etc.).
+                format!(
+                    "Overwrote {} (previous content unreadable, now {} lines, {} bytes)",
+                    path.display(),
+                    new_lines,
+                    bytes,
+                )
+            }
+            None => {
+                // New file.
+                format!(
+                    "Created new file {} ({} bytes, {} lines)",
+                    path.display(),
+                    bytes,
+                    new_lines
+                )
+            }
         };
 
         Ok(ToolResult {

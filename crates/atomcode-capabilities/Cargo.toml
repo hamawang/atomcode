@@ -40,6 +40,11 @@ tree-sitter-cpp = { version = "0.23", optional = true }
 tree-sitter-c-sharp = { version = "0.23", optional = true }
 tree-sitter-html = { version = "0.23", optional = true }
 tree-sitter-php = { version = "0.24", optional = true }
+# ── 新增 4 种语言语法 ──
+tree-sitter-ruby   = { version = "0.23", optional = true }
+tree-sitter-swift  = { version = "0.7", optional = true }
+tree-sitter-kotlin-ng = { version = "1", optional = true }
+tree-sitter-zig    = { version = "1", optional = true }
 # `lsp` capability deps: detect whether a language server is installed + file:// URIs.
 which = { version = "7", optional = true }
 url = { version = "2", optional = true }
@@ -81,6 +86,8 @@ codeintel = [
     "dep:tree-sitter-javascript", "dep:tree-sitter-typescript", "dep:tree-sitter-go",
     "dep:tree-sitter-java", "dep:tree-sitter-c", "dep:tree-sitter-cpp",
     "dep:tree-sitter-c-sharp", "dep:tree-sitter-html", "dep:tree-sitter-php",
+    "dep:tree-sitter-ruby", "dep:tree-sitter-swift", "dep:tree-sitter-kotlin-ng",
+    "dep:tree-sitter-zig",
     # the cross-file graph layer (build_graph) walks the repo gitignore-aware
     "dep:ignore",
 ]

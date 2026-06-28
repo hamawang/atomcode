@@ -33,6 +33,7 @@ pub mod ast_grep;
 pub mod bash;
 pub mod cd;
 pub mod edit;
+pub mod git;
 pub mod glob;
 pub mod grep;
 pub mod list;
@@ -84,7 +85,7 @@ pub use atomgit::{atomgit_tool_names, register_atomgit_tools, AtomgitIssueTool, 
 /// Names of the full neutral coding toolset — pass to
 /// [`ToolRegistry::mount`](atomcode_kernel::tool::ToolRegistry::mount).
 pub fn coding_tool_names() -> &'static [&'static str] {
-    &["read_file", "write_file", "edit_file", "list_directory", "open_file", "bash", "grep", "glob", "search_replace", "ast_grep", "todo"]
+    &["read_file", "write_file", "edit_file", "list_directory", "open_file", "bash", "grep", "glob", "search_replace", "ast_grep", "todo", "git"]
 }
 
 /// Register the full neutral coding toolset into `reg` (then `mount` the subset a
@@ -101,6 +102,7 @@ pub fn register_coding_tools(reg: &mut ToolRegistry) {
     reg.register(Arc::new(SearchReplaceTool));
     reg.register(Arc::new(AstGrepTool));
     reg.register(Arc::new(TodoTool::new()));
+    reg.register(Arc::new(git::GitTool));
 }
 
 /// Apply `CREATE_NO_WINDOW` on Windows so a spawned child does not pop a console window;
@@ -243,6 +245,7 @@ mod tests {
         "search_replace",
         "ast_grep",
         "todo",
+        "git",
     ];
 
     #[test]

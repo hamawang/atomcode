@@ -203,7 +203,7 @@ mod tests {
             .args(args)
             .current_dir(dir)
             .output()
-            .unwrap();
+            .unwrap_or_else(|e| panic!("failed to spawn git {:?} in {:?}: {e}", args, dir));
         assert!(
             output.status.success(),
             "git {:?} failed: {}",

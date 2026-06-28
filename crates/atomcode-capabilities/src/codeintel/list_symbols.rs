@@ -26,8 +26,8 @@ impl Tool for ListSymbolsTool {
         "List the functions, classes, structs, methods and other symbols defined in a \
          source file, each with its line range. Faster and more precise than read_file \
          for understanding a file's structure before editing. Supports Rust, Python, \
-         JS/TS/TSX, Go, Java, C/C++, C#, HTML, PHP. Relative paths resolve against the \
-         working directory."
+         JS/TS/TSX, Go, Java, C/C++, C#, HTML, PHP, Ruby, Swift, Kotlin, Zig. \
+         Relative paths resolve against the working directory."
     }
     fn parameters_schema(&self) -> serde_json::Value {
         json!({

@@ -24,7 +24,17 @@ const DEFAULT_TIMEOUT_SECS: u64 = 60;
 /// phases (file lock waits, dependency downloads, linker blocking, large file
 /// reads). This is NOT tool- or language-specific — any process with these
 /// patterns benefits. Tradeoff: genuine deadlocks wait 60s longer than before.
-const SILENT_KILL_SECS: u64 = 90;
+/// Override via ATOMCODE_BASH_SILENT_KILL_SECS env var.
+fn silent_kill_secs() -> u64 {
+    if let Ok(val) = std::env::var("ATOMCODE_BASH_SILENT_KILL_SECS") {
+        if let Ok(secs) = val.parse::<u64>() {
+            if secs >= 5 {
+                return secs;
+            }
+        }
+    }
+    90
+}
 
 /// Deserialize an optional u64 that may arrive as a JSON string (weak models often quote integers).
 fn deserialize_lenient_u64<'de, D>(deserializer: D) -> std::result::Result<Option<u64>, D::Error>
@@ -756,6 +766,10 @@ pub(crate) async fn run_shell(
     let start_instant = Instant::now();
 
     // Platform-aware shell: cmd.exe on Windows, bash on Unix
+    // NOTE: raw_arg is used deliberately here (unlike open_file.rs where we
+    // must sanitize). The bash tool's purpose IS to execute shell commands
+    // (&, |, > are intentional, not injection). The command originates from
+    // the LLM, not from untrusted user/ file input.
     #[cfg(target_os = "windows")]
     let mut child = {
         let mut cmd = Command::new("cmd.exe");
@@ -849,7 +863,7 @@ pub(crate) async fn run_shell(
     let mut stdout_buf = Vec::new();
     let mut stderr_buf = Vec::new();
 
-    let idle_timeout = Duration::from_secs(SILENT_KILL_SECS);
+    let idle_timeout = Duration::from_secs(silent_kill_secs());
     let has_any_output = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let has_out_1 = has_any_output.clone();
     let has_out_2 = has_any_output.clone();

@@ -288,9 +288,29 @@ impl Tool for OpenFileTool {
                 c
             }
             OpenStrategy::WindowsStart => {
-                let mut c = Command::new("cmd");
-                c.args(["/c", "start", "", &target_str]);
-                c
+                // Safety: cmd.exe interprets shell metacharacters (&, |, >, ^)
+                // even inside unquoted arguments. We use raw_arg to craft the
+                // exact command line, bypassing Command::arg's Windows quoting
+                // (which would add another layer of quotes and mangle the path).
+                // Path is wrapped in double quotes so `start "" "<path>"` treats
+                // the entire path as a single document target. Any embedded `"`
+                // in the path is escaped as `""` (cmd.exe's convention).
+                let escaped = target_str.replace('"', "\"\"");
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let mut c = Command::new("cmd");
+                    c.raw_arg(&format!("/c start \"\" \"{}\"", escaped));
+                    c
+                }
+                #[cfg(not(windows))]
+                {
+                    // Fallback — shouldn't be reached on non-Windows,
+                    // but keeps the code compilable.
+                    let mut c = Command::new("cmd");
+                    c.arg("/c").arg("start").arg("").arg(&target_str);
+                    c
+                }
             }
             OpenStrategy::Wslview => {
                 let mut c = Command::new("wslview");

@@ -30,6 +30,12 @@ fn classify_symbol_kind(ts: &str) -> SymbolKind {
         "use_declaration" | "import_statement" | "import_declaration" => SymbolKind::Import,
         "type_item" | "type_alias_declaration" => SymbolKind::TypeAlias,
         "impl_item" => SymbolKind::Other("impl".to_string()),
+        // ── 新增语言的 node kind 映射 ──
+        "method" => SymbolKind::Method,           // Ruby
+        "class" => SymbolKind::Class,             // Ruby
+        "protocol_declaration" => SymbolKind::Interface,  // Swift
+        "object_declaration" => SymbolKind::Class,        // Kotlin
+        "enum_declaration" => SymbolKind::Enum,           // Swift / Kotlin / Zig
         other => SymbolKind::Other(other.to_string()),
     }
 }
@@ -117,7 +123,8 @@ fn parse_file(path: &Path, source: &str) -> Option<(Vec<SymbolNode>, Vec<RawCall
 
 /// Extensions walked into the graph (matches production's INDEXED set + variants).
 const INDEXED_EXTS: &[&str] =
-    &["rs", "py", "js", "jsx", "mjs", "cjs", "ts", "mts", "tsx", "go", "java", "c", "h", "cc", "cpp", "cxx", "hpp", "hh"];
+    &["rs", "py", "js", "jsx", "mjs", "cjs", "ts", "mts", "tsx", "go", "java", "c", "h", "cc", "cpp", "cxx", "hpp", "hh",
+      "rb", "swift", "kt", "kts", "zig"];
 
 /// A walked source file + the inputs to its staleness fingerprint.
 struct Walked {
