@@ -113,20 +113,38 @@ impl ScriptHook {
         // Read raw bytes (not read_to_string, which hard-errors on non-UTF-8):
         // a Chinese-Windows script's stderr arrives as CP936/GBK, so decode
         // via the OEM-aware helper instead of assuming UTF-8.
-        let mut stdout_buf = Vec::new();
-        let mut stderr_buf = Vec::new();
-
-        if let Some(ref mut out) = child.stdout {
-            out.read_to_end(&mut stdout_buf)
-                .await
-                .map_err(|e| format!("Failed to read stdout: {}", e))?;
-        }
-
-        if let Some(ref mut err) = child.stderr {
-            err.read_to_end(&mut stderr_buf)
-                .await
-                .map_err(|e| format!("Failed to read stderr: {}", e))?;
-        }
+        //
+        // DEADLOCK FIX (issue #744): read stdout and stderr CONCURRENTLY. The
+        // previous sequential `read_to_end(stdout) then read_to_end(stderr)`
+        // deadlocks when a script writes more than the pipe buffer (~64 KiB on
+        // Linux) to stderr before stdout is drained: the child blocks on the
+        // full stderr pipe while the parent blocks waiting on stdout, and
+        // neither progresses. Concurrent reads via `tokio::join!` drain both
+        // pipes in parallel, so neither can fill while the other is pending.
+        let stdout_handle = child.stdout.take();
+        let stderr_handle = child.stderr.take();
+        let (stdout_res, stderr_res) = tokio::join!(
+            async {
+                let mut buf = Vec::new();
+                if let Some(mut out) = stdout_handle {
+                    out.read_to_end(&mut buf)
+                        .await
+                        .map_err(|e| format!("Failed to read stdout: {}", e))?;
+                }
+                Ok::<Vec<u8>, String>(buf)
+            },
+            async {
+                let mut buf = Vec::new();
+                if let Some(mut err) = stderr_handle {
+                    err.read_to_end(&mut buf)
+                        .await
+                        .map_err(|e| format!("Failed to read stderr: {}", e))?;
+                }
+                Ok::<Vec<u8>, String>(buf)
+            },
+        );
+        let stdout_buf = stdout_res?;
+        let stderr_buf = stderr_res?;
 
         let stdout = crate::process_utils::decode_subprocess_output(&stdout_buf);
         let stderr = crate::process_utils::decode_subprocess_output(&stderr_buf);
@@ -454,5 +472,91 @@ mod tests {
     fn script_hook_impl_hook_trait() {
         fn require_hook<T: Hook>() {}
         require_hook::<ScriptHook>();
+    }
+
+    // ── issue #744: stdout/stderr pipe deadlock ──
+
+    /// Regression for #744: a script that writes > 64 KiB (one pipe buffer)
+    /// to stderr BEFORE writing stdout must NOT deadlock the hook. Pre-fix,
+    /// `wait_for_output` read stdout to completion first; the child would
+    /// block on the full stderr pipe while the parent blocked on stdout,
+    /// hanging the whole agent. Post-fix the two streams are drained
+    /// concurrently via `tokio::join!`.
+    ///
+    /// We assert the function returns within a bounded wall-clock budget
+    /// (well under the 2 s default timeout) — a deadlock would hang until
+    /// the test runner's own limit killed it.
+    #[tokio::test]
+    async fn wait_for_output_drains_heavy_stderr_without_deadlock_issue_744() {
+        use std::time::Instant;
+        // A shell one-liner that dumps 256 KiB to stderr (4× a typical pipe
+        // buffer), then prints "ok" to stdout, then exits 0.
+        let script = if cfg!(windows) {
+            // cmd: write a 4 KiB line to stderr 64 times via a loop, then echo ok.
+            // Use a tempfile so the Command can be spawned with a real script path
+            // (mirrors how ScriptHook actually executes scripts).
+            r#"@echo off
+setlocal
+for /L %%i in (1,1,64) do (
+  echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 1>&2
+)
+echo ok"#
+        } else {
+            // sh: 256 KiB of 'A' to stderr in one shot, then ok to stdout.
+            "python3 -c \"import sys; sys.stderr.write('A'*262144); print('ok')\""
+        };
+
+        // Write the script to a temp file and spawn it the same way
+        // ScriptHook does (cmd /C on Windows, sh on Unix), then call
+        // wait_for_output directly so we test the fix in isolation.
+        let dir = tempfile::tempdir().unwrap();
+        let script_path = if cfg!(windows) {
+            let p = dir.path().join("heavy.bat");
+            std::fs::write(&p, script).unwrap();
+            p
+        } else {
+            let p = dir.path().join("heavy.sh");
+            std::fs::write(&p, format!("#!/bin/sh\n{}", script)).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&p).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).unwrap();
+            }
+            p
+        };
+
+        let mut cmd = tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        if cfg!(windows) {
+            cmd.arg("/C").arg(&script_path);
+        } else {
+            cmd.arg(&script_path);
+        }
+        cmd.kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::process_utils::suppress_console_window(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn");
+
+        let start = Instant::now();
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            ScriptHook::wait_for_output(&mut child),
+        )
+        .await
+        .expect("wait_for_output must not deadlock (issue #744)")
+        .expect("wait_for_output should succeed");
+        let elapsed = start.elapsed();
+
+        // The script's stdout is "ok" (trimmed). Heavy stderr went to the
+        // discard path; success proves both pipes were drained.
+        assert_eq!(out, "ok", "stdout should be 'ok', got {out:?}");
+        // Sanity: should complete in well under a second on any CI host.
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "wait_for_output took {elapsed:?}, suggesting a deadlock regression"
+        );
     }
 }
