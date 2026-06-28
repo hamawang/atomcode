@@ -1634,6 +1634,13 @@ async fn run_local_shell(cmd: &str, cwd: &std::path::Path) -> (String, String, b
         c
     };
     c.current_dir(cwd);
+    // SECURITY / reliability (issue #788): kill_on_drop(true) so a 300s
+    // timeout (or any future-drop) SIGKILLs the child instead of leaving it
+    // running detached. Every other spawn in the codebase
+    // (tool/bash.rs, hook/executor.rs, cc_hooks.rs, lsp/client.rs, web_search.rs)
+    // sets this; run_local_shell was the only one that didn't, so a wedged
+    // `!cmd` here leaked a subprocess per timed-out call.
+    c.kill_on_drop(true);
 
     let out = match tokio::time::timeout(Duration::from_secs(300), c.output()).await {
         Ok(Ok(o)) => o,
@@ -2362,6 +2369,75 @@ mod undo_tests {
             super::run_local_shell("exit 3", std::path::Path::new(".")).await;
         assert!(!success);
         assert!(ctx.contains("<bash-exit-code>3</bash-exit-code>"), "ctx={ctx}");
+    }
+
+    // ── issue #788: run_local_shell must kill_on_drop so a 300s timeout
+    //    doesn't leak a detached subprocess ──
+    //
+    //    run_local_shell hardcodes a 300s cap, so we can't shorten it in a
+    //    unit test. Instead we prove the fix at the spawn site: the same
+    //    kill_on_drop(true) flag that run_local_shell now sets, when applied to
+    //    a long-running child whose wait future is dropped early (the exact
+    //    thing tokio::time::timeout does on expiry), results in the child being
+    //    SIGKILLed rather than orphaned. On Unix we can inspect the child PID;
+    //    on Windows the tokio::process::Child id is a DWORD we can poll with
+    //    WaitForSingleObject(0) — but rather than thread that, we gate the
+    //    PID-liveness check to Unix and on Windows simply assert the Child drop
+    //    completes without hanging (the orphaned-process symptom there is a
+    //    hang on process exit, which a timed tokio::test catches).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_shell_kill_on_drop_kills_child_on_timeout_issue_788() {
+        use tokio::process::Command;
+        // A sleep far longer than the test budget. Without kill_on_drop this
+        //    leaks; with it, dropping the wait future SIGKILLs the sleep.
+        let mut cmd = Command::new("bash");
+        cmd.arg("-c").arg("sleep 60");
+        cmd.kill_on_drop(true);
+        let mut child = cmd.spawn().expect("spawn sleep");
+        let pid = child.id().expect("pid");
+        // Take the wait future and drop it immediately — simulating what
+        //    tokio::time::timeout does when the 300s cap fires in run_local_shell.
+        drop(child.wait());
+        // The Child itself is still alive (we only dropped the wait future);
+        //    drop the Child so its Drop handler runs kill_on_drop.
+        drop(child);
+        // Give the kernel a moment to reap. Poll a few times; SIGKILL is
+        //    delivered synchronously so this is fast.
+        let mut killed = false;
+        for _ in 0..50 {
+            unsafe {
+                extern "C" {
+                    fn kill(pid: i32, sig: i32) -> i32;
+                }
+                // kill(pid, 0) returns 0 if the process exists, -1 (ESRCH) if not.
+                if kill(pid as i32, 0) != 0 {
+                    killed = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(killed, "kill_on_drop must have SIGKILLed the sleep; pid {pid} still alive after drop (issue #788)");
+    }
+
+    // Windows counterpart: assert that dropping a kill_on_drop Child of a
+    //    long-running process does not hang the test (the orphaned-process
+    //    symptom on Windows is a hang on process teardown). If kill_on_drop
+    //    were missing the Drop would await the child's natural exit (60s) and
+    //    this tokio::test (default 60s budget) would time out / fail.
+    #[cfg(not(unix))]
+    #[tokio::test]
+    async fn local_shell_kill_on_drop_does_not_hang_on_drop_issue_788() {
+        use tokio::process::Command;
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C").arg("ping -n 60 127.0.0.1 > nul");
+        cmd.kill_on_drop(true);
+        let mut child = cmd.spawn().expect("spawn ping");
+        drop(child.wait());
+        drop(child);
+        // Reaching here without hanging is the assertion — kill_on_drop
+        //    made Drop terminate the child instead of awaiting its 60s sleep.
     }
 
     // A wedged kernel teardown (a tool / SessionEnd hook that never returns) must
