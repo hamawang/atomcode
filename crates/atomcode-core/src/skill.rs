@@ -403,14 +403,18 @@ impl SkillRegistry {
     /// Global (home dir or ATOMCODE_HOME):
     ///   1. `{home}/.claude/commands/*.md`          legacy flat, Claude Code compat
     ///   2. `{home}/.atomcode/commands/*.md`         legacy flat, atomcode native
-    ///   3. `{home}/.claude/skills/*/SKILL.md`       directory-style, Claude Code compat
-    ///   4. `{home}/.atomcode/skills/*/SKILL.md`     directory-style, atomcode native
+    ///   3. `{home}/.agents/commands/*.md`           legacy flat, agents compat
+    ///   4. `{home}/.claude/skills/*/SKILL.md`       directory-style, Claude Code compat
+    ///   5. `{home}/.agents/skills/*/SKILL.md`       directory-style, agents compat
+    ///   6. `{home}/.atomcode/skills/*/SKILL.md`     directory-style, atomcode native
     ///
     /// Project (working dir):
-    ///   5. `.claude/commands/*.md`
-    ///   6. `.atomcode/commands/*.md`
-    ///   7. `.claude/skills/*/SKILL.md`
-    ///   8. `.atomcode/skills/*/SKILL.md`
+    ///   7. `.claude/commands/*.md`
+    ///   8. `.agents/commands/*.md`
+    ///   9. `.atomcode/commands/*.md`
+    ///  10. `.claude/skills/*/SKILL.md`
+    ///  11. `.agents/skills/*/SKILL.md`
+    ///  12. `.atomcode/skills/*/SKILL.md`
     ///
     /// Same-name skill from a `skills/` directory beats one from `commands/`
     /// at the same level because it is loaded after.
@@ -446,17 +450,22 @@ impl SkillRegistry {
         // Load Claude Code compat paths from system home (always)
         if let Some(ref home) = system_home {
             self.load_flat_commands(&home.join(".claude").join("commands"), LOOSE_NS, &mut warnings);
+            self.load_flat_commands(&home.join(".agents").join("commands"), LOOSE_NS, &mut warnings);
             self.load_skills_dir(&home.join(".claude").join("skills"), LOOSE_NS, &mut warnings);
         }
 
         // Load atomcode native paths from the unified config dir.
         self.load_flat_commands(&atomcode_config_dir.join("commands"), LOOSE_NS, &mut warnings);
+        self.load_flat_commands(&atomcode_config_dir.join(".agents").join("commands"), LOOSE_NS, &mut warnings);
+        self.load_skills_dir(&atomcode_config_dir.join(".agents").join("skills"), LOOSE_NS, &mut warnings);
         self.load_skills_dir(&atomcode_config_dir.join("skills"), LOOSE_NS, &mut warnings);
 
         // Project-level skills (always from working dir)
         self.load_flat_commands(&working_dir.join(".claude").join("commands"), LOOSE_NS, &mut warnings);
+        self.load_flat_commands(&working_dir.join(".agents").join("commands"), LOOSE_NS, &mut warnings);
         self.load_flat_commands(&working_dir.join(".atomcode").join("commands"), LOOSE_NS, &mut warnings);
         self.load_skills_dir(&working_dir.join(".claude").join("skills"), LOOSE_NS, &mut warnings);
+        self.load_skills_dir(&working_dir.join(".agents").join("skills"), LOOSE_NS, &mut warnings);
         self.load_skills_dir(&working_dir.join(".atomcode").join("skills"), LOOSE_NS, &mut warnings);
 
         // Plugin layer — installed plugins contribute namespaced skills.
@@ -993,6 +1002,76 @@ mod tests {
         let mut reg = SkillRegistry::new();
         reg.reload(working.path());
         assert!(reg.get("p:hello").is_some(), "expected namespaced plugin skill");
+
+        std::env::remove_var("ATOMCODE_HOME");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn reload_picks_up_agents_skills_from_home_and_project() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("ATOMCODE_HOME", home.path());
+
+        let home_skill_dir = home.path().join(".agents/skills/home-skill");
+        std::fs::create_dir_all(&home_skill_dir).unwrap();
+        std::fs::write(
+            home_skill_dir.join("SKILL.md"),
+            "---\ndescription: home\n---\nhome body",
+        )
+        .unwrap();
+
+        let working = tempfile::tempdir().unwrap();
+        let project_skill_dir = working.path().join(".agents/skills/project-skill");
+        std::fs::create_dir_all(&project_skill_dir).unwrap();
+        std::fs::write(
+            project_skill_dir.join("SKILL.md"),
+            "---\ndescription: project\n---\nproject body",
+        )
+        .unwrap();
+
+        let mut reg = SkillRegistry::new();
+        reg.reload(working.path());
+
+        assert!(reg.get("skills:home-skill").is_some(), "expected home .agents skill");
+        assert!(
+            reg.get("skills:project-skill").is_some(),
+            "expected project .agents skill"
+        );
+
+        std::env::remove_var("ATOMCODE_HOME");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn reload_picks_up_agents_commands_from_home_and_project() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("ATOMCODE_HOME", home.path());
+
+        let home_cmd_dir = home.path().join(".agents/commands");
+        std::fs::create_dir_all(&home_cmd_dir).unwrap();
+        std::fs::write(
+            home_cmd_dir.join("home-note.md"),
+            "---\ndescription: home note\n---\nhome command body",
+        )
+        .unwrap();
+
+        let working = tempfile::tempdir().unwrap();
+        let project_cmd_dir = working.path().join(".agents/commands");
+        std::fs::create_dir_all(&project_cmd_dir).unwrap();
+        std::fs::write(
+            project_cmd_dir.join("project-note.md"),
+            "---\ndescription: project note\n---\nproject command body",
+        )
+        .unwrap();
+
+        let mut reg = SkillRegistry::new();
+        reg.reload(working.path());
+
+        assert!(reg.get("skills:home-note").is_some(), "expected home .agents command");
+        assert!(
+            reg.get("skills:project-note").is_some(),
+            "expected project .agents command"
+        );
 
         std::env::remove_var("ATOMCODE_HOME");
     }
