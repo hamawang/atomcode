@@ -98,23 +98,6 @@ impl Tool for GitTool {
     fn risk(&self, args: &str) -> RiskLevel {
         match serde_json::from_str::<Args>(args) {
             Ok(a) => {
-                // Build the lookup key: just `operation` for single-word ops,
-                // or `"operation args[0]"` for composite ops like `stash list`.
-                let key = match a.args.first() {
-                    Some(first) => format!("{} {}", a.operation, first),
-                    None => a.operation.clone(),
-                };
-                if SAFE_OPS.contains(&key.as_str()) {
-                    RiskLevel::Safe
-                } else {
-                    RiskLevel::Risky
-                }
-            }
-            Err(_) => RiskLevel::Risky,
-        }
-    fn risk(&self, args: &str) -> RiskLevel {
-        match serde_json::from_str::<Args>(args) {
-            Ok(a) => {
                 // 1) bare operation alone is safe (e.g. "log", "diff", "status").
                 if SAFE_OPS.contains(&a.operation.as_str()) {
                     return RiskLevel::Safe;

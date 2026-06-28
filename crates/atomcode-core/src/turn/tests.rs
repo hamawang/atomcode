@@ -1465,7 +1465,7 @@ mod telemetry_tests {
     /// Poll the captured events list until at least one event has arrived
     /// or the timeout expires. Replaces fragile `sleep(50ms)` with a deterministic
     /// polling loop — faster on a fast machine, more reliable on a slow one.
-    async fn drain_events(
+    async fn wait_for_events(
         captured: &std::sync::Arc<tokio::sync::Mutex<Vec<atomcode_telemetry::Record>>>,
         timeout: std::time::Duration,
     ) {
@@ -1546,7 +1546,7 @@ mod telemetry_tests {
             .await;
 
         // Give the background task a moment to drain the channel.
-        drain_events(&captured, std::time::Duration::from_millis(500)).await;
+        wait_for_events(&captured, std::time::Duration::from_millis(500)).await;
 
         let events = captured.lock().await;
         let llm_chats: Vec<_> = events
@@ -1601,7 +1601,7 @@ mod telemetry_tests {
             .run(&mut conv, "system", &tx, CancellationToken::new())
             .await;
 
-        drain_events(&captured, std::time::Duration::from_millis(500)).await;
+        wait_for_events(&captured, std::time::Duration::from_millis(500)).await;
 
         let events = captured.lock().await;
         let llm_chats: Vec<_> = events
@@ -1636,7 +1636,7 @@ mod telemetry_tests {
             .run(&mut conv, "system", &tx, CancellationToken::new())
             .await;
 
-        drain_events(&captured, std::time::Duration::from_millis(500)).await;
+        wait_for_events(&captured, std::time::Duration::from_millis(500)).await;
 
         let events = captured.lock().await;
         let llm_chats: Vec<_> = events
@@ -1718,7 +1718,7 @@ mod telemetry_tests {
             .run(&mut conv, "system", &tx, CancellationToken::new())
             .await;
 
-        drain_events(&captured, std::time::Duration::from_millis(500)).await;
+        wait_for_events(&captured, std::time::Duration::from_millis(500)).await;
 
         let events = captured.lock().await;
         let tool_calls: Vec<_> = events
@@ -1765,7 +1765,7 @@ mod telemetry_tests {
             .run(&mut conv, "system", &tx, CancellationToken::new())
             .await;
 
-        drain_events(&captured, std::time::Duration::from_millis(500)).await;
+        wait_for_events(&captured, std::time::Duration::from_millis(500)).await;
 
         let events = captured.lock().await;
         let tool_calls: Vec<_> = events
@@ -1811,7 +1811,7 @@ mod telemetry_tests {
             .run(&mut conv, "system", &tx, CancellationToken::new())
             .await;
 
-        drain_events(&captured, std::time::Duration::from_millis(500)).await;
+        wait_for_events(&captured, std::time::Duration::from_millis(500)).await;
 
         let events = captured.lock().await;
         let tool_calls: Vec<_> = events

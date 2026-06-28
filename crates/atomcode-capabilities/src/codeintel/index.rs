@@ -33,14 +33,10 @@ fn classify_symbol_kind(ts: &str) -> SymbolKind {
         // ── 新增语言的 node kind 映射 ──
         "method" => SymbolKind::Method,           // Ruby
         "class" => SymbolKind::Class,             // Ruby
-        "protocol_declaration" => SymbolKind::Interface,  // Swift
-        "object_declaration" => SymbolKind::Class,        // Kotlin
-        // ── 新增语言的 node kind 映射 ──
-        "method" => SymbolKind::Method,           // Ruby
-        "class" => SymbolKind::Class,             // Ruby
         "constant_assignment" => SymbolKind::Constant, // Ruby
         "protocol_declaration" => SymbolKind::Interface,  // Swift
         "object_declaration" => SymbolKind::Class,        // Kotlin
+        _ => SymbolKind::Other(ts.to_string()),
     }
 }
 
