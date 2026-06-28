@@ -140,7 +140,7 @@ pub(crate) fn resolve_shell() -> (String, String) {
     }
     #[cfg(not(windows))]
     {
-        ("bash".to_string(), "-c".to_string())
+        ("sh".to_string(), "-c".to_string())
     }
 }
 
