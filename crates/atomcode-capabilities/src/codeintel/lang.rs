@@ -68,6 +68,9 @@ impl Lang {
             Lang::Ruby => include_str!("queries/ruby.scm"),
             Lang::Swift => include_str!("queries/swift.scm"),
             Lang::Kotlin => include_str!("queries/kotlin.scm"),
+            Lang::Ruby => include_str!("queries/ruby.scm"),
+            Lang::Swift => include_str!("queries/swift.scm"),
+            Lang::Kotlin => include_str!("queries/kotlin.scm"),
             Lang::Zig => include_str!("queries/zig.scm"),
         }
     }
