@@ -32,6 +32,56 @@ pub struct ConversationSnapshot {
 }
 
 #[derive(Debug)]
+/// Upper bound on a single cold-zone summary's byte length (#747). 32 KiB is
+/// ~8K tokens — well above any useful summary of a compacted region (real summaries
+/// are 200–800 tokens) while keeping a runaway LLM that echoes full history from
+/// growing cold_summaries unbounded → OOM in long sessions.
+const MAX_SUMMARY_BYTES: usize = 32 * 1024;
+
+/// Truncate `summary` to at most `cap` bytes, preferring a sentence boundary (`. `,
+/// `。` for CJK) within the cap so the stored summary stays semantically complete.
+/// Hard-cuts at the cap with an ellipsis when no boundary fits. Cheap (single pass).
+fn cap_summary_len(summary: String, cap: usize) -> String {
+    if summary.len() <= cap {
+        return summary;
+    }
+    // Walk byte offsets up to `cap`, tracking the last sentence boundary seen.
+    // boundaries: ". " / "! " / "? " (Latin) + "。" / "！" / "？" (CJK full-width).
+    let bytes = summary.as_bytes();
+    let mut last_boundary: usize = 0;
+    let mut i = 0;
+    while i < cap.min(bytes.len()) {
+        let b = bytes[i];
+        // Latin sentence end followed by space
+        if (b == b'.' || b == b'!' || b == b'?') && i + 1 < bytes.len() && bytes[i + 1] == b' ' {
+            last_boundary = i + 2; // include the space
+        }
+        // CJK full-width sentence end (3-byte UTF-8: E3 80 82 = 。, E3 80 81 = 、 etc.)
+        // Check for 。(U+3002), ！(U+FF01), ？(U+FF1F)
+        if b == 0xE3 && i + 2 < bytes.len() && bytes[i + 1] == 0x80 && bytes[i + 2] == 0x82 {
+            last_boundary = i + 3;
+        }
+        if b == 0xEF && i + 2 < bytes.len() && (bytes[i + 1] == 0xBC && (bytes[i + 2] == 0x81 || bytes[i + 2] == 0x9F)) {
+            last_boundary = i + 3;
+        }
+        i += 1;
+    }
+    let cut = if last_boundary > 0 && last_boundary <= cap { last_boundary } else { cap };
+    let mut truncated = summary[..cut].to_string();
+    if cut < summary.len() {
+        truncated.push_str("… [summary truncated: original ");
+        truncated.push_str(&summary.len().to_string());
+        truncated.push_str(" bytes]");
+    }
+    tracing::warn!(
+        original_len = summary.len(),
+        capped_len = truncated.len(),
+        cap,
+        "cold summary exceeded length cap; truncated"
+    );
+    truncated
+}
+
 pub struct Conversation {
     pub messages: Vec<Message>,
     pub stream_buffer: Option<String>,
@@ -549,6 +599,12 @@ impl Conversation {
                 "cold summary contains potential prompt injection patterns"
             );
         }
+        // Cap each summary to MAX_SUMMARY_BYTES before push (#747). A runaway LLM
+        // that echoes full history instead of summarizing would grow cold_summaries
+        // unbounded → OOM in long sessions with multiple compactions. Truncate at the
+        // last sentence boundary within the cap when possible (preserve semantic
+        // completeness); else hard-cut at the cap with an ellipsis marker.
+        let summary = cap_summary_len(summary, MAX_SUMMARY_BYTES);
         self.cold_summaries.push(summary);
         while self.cold_summaries.len() > 3 {
             self.cold_summaries.remove(0);
