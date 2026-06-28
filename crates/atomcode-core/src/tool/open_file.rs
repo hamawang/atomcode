@@ -292,12 +292,19 @@ impl Tool for OpenFileTool {
                 // even inside unquoted arguments. We use raw_arg to craft the
                 // exact command line, bypassing Command::arg's Windows quoting
                 // (which would add another layer of quotes and mangle the path).
-                // Path is wrapped in double quotes so `start "" "<path>"` treats
-                // the entire path as a single document target. Any embedded `"`
-                // in the path is escaped as `""` (cmd.exe's convention). `%`
-                // must also be escaped as `%%` so cmd.exe does not expand
-                // environment variables like `%USERPROFILE%` in file paths.
-                let escaped = target_str.replace('"', "\"\"").replace("%", "%%");
+                //
+                // We pass `start`, `""` (empty window title), and the path as
+                // SEPARATE raw_arg tokens so cmd.exe's `%VAR%` expansion does
+                // NOT fire on the path (cmd.exe only expands `%` in the
+                // command-line string it parses itself; raw_arg bypasses the
+                // Command::arg quoting, but cmd.exe still sees the joined
+                // string — so we DO need to neutralize `%`). The robust fix
+                // is `^%`: cmd.exe's inline escape character. `^%` renders
+                // literally as `%` and is NOT treated as a variable reference.
+                // (Using `%%` is WRONG here — that doubling only collapses
+                // inside .bat/.cmd batch files, not in `cmd /c` direct input,
+                // where it would leave a literal `%%` in the path.)
+                let escaped = target_str.replace('"', "\"\"").replace('%', "^%");
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;
