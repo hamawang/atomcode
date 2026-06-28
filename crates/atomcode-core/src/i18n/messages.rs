@@ -373,6 +373,16 @@ pub enum Msg<'a> {
     InitWrote { path: &'a str, bytes: usize },
     InitFailed { error: &'a str },
 
+    // ── /export ──
+    ExportEmpty,
+    ExportOk {
+        path: &'a str,
+        bytes: usize,
+        messages: usize,
+        format: &'a str,
+    },
+    ExportFailed { error: &'a str },
+
     // ── /cd ──
     CdWorkingDir { cwd: &'a str },
 
@@ -615,6 +625,8 @@ pub enum Msg<'a> {
     CmdDescGuide,
     /// Description for the `/view` slash command — opens an overlay modal showing file content.
     CmdDescView,
+    /// Description for the `/export` slash command — writes the conversation to a Markdown/JSON file.
+    CmdDescExport,
     /// Error shown when `/view` is used without a filepath argument.
     ViewUsage,
     /// `/guide` menu header: "📖 AtomCode Guide — type /guide <question>"

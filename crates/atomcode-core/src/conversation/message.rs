@@ -136,6 +136,72 @@ impl Message {
         }
     }
 
+    /// Render this message as a Markdown block for `/export`.
+    ///
+    /// Returns the empty string when there is nothing to render, so the
+    /// caller (`Session::to_markdown`) can skip it and avoid stray `---`
+    /// dividers. Inlined `ToolResult` output is rendered in full; a
+    /// `ToolResultRef` is rendered as its summary with a size note, because
+    /// the full output lives in the on-disk result store that a pure render
+    /// has no handle to.
+    pub fn to_markdown_block(&self) -> String {
+        let mut out = String::new();
+        match &self.content {
+            MessageContent::Text(text) => {
+                out.push_str(&format!("## {}\n\n{}\n", role_heading(&self.role), text));
+            }
+            MessageContent::MultiPart { text, images } => {
+                out.push_str(&format!("## {}\n\n", role_heading(&self.role)));
+                if let Some(t) = text.as_deref().filter(|t| !t.is_empty()) {
+                    out.push_str(t);
+                    out.push('\n');
+                }
+                if !images.is_empty() {
+                    out.push_str(&format!("\n_[{} image(s) attached]_\n", images.len()));
+                }
+            }
+            MessageContent::AssistantWithToolCalls {
+                text,
+                tool_calls,
+                reasoning_content,
+                thinking_blocks,
+            } => {
+                out.push_str("## Assistant\n\n");
+                if let Some(t) = text.as_deref().filter(|t| !t.is_empty()) {
+                    out.push_str(t);
+                    out.push_str("\n\n");
+                }
+                for tb in thinking_blocks {
+                    if !tb.text.is_empty() {
+                        out.push_str("_Thinking:_\n");
+                        out.push_str(&tb.text);
+                        out.push_str("\n\n");
+                    }
+                }
+                if let Some(r) = reasoning_content.as_deref().filter(|r| !r.is_empty()) {
+                    out.push_str("_Reasoning:_\n");
+                    out.push_str(r);
+                    out.push_str("\n\n");
+                }
+                for tc in tool_calls {
+                    out.push_str(&fmt_tool_call(tc));
+                }
+            }
+            MessageContent::ToolResult(r) => {
+                let label = if r.success { "Output" } else { "Error" };
+                out.push_str(&format!("**{}:**\n```\n{}\n```\n", label, r.output));
+            }
+            MessageContent::ToolResultRef(r) => {
+                let label = if r.success { "Output" } else { "Error" };
+                out.push_str(&format!(
+                    "**{} (summary — full output cached on disk, {} bytes):**\n{}\n",
+                    label, r.byte_size, r.summary
+                ));
+            }
+        }
+        out
+    }
+
     /// Rough token estimate: bytes / 4 with a per-message overhead.
     ///
     /// Note on accuracy: this is a coarse approximation regardless of language.
@@ -361,10 +427,164 @@ fn compress_file_to_skeleton(output: &str) -> String {
     result
 }
 
+/// Map a [`Role`] to its `## ` heading text for `/export`.
+fn role_heading(role: &Role) -> &'static str {
+    match role {
+        Role::User => "User",
+        Role::Assistant => "Assistant",
+        Role::Tool => "Tool",
+        Role::System => "System",
+    }
+}
+
+/// Render a tool call as Markdown: name + pretty-printed input JSON.
+fn fmt_tool_call(tc: &ToolCall) -> String {
+    format!(
+        "**Tool: {}**\n**Input:**\n```json\n{}\n```\n",
+        tc.name,
+        pretty_json(&tc.arguments)
+    )
+}
+
+/// Pretty-print a JSON string; fall back to the raw string when it isn't
+/// valid JSON. Tool arguments are normally a JSON object, but defensiveness
+/// beats a panic on malformed input.
+fn pretty_json(raw: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+        .unwrap_or_else(|| raw.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool::ToolResult;
+    use crate::tool::result_store::ToolResultRef;
+    use crate::tool::{ToolCall, ToolResult};
+
+    // ── /export (to_markdown_block) tests ─────────────────────────────────
+
+    #[test]
+    fn to_markdown_block_renders_user_and_assistant_text() {
+        let user = Message::new(Role::User, "Hello");
+        let asst = Message::new(Role::Assistant, "Hi there");
+        assert_eq!(user.to_markdown_block(), "## User\n\nHello\n");
+        assert_eq!(asst.to_markdown_block(), "## Assistant\n\nHi there\n");
+    }
+
+    #[test]
+    fn to_markdown_block_renders_tool_call_with_pretty_input() {
+        let msg = Message {
+            role: Role::Assistant,
+            content: MessageContent::AssistantWithToolCalls {
+                text: Some("Running it".to_string()),
+                tool_calls: vec![ToolCall {
+                    id: "c1".to_string(),
+                    name: "bash".to_string(),
+                    arguments: r#"{"cmd":"ls -la"}"#.to_string(),
+                }],
+                reasoning_content: None,
+                thinking_blocks: vec![],
+            },
+            synthetic: false,
+        };
+        let md = msg.to_markdown_block();
+        assert!(md.contains("## Assistant\n\nRunning it"), "md={md}");
+        assert!(md.contains("**Tool: bash**"), "md={md}");
+        // pretty_json reformats the compact args object
+        assert!(md.contains("\"cmd\": \"ls -la\""), "md={md}");
+    }
+
+    #[test]
+    fn to_markdown_block_renders_thinking_and_reasoning() {
+        let msg = Message {
+            role: Role::Assistant,
+            content: MessageContent::AssistantWithToolCalls {
+                text: Some("answer".to_string()),
+                tool_calls: vec![],
+                reasoning_content: Some("step by step".to_string()),
+                thinking_blocks: vec![ThinkingBlock {
+                    text: "let me think".to_string(),
+                    signature: "sig".to_string(),
+                }],
+            },
+            synthetic: false,
+        };
+        let md = msg.to_markdown_block();
+        assert!(md.contains("_Thinking:_\nlet me think"), "md={md}");
+        assert!(md.contains("_Reasoning:_\nstep by step"), "md={md}");
+    }
+
+    #[test]
+    fn to_markdown_block_renders_inlined_and_ref_tool_results() {
+        let full = Message {
+            role: Role::Tool,
+            content: MessageContent::ToolResult(ToolResult {
+                call_id: "c1".to_string(),
+                output: "file_a\nfile_b".to_string(),
+                success: true,
+            }),
+            synthetic: false,
+        };
+        let md = full.to_markdown_block();
+        assert!(md.contains("**Output:**"), "md={md}");
+        assert!(md.contains("file_a\nfile_b"), "md={md}");
+
+        let refr = Message {
+            role: Role::Tool,
+            content: MessageContent::ToolResultRef(ToolResultRef {
+                call_id: "c2".to_string(),
+                hash: "deadbeef".to_string(),
+                summary: "42 lines changed".to_string(),
+                byte_size: 4096,
+                success: true,
+            }),
+            synthetic: false,
+        };
+        let md_ref = refr.to_markdown_block();
+        assert!(md_ref.contains("42 lines changed"), "md={md_ref}");
+        assert!(md_ref.contains("cached on disk"), "md={md_ref}");
+        assert!(md_ref.contains("4096 bytes"), "md={md_ref}");
+    }
+
+    #[test]
+    fn to_markdown_block_labels_failed_tool_result_as_error() {
+        let msg = Message {
+            role: Role::Tool,
+            content: MessageContent::ToolResult(ToolResult {
+                call_id: "c1".to_string(),
+                output: "boom".to_string(),
+                success: false,
+            }),
+            synthetic: false,
+        };
+        assert!(msg.to_markdown_block().contains("**Error:**"));
+    }
+
+    #[test]
+    fn to_markdown_block_renders_multipart_image_count() {
+        let msg = Message {
+            role: Role::User,
+            content: MessageContent::MultiPart {
+                text: Some("describe these".to_string()),
+                images: vec![
+                    ImagePart {
+                        media_type: "image/png".to_string(),
+                        data: "AAAA".to_string(),
+                    },
+                    ImagePart {
+                        media_type: "image/png".to_string(),
+                        data: "BBBB".to_string(),
+                    },
+                ],
+            },
+            synthetic: false,
+        };
+        let md = msg.to_markdown_block();
+        assert!(md.contains("## User"), "md={md}");
+        assert!(md.contains("describe these"), "md={md}");
+        assert!(md.contains("_[2 image(s) attached]_"), "md={md}");
+    }
 
     fn tool_result_msg(output: &str) -> Message {
         Message {

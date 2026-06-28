@@ -224,6 +224,52 @@ impl Session {
     pub fn short_id(&self) -> &str {
         &self.id.0[..8]
     }
+
+    /// Render the whole conversation as a Markdown transcript for `/export`.
+    ///
+    /// Header (title + session id + created/updated timestamps) followed by
+    /// each surviving message rendered via [`Message::to_markdown_block`],
+    /// separated by `---` rules. `System` messages and `synthetic`
+    /// (agent-authored) user injections are skipped — they are plumbing,
+    /// not conversation a human wants to read back.
+    pub fn to_markdown(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("# {}\n\n", self.name));
+        out.push_str(&format!("**Session ID:** {}\n", self.id.as_str()));
+        out.push_str(&format!(
+            "**Created:** {}\n",
+            fmt_timestamp(self.created_at)
+        ));
+        out.push_str(&format!(
+            "**Updated:** {}\n",
+            fmt_timestamp(self.updated_at)
+        ));
+        out.push_str("\n---\n\n");
+
+        let mut first = true;
+        for m in &self.messages {
+            if matches!(m.role, Role::System) || m.synthetic {
+                continue;
+            }
+            let block = m.to_markdown_block();
+            if block.is_empty() {
+                continue;
+            }
+            if !first {
+                out.push_str("\n---\n\n");
+            }
+            first = false;
+            out.push_str(&block);
+        }
+        out
+    }
+
+    /// Render the session as pretty-printed JSON — the native persisted
+    /// shape, faithful for programmatic consumption. Round-trips through
+    /// `serde_json::from_str::<Session>` unchanged.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".to_string())
+    }
 }
 
 fn should_auto_name_session(name: &str) -> bool {
@@ -509,9 +555,69 @@ fn format_timestamp(ts: u64) -> String {
     dt.format("%Y%m%d-%H%M%S").to_string()
 }
 
+/// Format a UNIX timestamp (seconds) as a readable UTC string for the
+/// `/export` header. Falls back to the raw integer when the value is
+/// outside chrono's representable range.
+fn fmt_timestamp(ts: u64) -> String {
+    use chrono::{TimeZone, Utc};
+    Utc.timestamp_opt(ts as i64, 0)
+        .single()
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .unwrap_or_else(|| ts.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── /export tests ────────────────────────────────────────────────────
+
+    #[test]
+    fn to_markdown_header_contains_metadata() {
+        let s = Session::new(PathBuf::from("/tmp/x"));
+        let md = s.to_markdown();
+        assert!(md.starts_with("# "), "md={md}");
+        assert!(md.contains("**Session ID:** "), "md={md}");
+        assert!(md.contains("**Created:** "), "md={md}");
+        assert!(md.contains("**Updated:** "), "md={md}");
+    }
+
+    #[test]
+    fn to_markdown_skips_system_and_synthetic_messages() {
+        let mut s = Session::new(PathBuf::from("/tmp/x"));
+        s.messages.push(Message::new(Role::System, "system prompt"));
+        s.messages
+            .push(Message::synthetic_user("[Context was compressed]"));
+        s.messages.push(Message::new(Role::User, "real question"));
+        s.messages.push(Message::new(Role::Assistant, "real answer"));
+        let md = s.to_markdown();
+        assert!(!md.contains("system prompt"), "md={md}");
+        assert!(!md.contains("Context was compressed"), "md={md}");
+        assert!(md.contains("## User\n\nreal question"), "md={md}");
+        assert!(md.contains("## Assistant\n\nreal answer"), "md={md}");
+    }
+
+    #[test]
+    fn to_markdown_separates_messages_with_rules() {
+        let mut s = Session::new(PathBuf::from("/tmp/x"));
+        s.messages.push(Message::new(Role::User, "q1"));
+        s.messages.push(Message::new(Role::Assistant, "a1"));
+        let md = s.to_markdown();
+        // one divider after the header block, one between the two messages
+        assert_eq!(md.matches("\n---\n").count(), 2, "md={md}");
+    }
+
+    #[test]
+    fn to_json_round_trips_through_serde() {
+        let mut s = Session::new(PathBuf::from("/tmp/x"));
+        s.messages.push(Message::new(Role::User, "hi"));
+        let json = s.to_json();
+        let back: Session =
+            serde_json::from_str(&json).expect("session JSON must round-trip");
+        assert_eq!(back.id, s.id);
+        assert_eq!(back.messages.len(), 1);
+        assert_eq!(back.messages[0].text(), Some("hi"));
+    }
 
     #[test]
     fn test_session_id_is_unique() {
