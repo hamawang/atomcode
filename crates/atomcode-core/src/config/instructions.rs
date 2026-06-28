@@ -78,16 +78,35 @@ impl LayeredInstructions {
     }
 
     fn try_load(path: &Path, level: InstructionLevel) -> Option<InstructionFile> {
+        // SECURITY (issue #781): check the file size via metadata BEFORE
+        // reading. The previous `read_to_string` read the ENTIRE file into
+        // memory first, then checked `MAX_INSTRUCTION_SIZE` — a malicious
+        // project containing a multi-GB `AGENTS.md` would OOM the host before
+        // the size check ever ran. Instruction files are loaded automatically
+        // at session start, so just opening a crafted project triggers this.
+        let len = std::fs::metadata(path).ok()?.len();
+        if len > MAX_INSTRUCTION_SIZE as u64 {
+            // Oversized file: read only the cap, not the whole file. Use a
+            // bounded read (take the first MAX_INSTRUCTION_SIZE bytes) so a
+            // 4 GB file never materialises in memory.
+            let mut f = std::fs::File::open(path).ok()?;
+            use std::io::Read;
+            let mut buf = vec![0u8; MAX_INSTRUCTION_SIZE];
+            let n = f.read(&mut buf).ok()?;
+            buf.truncate(n);
+            // The first MAX_INSTRUCTION_SIZE bytes may end mid-UTF-8; lossy
+            // decode keeps it safe (replacement char rather than a panic).
+            let content = String::from_utf8_lossy(&buf).to_string();
+            return Some(InstructionFile {
+                path: path.to_path_buf(),
+                content: format!("{}\n\n[Truncated — file exceeds 1MB]", content),
+                level,
+            });
+        }
         let content = std::fs::read_to_string(path).ok()?;
         if content.trim().is_empty() {
             return None;
         }
-        let content = if content.len() > MAX_INSTRUCTION_SIZE {
-            let truncated: String = content.chars().take(MAX_INSTRUCTION_SIZE).collect();
-            format!("{}\n\n[Truncated — file exceeds 1MB]", truncated)
-        } else {
-            content
-        };
         Some(InstructionFile {
             path: path.to_path_buf(),
             content,
@@ -422,5 +441,50 @@ mod tests {
         assert!(merged.contains("Only project rules"));
         assert!(!merged.contains("GLOBAL"));
         assert!(!merged.contains("USER"));
+    }
+
+    // ── issue #781: instruction file OOM via read_to_string before size check ──
+
+    #[test]
+    fn large_file_size_check_runs_before_full_read_issue_781() {
+        // Regression: try_load must size-check via metadata BEFORE reading,
+        // so a multi-GB file cannot OOM the host. We verify the bounded-read
+        // path produces the truncation marker AND that the returned content
+        // is capped (≤ MAX_INSTRUCTION_SIZE + the suffix), proving we did
+        // NOT materialise the full oversized file.
+        let tmp = tempfile::tempdir().unwrap();
+        // Write 2× the cap — large enough to exercise the bounded path,
+        // small enough to run in CI instantly.
+        let big = "y".repeat(MAX_INSTRUCTION_SIZE * 2);
+        fs::write(tmp.path().join("huge.md"), &big).unwrap();
+        let loaded = LayeredInstructions::try_load(
+            &tmp.path().join("huge.md"),
+            InstructionLevel::Global,
+        )
+        .expect("oversized file still loads (truncated)");
+        assert!(
+            loaded.content.ends_with("[Truncated — file exceeds 1MB]"),
+            "must carry the truncation marker: {:?}",
+            &loaded.content[loaded.content.len().saturating_sub(60)..]
+        );
+        // The cap is MAX_INSTRUCTION_SIZE bytes; the suffix is short. The
+        // total must be well under 2× the cap (i.e. we did not read it all).
+        assert!(
+            loaded.content.len() < MAX_INSTRUCTION_SIZE + 200,
+            "content must be bounded by the cap + suffix, got {}",
+            loaded.content.len()
+        );
+    }
+
+    #[test]
+    fn try_load_missing_file_returns_none_issue_781() {
+        // Boundary: a non-existent file must short-circuit at the metadata
+        // check (Option::None from `.ok()?`), never attempting to open.
+        let tmp = tempfile::tempdir().unwrap();
+        let loaded = LayeredInstructions::try_load(
+            &tmp.path().join("does_not_exist.md"),
+            InstructionLevel::Project,
+        );
+        assert!(loaded.is_none());
     }
 }

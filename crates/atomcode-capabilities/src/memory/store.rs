@@ -38,15 +38,14 @@ impl MemoryStore {
         let content = match fs::metadata(&self.path) {
             Ok(meta) => {
                 if meta.len() > MAX_MEMORY_FILE_SIZE {
-                    let bytes = fs::read(&self.path).unwrap_or_default();
-                    let start = bytes.len().saturating_sub(MAX_MEMORY_FILE_SIZE as usize);
-                    // Scan forward to the next newline to avoid splitting UTF-8 chars
-                    let safe_start = bytes[start..]
-                        .iter()
-                        .position(|&b| b == b'\n')
-                        .map(|pos| start + pos + 1)
-                        .unwrap_or(start);
-                    String::from_utf8_lossy(&bytes[safe_start..]).to_string()
+                    // SECURITY (issue #782): read ONLY the last ~64 KiB,
+                    // not the whole file. The previous `fs::read` materialised
+                    // the entire file into memory and then sliced the tail —
+                    // a multi-GB memory file would OOM before the slice ran.
+                    // Seek to near the end, read a bounded buffer, then find
+                    // the next newline so we start on a line boundary (and
+                    // don't split a UTF-8 char).
+                    Self::read_tail_bounded(&self.path, MAX_MEMORY_FILE_SIZE)
                 } else {
                     fs::read_to_string(&self.path).unwrap_or_default()
                 }
@@ -58,6 +57,42 @@ impl MemoryStore {
             .filter_map(|line| line.trim().strip_prefix("- ").map(str::to_string))
             .collect()
     }
+
+    /// Read the last `cap` bytes of `path` WITHOUT materialising the whole file.
+    ///
+    /// Seeks to `len - cap` (clamped to 0), reads up to `cap` bytes, then advances
+    /// to the next newline so the returned string starts on a line boundary and
+    /// never mid-UTF-8. Returns an empty string on any IO error (mirrors the
+    /// previous `unwrap_or_default()` semantics). See issue #782.
+    fn read_tail_bounded(path: &Path, cap: u64) -> String {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(_) => return String::new(),
+        };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len == 0 {
+            return String::new();
+        }
+        let start = len.saturating_sub(cap);
+        if f.seek(SeekFrom::Start(start)).is_err() {
+            return String::new();
+        }
+        let to_read = (len - start) as usize;
+        let mut buf = vec![0u8; to_read];
+        // read_exact fails on a short read, but a partial read is still usable
+        // — fall back to whatever we got.
+        if f.read_exact(&mut buf).is_err() {
+            let _ = f.read(&mut buf);
+        }
+        // Advance to the next newline so we start on a line boundary. If the
+        // seek landed exactly on a newline (or at EOF), keep everything.
+        let safe_start = buf
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|pos| pos + 1)
+            .unwrap_or(0);
+        String::from_utf8_lossy(&buf[safe_start..]).to_string()
 
     pub fn append(&self, content: &str) -> io::Result<()> {
         if let Some(parent) = self.path.parent() {
@@ -226,5 +261,60 @@ mod tests {
         let result = MemoryStore::merged_for_prompt(&store, &empty, "p");
         assert!(result.contains("[...truncated"));
         assert!(result.chars().count() < 5000);
+    }
+
+    // ── issue #782: oversized memory file must not OOM ──
+
+    #[test]
+    fn load_oversized_file_reads_only_tail_issue_782() {
+        // Regression: a memory file larger than MAX_MEMORY_FILE_SIZE must
+        // load WITHOUT materialising the whole file. The previous `fs::read`
+        // read the entire file then sliced the tail; a multi-GB file would
+        // OOM before the slice ran. The fix seeks to len-cap and reads only
+        // the last ~64 KiB.
+        //
+        // We write 4× the cap of `- line\n` entries. The load must return
+        // ONLY the entries that fit in the last ~64 KiB (the tail), not all
+        // of them — proving we did not read the whole file into the result.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.md");
+        // Each entry is "- lineNNNN\n" (~12 bytes). 4× cap / 12 ≈ 21,845 entries.
+        let cap = MAX_MEMORY_FILE_SIZE as usize;
+        let mut content = String::with_capacity(cap * 4);
+        let total_entries = (cap * 4) / 12;
+        for i in 0..total_entries {
+            // Use cargo's line — Rust evaluates format!.
+            content.push_str(&format!("- line{i:05}\n"));
+        }
+        fs::write(&path, &content).unwrap();
+        let store = MemoryStore::new(path);
+        let entries = store.load();
+        // Must NOT load all total_entries — only the tail (~cap/12 ≈ 5,461).
+        assert!(
+            entries.len() < total_entries,
+            "load must return only the tail, not the whole file: got {} of {}",
+            entries.len(),
+            total_entries
+        );
+        // The tail must contain the LAST entry (line{total-1}), proving we
+        // read the end of the file, not the start.
+        let last = format!("line{:05}", total_entries - 1);
+        assert!(
+            entries.iter().any(|e| e.contains(&last)),
+            "tail must contain the last entry {last}; got first={:?} last={:?}",
+            entries.first(),
+            entries.last()
+        );
+    }
+
+    #[test]
+    fn load_normal_file_unchanged_issue_782() {
+        // Boundary: a file under the cap must load exactly as before
+        // (read_to_string path, no seek).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mem.md");
+        fs::write(&path, "- a\n- b\n- c\n").unwrap();
+        let store = MemoryStore::new(path);
+        assert_eq!(store.load(), vec!["a", "b", "c"]);
     }
 }
