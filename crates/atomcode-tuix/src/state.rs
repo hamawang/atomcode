@@ -197,10 +197,11 @@ pub struct UiState {
     /// total wall-clock duration in the TurnComplete event payload.
     pub turn_started_at: Option<std::time::Instant>,
     /// When the current phase began. Reset on every phase transition
-    /// (on_submit, on_thinking, on_tool_call_streaming,
-    /// on_tool_call_started) so the spinner shows time spent on the
-    /// CURRENT operation — `Pondering… 12s`, `Running ReadFile… 4s`
-    /// — instead of accumulating over the whole turn. Cleared on
+    /// (on_submit, on_thinking, on_tool_call_started) so the spinner shows
+    /// time spent on the CURRENT operation — `Pondering… 12s`, `Running ReadFile… 4s`
+    /// — instead of accumulating over the whole turn.
+    /// NOTE: on_tool_call_streaming deliberately does NOT reset this timer
+    /// so "Preparing … Xs" shows cumulative wait time (see #7).
     /// turn-complete / turn-cancelled / error so the idle spinner
     /// (rare) doesn't tick a stale duration.
     pub phase_started_at: Option<std::time::Instant>,
@@ -638,7 +639,10 @@ impl UiState {
 
     pub fn on_tool_call_streaming(&mut self, name: &str) {
         self.spinner_label = format!("Preparing {}", name);
-        if self.active_tool_batches.is_empty() {
+        // Only start the phase clock on the first tool call of a turn; do NOT
+        // reset it on every sequential tool so the "Preparing …  Xs" timer
+        // shows cumulative wait time instead of jumping 0→N→0 (fixes #7).
+        if self.active_tool_batches.is_empty() && self.phase_started_at.is_none() {
             self.phase_started_at = Some(std::time::Instant::now());
         }
     }
