@@ -20,8 +20,7 @@ pub(crate) mod live_sync;
 pub(crate) mod monitor;
 pub(crate) mod oauth_poll;
 pub(crate) mod usage_monitor;
-use commands::execute_slash_command;
-use commands::attach_live_session;
+use commands::{attach_live_session, dispatch_undo, execute_slash_command, format_rate_limited_line};
 pub use commands::{perform_session_rename, validate_session_name, MAX_SESSION_NAME_LEN};
 
 use std::collections::VecDeque;
@@ -1626,6 +1625,46 @@ mod buffer_tests {
     use super::*;
 
     #[test]
+    fn second_esc_within_window_triggers_undo() {
+        let first = std::time::Instant::now();
+        let second = first + DOUBLE_ESC_UNDO_WINDOW;
+        assert!(second_esc_triggers_undo(Some(first), second));
+    }
+
+    #[test]
+    fn second_esc_after_window_does_not_trigger_undo() {
+        let first = std::time::Instant::now();
+        let second = first + DOUBLE_ESC_UNDO_WINDOW + Duration::from_millis(1);
+        assert!(!second_esc_triggers_undo(Some(first), second));
+        assert!(!second_esc_triggers_undo(None, second));
+    }
+
+    #[test]
+    fn first_empty_bare_esc_is_consumed_and_arms_undo() {
+        let now = std::time::Instant::now();
+        let mut pending = None;
+
+        assert_eq!(
+            intercept_empty_bare_esc(&mut pending, now),
+            EmptyEscIntercept::Consumed
+        );
+        assert_eq!(pending, Some(now));
+    }
+
+    #[test]
+    fn second_empty_bare_esc_triggers_undo_and_clears_pending() {
+        let first = std::time::Instant::now();
+        let second = first + DOUBLE_ESC_UNDO_WINDOW;
+        let mut pending = Some(first);
+
+        assert_eq!(
+            intercept_empty_bare_esc(&mut pending, second),
+            EmptyEscIntercept::TriggerUndo
+        );
+        assert_eq!(pending, None);
+    }
+
+    #[test]
     fn spinner_label_surfaces_network_stall_hint_then_clears_on_activity() {
         // End-to-end on the REAL spinner renderer: a model stream silent past the
         // threshold must put the localized "network may be down · esc" hint into the
@@ -1674,6 +1713,38 @@ mod buffer_tests {
     fn expand_pastes_is_noop_without_placeholders() {
         let b = Buffer::new();
         assert_eq!(b.expand_pastes("plain text"), "plain text");
+    }
+
+    /// The conversation scrollback echoes the SAME expanded text the agent
+    /// receives (`expand_pastes` output) — the full pasted body, never the
+    /// `[Pasted #N …]` placeholder — while the input box and Up-arrow history
+    /// keep the folded form. Regression guard for "对话框里还显示
+    /// [Pasted #1 +N lines]"; documents the asymmetry both submit-echo sites
+    /// rely on (they render `expanded.clone()`, history stores folded `line`).
+    #[test]
+    fn conversation_echo_uses_expanded_payload_not_placeholder() {
+        let mut b = Buffer::new();
+        let body = "line of pasted code\n".repeat(11);
+        b.insert_paste(body.clone());
+
+        // Input box + Up-arrow history: folded placeholder.
+        let folded = b.text.clone();
+        assert!(
+            folded.contains("[Pasted #1 +11 lines]"),
+            "input/history must keep the compact placeholder: {folded:?}"
+        );
+
+        // Agent payload AND conversation echo: fully expanded (no placeholder).
+        let expanded = b.expand_pastes(&folded);
+        assert!(expanded.contains(&body), "echo/payload must carry the full body");
+        assert!(
+            !expanded.contains("[Pasted #"),
+            "no placeholder may survive in the echo/payload: {expanded:?}"
+        );
+        assert_ne!(
+            expanded, folded,
+            "echo (expanded) and input/history (folded) must differ for a folded paste"
+        );
     }
 
     #[test]
@@ -3297,6 +3368,9 @@ pub struct App {
     /// Requires a second press within `CTRL_C_EXIT_WINDOW` to actually
     /// exit — protects against accidental single-tap exits.
     pub exit_pending: Option<std::time::Instant>,
+    /// Timestamp of the first bare Esc press on an empty idle buffer.
+    /// A second Esc within `DOUBLE_ESC_UNDO_WINDOW` triggers `/undo`.
+    pub esc_undo_pending: Option<std::time::Instant>,
     /// Set by `/fixissue <url>` while the agent is resolving that issue.
     /// On `TurnComplete` the text buffered in `fixissue_buffer` is posted
     /// back as an issue comment + the `fixed` label is applied. Cleared
@@ -3323,6 +3397,30 @@ pub struct App {
 
 /// How long the "press Ctrl+C again to exit" confirmation stays armed.
 const CTRL_C_EXIT_WINDOW: Duration = Duration::from_secs(2);
+const DOUBLE_ESC_UNDO_WINDOW: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmptyEscIntercept {
+    Consumed,
+    TriggerUndo,
+}
+
+fn second_esc_triggers_undo(pending: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    pending.is_some_and(|t| now.duration_since(t) <= DOUBLE_ESC_UNDO_WINDOW)
+}
+
+fn intercept_empty_bare_esc(
+    pending: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> EmptyEscIntercept {
+    if second_esc_triggers_undo(*pending, now) {
+        *pending = None;
+        EmptyEscIntercept::TriggerUndo
+    } else {
+        *pending = Some(now);
+        EmptyEscIntercept::Consumed
+    }
+}
 
 /// Grace period after a quit request before the force-exit watchdog fires. The
 /// graceful path (engine teardown closes `cmd_tx`) normally completes in well
@@ -3342,6 +3440,7 @@ impl App {
             think: ThinkStripper::new(),
             pending_tools: std::collections::HashMap::new(),
             exit_pending: None,
+            esc_undo_pending: None,
             fixissue_pending: None,
             fixissue_buffer: String::new(),
             setup_pending: false,
@@ -5949,6 +6048,34 @@ fn handle_idle_key(
         return Ok(());
     }
 
+    if code == KeyCode::Esc
+        && modifiers.is_empty()
+        && menu_items.is_none()
+        && app.buf.text.is_empty()
+    {
+        match intercept_empty_bare_esc(&mut app.esc_undo_pending, std::time::Instant::now()) {
+            EmptyEscIntercept::Consumed => {
+                app.exit_pending = None;
+                // Surface the second-press affordance, mirroring the
+                // "press Ctrl+C again to exit" hint — otherwise the first
+                // Esc is silently swallowed and the undo gesture is
+                // undiscoverable (and a reflexive double-tap surprises).
+                renderer.render(UiLine::CommandOutput(
+                    crate::i18n::t(crate::i18n::Msg::EscAgainToUndo).into_owned(),
+                ));
+                renderer.flush();
+                redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                return Ok(());
+            }
+            EmptyEscIntercept::TriggerUndo => {
+                app.exit_pending = None;
+                dispatch_undo("", &app.state, ctx, renderer);
+                redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                return Ok(());
+            }
+        }
+    }
+
     // Ctrl+V: try clipboard image first, fall back to text paste.
     if code == KeyCode::Char('v') && modifiers.contains(crossterm::event::KeyModifiers::CONTROL) {
         if let Some((img, hash)) = try_paste_clipboard_image() {
@@ -6059,6 +6186,9 @@ fn handle_idle_key(
     // across arbitrary edits, defeating the point of a short time window.
     if !matches!(result, BufferResult::Exit) {
         app.exit_pending = None;
+    }
+    if code != KeyCode::Esc || !modifiers.is_empty() || !app.buf.text.is_empty() {
+        app.esc_undo_pending = None;
     }
     match result {
         BufferResult::NoOp => {}
@@ -6324,8 +6454,15 @@ fn handle_idle_key(
                     &mut kept_markers,
                 );
                 if ctx.sync_session.is_none() {
+                    // Echo the EXACT text the agent receives (`expanded`): the
+                    // full pasted body with `[Pasted #N …]` placeholders expanded
+                    // and typed image paths already rewritten to `[Image #N]`
+                    // markers — never the opaque placeholder. The input box and
+                    // Up-arrow history below stay folded (compact `line`). Sync
+                    // mode echoes via AgentEvent::UserEcho, so this branch is the
+                    // local-TUI path only.
                     renderer.render(UiLine::UserWithAttachments {
-                        text: line.clone(),
+                        text: expanded.clone(),
                         attachments: kept_markers.clone(),
                     });
                 }
@@ -7029,8 +7166,12 @@ fn handle_streaming_key(
                 }
             }
             if ctx.sync_session.is_none() {
+                // Same as the idle submit path: echo the EXACT text queued for
+                // the agent (`expanded`) — the full pasted body, no
+                // `[Pasted #N …]` placeholder — while history keeps the folded
+                // `line` for compact Up-arrow recall.
                 renderer.render(UiLine::UserWithAttachments {
-                    text: line.clone(),
+                    text: expanded.clone(),
                     attachments: q_markers.clone(),
                 });
             }
@@ -9200,6 +9341,17 @@ fn handle_agent_event(
                 crate::tuix_trace!("TUI", "SessionSwitched: attaching LiveSession ptr={:#x}", std::sync::Arc::as_ptr(&session) as usize);
                 attach_live_session(ctx, renderer, session, false);
             }
+        }
+        AgentEvent::RateLimited { reset_at_display, reset_label, secs_until_reset } => {
+            // Non-error pause line: dim/plain body row, never red.
+            // WaitAndRetry (empty reset_at_display, small secs): "⏳ 限流，Ns 后自动继续…"
+            // Pause (reset_at_display non-empty, >2 min): "⏸ 5小时窗口已用尽，约 HH:MM 恢复…"
+            // UiLine::Warning is the closest advisory (non-red) body variant available.
+            // CompactionMark has dash-rule semantics; CommandOutput has no visual emphasis.
+            // Warning (yellow, non-bold for rate-limit) signals a notable but non-fatal pause.
+            let line = format_rate_limited_line(&reset_at_display, &reset_label, secs_until_reset);
+            renderer.render(UiLine::Warning(line));
+            renderer.flush();
         }
     }
 }

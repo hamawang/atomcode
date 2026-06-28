@@ -196,6 +196,7 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
 
   ── 会话 ──
     Ctrl+C                           取消当前轮 / 关闭弹层
+    Esc Esc                          撤销上一轮
     Ctrl+D                           退出 atomcode
     Ctrl+L                           清屏
     Ctrl+O                           切换工具实时输出
@@ -962,6 +963,7 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
             "[warning] 正在以管理员权限运行 — 模型可能可以访问系统文件。".into(),
 
         Msg::CtrlCAgainToExit => "  （再次按 Ctrl+C 退出）\n".into(),
+        Msg::EscAgainToUndo => "  （再次按 Esc 撤销上一轮）\n".into(),
         Msg::HintMultiLineInput =>
             "  \u{24d8} 多行输入：在行尾加 `\\` 再按 Enter。\n    \
             所有终端均可用。（Shift / Alt / Ctrl + Enter 在部分终端也支持，\n    \
@@ -1084,7 +1086,7 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
                 "provider base_url「{base_url}」是 AtomGit 网关，当前构建无法对其鉴权。请使用官方版本，\
                  或将该 provider 指向带 api_key 的标准 OpenAI 兼容端点。"
             ).into(),
-        Msg::StreamStalled => "响应较慢 · esc 取消".into(),
+        Msg::StreamStalled => "按 esc 可取消".into(),
         Msg::ConhostScrollHint =>
             "提示：当前为经典 Windows 控制台，任务执行中无法上滚查看历史（任务结束后即可正常滚动）。\
              如需在执行过程中滚动，建议改用 \x1b[1;96mWindows Terminal\x1b[0m。"

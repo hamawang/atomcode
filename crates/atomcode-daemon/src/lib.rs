@@ -1925,6 +1925,14 @@ pub enum ChatEvent {
     /// `Error` so clients render a muted notice instead of a red error.
     #[serde(rename = "warning")]
     Warning { message: String },
+    /// Rate-limit hit: provider has throttled requests. Carries display-ready reset
+    /// time and label so the client can render a countdown notice.
+    #[serde(rename = "rate_limited")]
+    RateLimited {
+        reset_at_display: String,
+        reset_label: String,
+        secs_until_reset: Option<u64>,
+    },
 }
 
 /// Artifact detector for code blocks and HTML in streaming text
@@ -2910,6 +2918,17 @@ async fn process_chat_request(
                     reason,
                     call_id: call.id,
                     arguments: call.arguments,
+                });
+            }
+            TurnEvent::RateLimited {
+                reset_at_display,
+                reset_label,
+                secs_until_reset,
+            } => {
+                let _ = event_tx.send(ChatEvent::RateLimited {
+                    reset_at_display,
+                    reset_label,
+                    secs_until_reset,
                 });
             }
         }
@@ -4369,6 +4388,22 @@ mod tests {
         assert_eq!(
             json,
             r#"{"type":"warning","message":"conversation compacted"}"#
+        );
+    }
+
+    // 回归：限流事件必须作为独立的 `rate_limited` ChatEvent 下发（非 error/warning），
+    // 携带 reset_at_display/reset_label/secs_until_reset，供 webui 渲染倒计时提示。
+    #[test]
+    fn chat_rate_limited_serializes_as_its_own_type() {
+        let json = serde_json::to_string(&ChatEvent::RateLimited {
+            reset_at_display: "18:09".into(),
+            reset_label: "5h".into(),
+            secs_until_reset: Some(7200),
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"rate_limited","reset_at_display":"18:09","reset_label":"5h","secs_until_reset":7200}"#
         );
     }
 
