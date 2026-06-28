@@ -307,13 +307,13 @@ impl Tool for OpenFileTool {
                 // `^` itself must also be escaped as `^^` so cmd.exe does not
                 // interpret it as an escape prefix for the next character.
                 // Order matters: `"` → `""`, then `^` → `^^`, then `%` → `^%`.
-                let escaped = target_str
-                    .replace('"', "\"\"")
-                    .replace('^', "^^")
-                    .replace('%', "^%");
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;
+                    let escaped = target_str
+                        .replace('"', "\"\"")
+                        .replace('^', "^^")
+                        .replace('%', "^%");
                     let mut c = Command::new("cmd");
                     c.raw_arg(&format!("/c start \"\" \"{}\"", escaped));
                     c

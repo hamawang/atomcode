@@ -80,7 +80,7 @@ web = ["tools", "dep:reqwest", "dep:url", "tokio/net"]
 # wants no AtomGit egress skips it.
 atomgit = ["tools", "dep:reqwest"]
 # Code-intelligence tools (tree-sitter symbol extraction): list_symbols / read_symbol.
-# Opt-in (NOT default) — pulls 12 tree-sitter grammar crates (heavy C compilation).
+# Opt-in (NOT default) — pulls 16 tree-sitter grammar crates (heavy C compilation).
 codeintel = [
     "dep:tree-sitter", "dep:tree-sitter-rust", "dep:tree-sitter-python",
     "dep:tree-sitter-javascript", "dep:tree-sitter-typescript", "dep:tree-sitter-go",
