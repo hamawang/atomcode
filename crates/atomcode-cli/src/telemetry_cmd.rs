@@ -1,6 +1,7 @@
 //! `atomcode telemetry ...` subcommands.
 
 use anyhow::Result;
+use anyhow::Context;
 use atomcode_telemetry::{
     config::{resolve, ProcessEnv, TelemetryConfig},
     queue::Queue,
@@ -168,9 +169,16 @@ pub fn clear(atomcode_dir: &std::path::Path) -> Result<()> {
 }
 
 fn write_flag(cfg_path: &std::path::Path, enabled: bool) -> Result<()> {
+    // If the config file exists but cannot be read or parsed, REFUSE to
+    // write. The previous code fell back to an empty Document on
+    // read/parse failure and wrote it, destroying a corrupted but
+    // potentially recoverable config (#756). Surface the error so the
+    // user can back up the file before retrying.
     let mut doc = if cfg_path.exists() {
-        let s = std::fs::read_to_string(cfg_path)?;
-        s.parse::<toml_edit::DocumentMut>().unwrap_or_default()
+        let s = std::fs::read_to_string(cfg_path)
+            .with_context(|| format!("reading existing config {}", cfg_path.display()))?;
+        s.parse::<toml_edit::DocumentMut>
+            .with_context(|| format!("parsing existing config {} as TOML (refusing to overwrite a corrupted file — back it up first)", cfg_path.display()))?
     } else {
         toml_edit::DocumentMut::new()
     };
@@ -197,5 +205,84 @@ mod tests {
         let lines = collect_tail_lines(&qdir, 2).unwrap();
 
         assert_eq!(lines, vec!["three".to_string(), "four".to_string()]);
+    }
+
+    // Regression for #756: write_flag must NOT overwrite a corrupted config.
+    // Previously, read failure fell back to an empty Document and wiped the
+    // file. Now both read and parse failures surface an error and the file is
+    // preserved for recovery.
+    use std::io::Write;
+
+    #[test]
+    fn write_flag_refuses_to_overwrite_corrupted_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        // Write garbage that is NOT valid TOML.
+        std::fs::write(&cfg, "this is = = not valid toml = =").unwrap();
+        let err = write_flag(&cfg, true).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("refusing to overwrite") || msg.contains("parsing"),
+            "error must mention corruption refusal, got: {msg}"
+        );
+        // The original corrupted file must be PRESERVED byte-for-byte.
+        let preserved = std::fs::read_to_string(&cfg).unwrap();
+        assert_eq!(
+            preserved, "this is = = not valid toml = =",
+            "corrupted file must be preserved, not overwritten"
+        );
+    }
+
+    #[test]
+    fn write_flag_refuses_to_overwrite_unreadable_file() {
+        // On Unix, chmod 000 makes read fail. On Windows this test is a no-op
+        // (Windows ACLs differ), so we skip rather than fail there.
+        if cfg!(target_os = "windows") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(&cfg, "[telemetry]
+enabled = false
+").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&cfg).unwrap().permissions();
+        perms.set_mode(0o000);
+        std::fs::set_permissions(&cfg, perms).unwrap();
+        let _ = write_flag(&cfg, true);
+        // Restore perms so tempdir cleanup can remove the file.
+        let mut perms = std::fs::metadata(&cfg).unwrap().permissions();
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&cfg, perms).unwrap();
+        // Either way the file must NOT have been overwritten with empty config.
+        let preserved = std::fs::read_to_string(&cfg).unwrap();
+        assert_eq!(
+            preserved, "[telemetry]\nenabled = false\n",
+            "unreadable file must not be overwritten"
+        );
+    }
+
+    #[test]
+    fn write_flag_creates_new_file_when_absent() {
+        // Sanity: a non-existent config is a normal first-run case; write_flag
+        // must create it (this is NOT the corruption case).
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("nested").join("config.toml");
+        write_flag(&cfg, true).unwrap();
+        let s = std::fs::read_to_string(&cfg).unwrap();
+        assert!(s.contains("enabled = true"), "new file must have the flag, got: {s}");
+    }
+
+    #[test]
+    fn write_flag_updates_valid_existing_config() {
+        // Sanity: a valid existing config is updated in place.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(&cfg, "[telemetry]
+enabled = false
+").unwrap();
+        write_flag(&cfg, true).unwrap();
+        let s = std::fs::read_to_string(&cfg).unwrap();
+        assert!(s.contains("enabled = true"), "valid config must be updated, got: {s}");
     }
 }
