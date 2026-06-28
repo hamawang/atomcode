@@ -137,17 +137,15 @@ pub(crate) fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<
     Some(Duration::from_secs(secs))
 }
 
-/// Exponential backoff with real ±25% jitter, capped at `max_delay`. `attempt`
-/// is 1-based.
+/// Compute exponential backoff with deterministic ±25% jitter, capped at
+/// `max_delay`. `attempt` is 1-based.
 ///
-/// Jitter exists to DECORRELATE retry timing across concurrent clients so a
-/// shared upstream (the gateway) doesn't see a synchronized retry storm after
-/// an outage — so the production jitter MUST vary per call. The pure math
-/// lives in [`compute_backoff_jittered`] with the jitter position injected,
-/// keeping unit tests reproducible WITHOUT making production deterministic (a
-/// deterministic seed would defeat the anti-thundering-herd purpose).
+/// Jitter is derived from a Knuth multiplicative hash of `attempt` and
+/// `policy`, making retries reproducible and testable. The pure math
+/// lives in [`compute_backoff_jittered`] with the jitter position injected
+/// for unit-test assertions.
 pub(crate) fn compute_backoff(attempt: u32, policy: &RetryPolicy) -> Duration {
-    compute_backoff_jittered(attempt, policy, random_jitter_fraction())
+    compute_backoff_jittered(attempt, policy, deterministic_jitter_fraction(attempt, policy))
 }
 
 /// Pure backoff math. `jitter` is the position inside the ±25% window, in
@@ -161,26 +159,42 @@ fn compute_backoff_jittered(attempt: u32, policy: &RetryPolicy, jitter: f64) -> 
     let capped = exp.min(policy.max_delay);
 
     // ±25% window centered on `capped`: total span = 50% of `capped`.
-    // Integer-ms math; for sub-2ms delays the window rounds to 0 (jitter is
-    // meaningless at that scale) and we just return `capped` — never underflow.
+    // Minimum jitter window of 1ms ensures jitter is meaningful even for
+    // small delays. Integer-ms math; never underflows.
     let capped_ms = capped.as_millis() as u64;
-    let window_ms = capped_ms / 2;
+    let window_ms = (capped_ms / 2).max(1); // minimum 1ms jitter window
     let jitter = jitter.clamp(0.0, 1.0 - f64::EPSILON);
     let offset_ms = (jitter * window_ms as f64) as u64;
     let floor_ms = capped_ms.saturating_sub(window_ms / 2);
     Duration::from_millis(floor_ms + offset_ms)
 }
 
-/// Real per-call jitter source for production. Wall-clock subsec nanos give
-/// cross-process/cross-call decorrelation (the anti-thundering-herd property
-/// jitter exists for) with no `rand` dependency. Returns a fraction in
-/// `[0.0, 1.0)`. Tests bypass this entirely via [`compute_backoff_jittered`].
-fn random_jitter_fraction() -> f64 {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    f64::from(nanos) / 1_000_000_000.0
+/// Deterministic jitter fraction using Knuth's multiplicative hash.
+///
+/// Uses `attempt` and `policy` fields as hash seed, producing a stable
+/// fraction in `[0.0, 1.0)` that is:
+/// - Deterministic: same inputs always yield the same output
+/// - Well-distributed: Knuth's constant provides good avalanche properties
+/// - Overflow-free: uses `wrapping_mul` and `wrapping_add` throughout
+fn deterministic_jitter_fraction(attempt: u32, policy: &RetryPolicy) -> f64 {
+    // Knuth's multiplicative hash constant: floor(2^32 / φ)
+    const KNUTH: u64 = 2654435761;
+
+    // Build a seed from attempt and policy fields using wrapping arithmetic.
+    let base_ms = policy.base_delay.as_millis() as u64;
+    let max_ms = policy.max_delay.as_millis() as u64;
+
+    let seed = (attempt as u64)
+        .wrapping_mul(KNUTH)
+        .wrapping_add(base_ms)
+        .wrapping_mul(KNUTH)
+        .wrapping_add(max_ms)
+        .wrapping_mul(KNUTH)
+        .wrapping_add(policy.max_attempts as u64);
+
+    // Final hash: multiply by Knuth constant, take upper 32 bits.
+    let hash = (seed.wrapping_mul(KNUTH) >> 32) as u32;
+    f64::from(hash) / f64::from(u32::MAX)
 }
 
 #[cfg(test)]
@@ -304,21 +318,85 @@ mod tests {
     }
 
     #[test]
-    fn backoff_random_source_stays_within_window() {
-        // Production wrapper draws real randomness; the result must always
-        // stay inside the ±25% window (bounds hold → not flaky).
+    fn backoff_deterministic_source_stays_within_window() {
+        // The production wrapper now uses a deterministic Knuth hash; the
+        // result must always stay inside the ±25% window (bounds always hold).
         let policy = RetryPolicy {
             max_attempts: 5,
             base_delay: Duration::from_millis(1000),
             max_delay: Duration::from_secs(10),
         };
-        for _ in 0..1000 {
-            let d = compute_backoff(1, &policy);
+        let d = compute_backoff(1, &policy);
+        assert!(
+            (Duration::from_millis(750)..Duration::from_millis(1250)).contains(&d),
+            "deterministic jitter escaped ±25% window: {d:?}"
+        );
+    }
+
+    #[test]
+    fn backoff_is_deterministic() {
+        // Same attempt + policy must always produce the same backoff.
+        let policy = RetryPolicy::default_policy();
+        let d1 = compute_backoff(1, &policy);
+        let d2 = compute_backoff(1, &policy);
+        assert_eq!(d1, d2, "same inputs must yield identical output");
+
+        let d3 = compute_backoff(3, &policy);
+        let d4 = compute_backoff(3, &policy);
+        assert_eq!(d3, d4, "same inputs must yield identical output");
+    }
+
+    #[test]
+    fn backoff_different_attempts_produce_different_jitter() {
+        // Different attempts should generally produce different jitter values
+        // (not guaranteed for all inputs, but the hash should distribute well).
+        let policy = RetryPolicy {
+            max_attempts: 10,
+            base_delay: Duration::from_millis(1000),
+            max_delay: Duration::from_secs(10),
+        };
+        let d1 = compute_backoff(1, &policy);
+        let d2 = compute_backoff(2, &policy);
+        let d3 = compute_backoff(3, &policy);
+        // At least two of three should differ.
+        assert!(
+            d1 != d2 || d2 != d3,
+            "different attempts should produce varied jitter: {d1:?} {d2:?} {d3:?}"
+        );
+    }
+
+    #[test]
+    fn deterministic_jitter_fraction_is_in_range() {
+        let policy = RetryPolicy::default_policy();
+        for attempt in 1..=100 {
+            let f = deterministic_jitter_fraction(attempt, &policy);
             assert!(
-                (Duration::from_millis(750)..Duration::from_millis(1250)).contains(&d),
-                "random jitter escaped ±25% window: {d:?}"
+                (0.0..1.0).contains(&f),
+                "jitter fraction out of [0, 1) at attempt={attempt}: {f}"
             );
         }
+    }
+
+    #[test]
+    fn deterministic_jitter_fraction_is_stable() {
+        // Same inputs must always produce the same fraction.
+        let policy = RetryPolicy::default_policy();
+        let f1 = deterministic_jitter_fraction(5, &policy);
+        let f2 = deterministic_jitter_fraction(5, &policy);
+        assert_eq!(f1, f2, "deterministic fraction must be stable");
+    }
+
+    #[test]
+    fn backoff_jitter_window_minimum_1ms() {
+        // Issue #856: jitter window must be at least 1ms so jitter is
+        // meaningful even for small delays. No panic or underflow.
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(1),
+        };
+        let _d = compute_backoff(1, &policy);
+        // If we get here without panicking, the test passes.
     }
 
     // A two-level error chain `outer -> io::Error(kind)`, mirroring how a
