@@ -72,7 +72,32 @@ pub fn extract_symbols(source: &str, lang: Lang) -> Option<Vec<Symbol>> {
                 if cap.index == ki {
                     kind = cap.node.kind();
                 }
+        let mut name = None;
+        let (mut ds, mut de, mut dsr, mut der) = (0usize, 0usize, 0usize, 0usize);
+        let mut kind = "";
+        let mut has_def = false;
+        let mut kind_from_kind_capture = false;
+        for cap in m.captures {
+            if cap.index == name_idx {
+                name = Some(source[cap.node.start_byte()..cap.node.end_byte()].to_string());
             }
+            if cap.index == def_idx {
+                ds = cap.node.start_byte();
+                de = cap.node.end_byte();
+                dsr = cap.node.start_position().row;
+                der = cap.node.end_position().row;
+                if !kind_from_kind_capture {
+                    kind = cap.node.kind();
+                }
+                has_def = true;
+            }
+            if let Some(ki) = kind_idx {
+                if cap.index == ki {
+                    kind = cap.node.kind();
+                    kind_from_kind_capture = true;
+                }
+            }
+        }
         }
         if let (Some(name), true) = (name, has_def) {
             if seen.insert((ds, de)) {
