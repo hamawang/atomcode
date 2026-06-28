@@ -383,6 +383,8 @@ pub struct ShellConfig {
 fn default_shell_program() -> String {
     if cfg!(windows) {
         "cmd.exe".to_string()
+    } else if cfg!(target_env = "ohos") {
+        "sh".to_string()
     } else {
         "bash".to_string()
     }
