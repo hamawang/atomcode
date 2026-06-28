@@ -9034,7 +9034,7 @@ pub(crate) fn format_tool_detail(name: &str, args_json: &str) -> String {
         return String::new();
     };
     let get_str = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
-    let basename = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    let basename = |p: &str| std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p).to_string();
 
     match name {
         "read_file" | "edit_file" | "write_file" | "create_file" | "list_symbols" => {
@@ -9343,7 +9343,7 @@ fn disambiguate_batch_details(
 ///      tail_path("a/b/c/SKILL.md", 3) → "a/b/c/SKILL.md"
 fn tail_path(path: &str, depth: usize) -> String {
     if depth == 0 {
-        return path.rsplit('/').next().unwrap_or(path).to_string();
+        return std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string();
     }
     // Walk backwards counting separators. To keep `depth + 1` components,
     // we need to find the separator that is `depth + 1`-th from the end,

@@ -91,7 +91,7 @@ impl SubtaskDriver {
             }
 
             if is_source_file(trimmed) {
-                let file_name = trimmed.rsplit('/').next().unwrap_or(trimmed);
+                let file_name = std::path::Path::new(trimmed).file_name().and_then(|n| n.to_str()).unwrap_or(trimmed);
                 if !file_name.is_empty()
                     && seen.insert(file_name.to_string())
                     && !reference_files.contains(file_name)
@@ -264,7 +264,7 @@ fn extract_reference_files(plan_text: &str) -> HashSet<String> {
                 .trim()
                 .trim_matches(|c: char| c == '`' || c == '*' || c == ':');
             if is_source_file(trimmed) {
-                let file_name = trimmed.rsplit('/').next().unwrap_or(trimmed);
+                let file_name = std::path::Path::new(trimmed).file_name().and_then(|n| n.to_str()).unwrap_or(trimmed);
                 refs.insert(file_name.to_string());
             }
         }
