@@ -169,7 +169,12 @@ pub fn build_messages(
     let total_tokens: usize = result.iter().map(|m| m.estimate_tokens()).sum();
     let mut dropped_tokens = 0usize;
 
-    if total_tokens > drop_trigger && conv.cold_summaries.is_empty() {
+    if total_tokens > drop_trigger {
+        // NOTE: the old guard `conv.cold_summaries.is_empty()` was a legacy
+        // protection against a since-fixed pathology where dropping after
+        // compression could wipe ALL context. With MAX_COLD_SUMMARY_BYTES
+        // (64 KiB) now capping each cold summary, the cold zone is bounded
+        // and this drop path is safe to re-enable. See #872 L2.
         let tokens_to_drop = total_tokens - drop_target;
 
         // ── HARD FLOOR: the last turn is sacred and NEVER dropped ──

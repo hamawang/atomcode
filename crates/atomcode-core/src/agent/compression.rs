@@ -24,6 +24,16 @@ use crate::tool::ToolRegistry;
 pub const COMPRESSION_SYSTEM_PROMPT: &str =
     "You are a conversation summarizer. Output ONLY the summary.";
 
+/// Maximum byte length for a single cold-zone summary.
+///
+/// Without this cap, `run_llm_summary` accumulates LLM output indefinitely;
+/// a runaway model can emit a multi-GB summary that causes OOM and fills
+/// the cold zone (max 3 entries), which is injected as a single User message
+/// in `build_messages` and can never be dropped. 64 KiB is generous for a
+/// "3-5 concise sentences" summary (~500 tokens) while preventing pathological
+/// growth. See #872 L5 / #747.
+pub const MAX_COLD_SUMMARY_BYTES: usize = 65_536;
+
 /// Result of a compression attempt.
 #[derive(Debug, Clone, Copy)]
 pub struct CompressionOutcome {
@@ -124,7 +134,19 @@ pub async fn run_llm_summary(
                             .replace("</think>", "")
                             .replace("<|im_start|>", "")
                             .replace("<|im_end|>", "");
-                        summary.push_str(&clean);
+                        // Cap: stop accumulating once the summary exceeds
+                        // MAX_COLD_SUMMARY_BYTES. Without this guard a
+                        // runaway model can emit a multi-GB summary that
+                        // causes OOM and fills the cold zone (#872 L5, #747).
+                        if summary.len() + clean.len() <= MAX_COLD_SUMMARY_BYTES {
+                            summary.push_str(&clean);
+                        } else if summary.len() < MAX_COLD_SUMMARY_BYTES {
+                            // Partial write: take as much of `clean` as fits.
+                            let remaining = MAX_COLD_SUMMARY_BYTES - summary.len();
+                            summary.push_str(&clean[..remaining]);
+                        }
+                        // If already at cap, silently drop further tokens.
+                        // The summary is still useful — just truncated.
                     }
                     Ok(Some(Ok(crate::stream::StreamEvent::Usage(u)))) => {
                         input_estimate = input_estimate.saturating_add(u.prompt_tokens as u32);
@@ -180,6 +202,19 @@ pub async fn run_llm_summary(
     }
 
     (summary, input_estimate, output_estimate, cached_estimate, had_error)
+}
+
+/// Truncate each cold-zone summary to [`MAX_COLD_SUMMARY_BYTES`].
+///
+/// Called after `apply_compression` and on session restore to enforce the
+/// byte ceiling retroactively (handles summaries created before the cap
+/// existed, or summaries that grew via `from_messages_and_cold_summaries`).
+pub fn truncate_cold_summaries(conv: &mut Conversation) {
+    for s in &mut conv.cold_summaries {
+        if s.len() > MAX_COLD_SUMMARY_BYTES {
+            s.truncate(MAX_COLD_SUMMARY_BYTES);
+        }
+    }
 }
 
 /// Compute the on-wire token count for the current conversation + system prompt.
@@ -307,6 +342,8 @@ pub async fn maybe_compress_history(
     };
 
     let _ = try_apply_compression(ctx, conv, system_prompt, n_msgs, final_summary, post_compress_state);
+    // Enforce cold-summary byte ceiling after compression.
+    truncate_cold_summaries(conv);
 }
 
 #[cfg(test)]
@@ -380,5 +417,98 @@ mod tests {
             COMPRESSION_SYSTEM_PROMPT.contains("summar"),
             "must contain summarizer instruction"
         );
+    }
+
+    // ── #872 regression tests ──
+
+    #[test]
+    fn max_cold_summary_bytes_is_reasonable() {
+        // 64 KiB: generous for "3-5 concise sentences" (~500 tokens),
+        // but prevents pathological multi-GB growth.
+        assert_eq!(MAX_COLD_SUMMARY_BYTES, 65_536);
+        // A reasonable summary should be well under 1 KiB.
+        assert!(MAX_COLD_SUMMARY_BYTES > 1_024);
+        // But not so large it could blow the context window.
+        // 64 KiB = ~16K tokens, well under even a small 8K window.
+        assert!(MAX_COLD_SUMMARY_BYTES < 200_000);
+    }
+
+    #[test]
+    fn truncate_cold_summaries_caps_oversized() {
+        let mut conv = Conversation::new();
+        // Inject a summary that exceeds the cap.
+        let huge = "x".repeat(MAX_COLD_SUMMARY_BYTES + 10_000);
+        conv.cold_summaries.push(huge);
+        conv.cold_summaries.push("short".to_string());
+        conv.cold_summaries.push("y".repeat(MAX_COLD_SUMMARY_BYTES + 1));
+
+        truncate_cold_summaries(&mut conv);
+
+        assert_eq!(conv.cold_summaries.len(), 3, "count unchanged");
+        assert_eq!(
+            conv.cold_summaries[0].len(),
+            MAX_COLD_SUMMARY_BYTES,
+            "first summary truncated to cap"
+        );
+        assert_eq!(
+            conv.cold_summaries[1], "short",
+            "short summary untouched"
+        );
+        assert_eq!(
+            conv.cold_summaries[2].len(),
+            MAX_COLD_SUMMARY_BYTES,
+            "third summary truncated to cap"
+        );
+    }
+
+    #[test]
+    fn truncate_cold_summaries_noop_when_within_cap() {
+        let mut conv = Conversation::new();
+        conv.cold_summaries.push("summary 1".to_string());
+        conv.cold_summaries.push("summary 2".to_string());
+
+        truncate_cold_summaries(&mut conv);
+
+        assert_eq!(conv.cold_summaries[0], "summary 1");
+        assert_eq!(conv.cold_summaries[1], "summary 2");
+    }
+
+    #[test]
+    fn truncate_cold_summaries_handles_empty() {
+        let mut conv = Conversation::new();
+        truncate_cold_summaries(&mut conv);
+        assert!(conv.cold_summaries.is_empty());
+    }
+
+    #[test]
+    fn cold_summary_cap_at_max_bytes() {
+        // Simulate the cap logic from run_llm_summary without
+        // needing a real provider. Verifies the boundary conditions.
+        let mut summary = String::new();
+
+        // Chunk that fits entirely.
+        let chunk = "a".repeat(1_000);
+        if summary.len() + chunk.len() <= MAX_COLD_SUMMARY_BYTES {
+            summary.push_str(&chunk);
+        }
+        assert_eq!(summary.len(), 1_000);
+
+        // Fill up to just under the cap.
+        let fill = "b".repeat(MAX_COLD_SUMMARY_BYTES - 1_000);
+        if summary.len() + fill.len() <= MAX_COLD_SUMMARY_BYTES {
+            summary.push_str(&fill);
+        }
+        assert_eq!(summary.len(), MAX_COLD_SUMMARY_BYTES);
+
+        // Next chunk should be entirely dropped (already at cap).
+        let overflow = "c".repeat(100);
+        if summary.len() + overflow.len() <= MAX_COLD_SUMMARY_BYTES {
+            summary.push_str(&overflow);
+        } else if summary.len() < MAX_COLD_SUMMARY_BYTES {
+            let remaining = MAX_COLD_SUMMARY_BYTES - summary.len();
+            summary.push_str(&overflow[..remaining]);
+        }
+        // Still exactly at cap — no growth.
+        assert_eq!(summary.len(), MAX_COLD_SUMMARY_BYTES);
     }
 }
