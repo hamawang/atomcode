@@ -68,6 +68,8 @@ pub const LINUX_RULES: &str = "";
 
 /// Get platform-specific rules for the current OS.
 /// On Windows, the rules are parameterized by the shell program.
+/// Use `platform_rules_owned()` instead for shell-aware rules.
+#[deprecated(note = "Use platform_rules_owned() which respects the configured shell")]
 pub fn platform_rules() -> &'static str {
     // NOTE: On Windows we now use windows_rules(shell_program) which returns
     // an owned String. This const-returning function is kept for backward
