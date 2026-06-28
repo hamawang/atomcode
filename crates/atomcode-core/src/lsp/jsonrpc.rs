@@ -26,6 +26,13 @@ pub fn encode(body: &[u8]) -> Vec<u8> {
     msg
 }
 
+/// Upper bound on a single LSP message body. LSP messages are JSON-RPC
+/// notifications/requests carrying diagnostics, completion lists, etc.; in
+/// practice these are well under 1 MiB. A malicious or buggy language server
+/// could otherwise advertise an enormous `Content-Length` and force the client
+/// to allocate that many bytes up front, causing OOM. See issue #772.
+pub const MAX_LSP_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
 pub async fn read_message<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
 ) -> anyhow::Result<Value> {
@@ -47,6 +54,13 @@ pub async fn read_message<R: tokio::io::AsyncRead + Unpin>(
     }
     if content_length == 0 {
         anyhow::bail!("No Content-Length in LSP message");
+    }
+    if content_length > MAX_LSP_MESSAGE_BYTES {
+        anyhow::bail!(
+            "LSP message too large: Content-Length={} exceeds limit {} (issue #772)",
+            content_length,
+            MAX_LSP_MESSAGE_BYTES
+        );
     }
     let mut body = vec![0u8; content_length];
     reader.read_exact(&mut body).await?;
@@ -83,5 +97,32 @@ mod tests {
         let result = read_message(&mut reader).await;
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("EOF"));
+    }
+
+    #[tokio::test]
+    async fn read_message_rejects_oversized_content_length() {
+        // Advertise a Content-Length larger than MAX_LSP_MESSAGE_BYTES but do
+        // NOT send a matching body — the size check must trip before any
+        // allocation / read attempt, so no body bytes are required.
+        let raw = format!(
+            "Content-Length: {}
+
+",
+            MAX_LSP_MESSAGE_BYTES + 1
+        );
+        let cursor = std::io::Cursor::new(raw.into_bytes());
+        let mut reader = BufReader::new(cursor);
+        let result = read_message(&mut reader).await;
+        assert!(result.is_err());
+        let msg = result.unwrap_err().to_string();
+        assert!(msg.contains("too large"), "unexpected error: {msg}");
+        assert!(msg.contains("772"));
+    }
+
+    #[test]
+    fn max_lsp_message_bytes_is_sane() {
+        // 16 MiB — large enough for the biggest realistic diagnostics batch,
+        // small enough that one rogue message cannot exhaust heap.
+        assert_eq!(MAX_LSP_MESSAGE_BYTES, 16 * 1024 * 1024);
     }
 }

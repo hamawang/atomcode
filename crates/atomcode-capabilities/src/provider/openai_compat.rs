@@ -702,6 +702,25 @@ impl SseDecoder {
         if let Some(tcs) = choice.delta.tool_calls {
             for tc in tcs {
                 let idx = tc.index.unwrap_or(0);
+                // Cap the per-stream tool-call index. A malicious or buggy
+                // OpenAI-compatible server could otherwise send an enormous
+                // `index` (e.g. 1_000_000_000) and the `while` loop below
+                // would dutifully materialise that many empty tuples,
+                // exhausting memory. 1024 is far above any real model's
+                // parallel tool-call fan-out. See issue #762.
+                const MAX_TOOL_CALL_INDEX: usize = 1024;
+                if idx >= MAX_TOOL_CALL_INDEX {
+                    out.push(StreamEvent::Error(ProviderError {
+                        retryable: false,
+                        message: format!(
+                            "tool_call index {idx} exceeds limit {MAX_TOOL_CALL_INDEX} (issue #762)"
+                        ),
+                        http_status: None,
+                        ..Default::default()
+                    }));
+                    self.done = true;
+                    return;
+                }
                 while self.tool_calls.len() <= idx {
                     self.tool_calls
                         .push((String::new(), String::new(), String::new()));
@@ -1188,7 +1207,7 @@ mod tests {
         let mut d = SseDecoder::new();
         let mut ev = Vec::new();
         ev.extend(d.feed(line(json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read","arguments":"{\"pa"}}]}}]})).as_bytes()));
-        ev.extend(d.feed(line(json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"a\"}"}}]}}]})).as_bytes()));
+        ev.extend(d.feed(line(json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"a\"}"}}]}}]})).as_bytes());
         ev.extend(d.feed(line(json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})).as_bytes()));
         assert_eq!(
             ev.iter().filter(|e| matches!(e, StreamEvent::ToolCall(_))).count(),
@@ -1202,6 +1221,53 @@ mod tests {
         assert_eq!(tc.id, "c1");
         assert_eq!(tc.name, "read");
         assert_eq!(tc.arguments, "{\"path\":\"a\"}");
+    }
+
+    #[test]
+    fn sse_oversized_tool_call_index_rejected_issue_762() {
+        // A malicious/buggy server sends an enormous `index`. Pre-fix this
+        // would loop ~1e9 times materialising empty tuples → OOM. Post-fix
+        // the stream surfaces an Error and terminates immediately.
+        let mut d = SseDecoder::new();
+        let ev = d.feed(
+            line(json!({"choices":[{"delta":{"tool_calls":[
+                {"index": 1_000_000_000, "id":"c1","function":{"name":"read","arguments":"{}"}}
+            ]}}]})).as_bytes(),
+        );
+        let err = ev
+            .iter()
+            .find_map(|e| if let StreamEvent::Error(e) = e { Some(e.clone()) } else { None })
+            .expect("oversized index must surface an Error");
+        assert!(err.message.contains("exceeds limit"), "unexpected: {err:?}");
+        assert!(err.message.contains("762"));
+        // Stream is terminal: a follow-up chunk yields no further events.
+        let more = d.feed(line(json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})).as_bytes());
+        assert!(
+            more.iter().all(|e| matches!(e, StreamEvent::Malformed)),
+            "post-error chunks must not emit tool calls: {more:?}"
+        );
+    }
+
+    #[test]
+    fn sse_tool_call_index_at_limit_accepted_issue_762() {
+        // Index just below the cap (1023) must stream normally — the guard
+        // is `idx >= MAX`, not `idx > MAX`.
+        let mut d = SseDecoder::new();
+        let mut ev = Vec::new();
+        ev.extend(d.feed(
+            line(json!({"choices":[{"delta":{"tool_calls":[
+                {"index": 1023, "id":"c1","function":{"name":"read","arguments":"{}"}}
+            ]}}]})).as_bytes(),
+        ));
+        ev.extend(d.feed(line(json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})).as_bytes()));
+        assert!(
+            !ev.iter().any(|e| matches!(e, StreamEvent::Error(_))),
+            "index 1023 must be accepted: {ev:?}"
+        );
+        assert_eq!(
+            ev.iter().filter(|e| matches!(e, StreamEvent::ToolCall(_))).count(),
+            1
+        );
     }
 
     #[test]

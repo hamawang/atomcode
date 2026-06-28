@@ -10,8 +10,15 @@ pub fn encode(body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Upper bound on a single LSP message body. Mirrors the production
+/// `lsp/jsonrpc.rs` cap: LSP JSON-RPC messages are well under 1 MiB in
+/// practice; a malicious/buggy language server could otherwise advertise an
+/// enormous `Content-Length` and force an oversized allocation up front,
+/// causing OOM. See issue #772.
+pub const MAX_LSP_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Read one framed message body: parse the header block (until the blank line), then
-/// read exactly `Content-Length` bytes. Errors on EOF / missing header.
+/// read exactly `Content-Length` bytes. Errors on EOF / missing header / oversized length.
 pub async fn read_message<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> std::io::Result<Vec<u8>> {
     let mut content_length: Option<usize> = None;
     loop {
@@ -30,6 +37,15 @@ pub async fn read_message<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> st
     }
     let len = content_length
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "LSP message: no Content-Length"))?;
+    if len > MAX_LSP_MESSAGE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "LSP message too large: Content-Length={} exceeds limit {} (issue #772)",
+                len, MAX_LSP_MESSAGE_BYTES
+            ),
+        ));
+    }
     let mut body = vec![0u8; len];
     reader.read_exact(&mut body).await?;
     Ok(body)
@@ -61,5 +77,26 @@ mod tests {
     async fn eof_is_error() {
         let mut reader = BufReader::new(&b""[..]);
         assert!(read_message(&mut reader).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_content_length() {
+        let raw = format!(
+            "Content-Length: {}
+
+",
+            MAX_LSP_MESSAGE_BYTES + 1
+        );
+        let mut reader = BufReader::new(&raw.as_bytes()[..]);
+        let err = read_message(&mut reader).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        let msg = err.to_string();
+        assert!(msg.contains("too large"), "unexpected error: {msg}");
+        assert!(msg.contains("772"));
+    }
+
+    #[test]
+    fn max_lsp_message_bytes_is_sane() {
+        assert_eq!(MAX_LSP_MESSAGE_BYTES, 16 * 1024 * 1024);
     }
 }
