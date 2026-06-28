@@ -304,7 +304,13 @@ impl Tool for OpenFileTool {
                 // (Using `%%` is WRONG here — that doubling only collapses
                 // inside .bat/.cmd batch files, not in `cmd /c` direct input,
                 // where it would leave a literal `%%` in the path.)
-                let escaped = target_str.replace('"', "\"\"").replace('%', "^%");
+                // `^` itself must also be escaped as `^^` so cmd.exe does not
+                // interpret it as an escape prefix for the next character.
+                // Order matters: `"` → `""`, then `^` → `^^`, then `%` → `^%`.
+                let escaped = target_str
+                    .replace('"', "\"\"")
+                    .replace('^', "^^")
+                    .replace('%', "^%");
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;

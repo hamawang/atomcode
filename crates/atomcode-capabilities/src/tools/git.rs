@@ -130,7 +130,7 @@ impl Tool for GitTool {
             }
         };
 
-        let secs = DEFAULT_TIMEOUT_SECS.min(MAX_TIMEOUT_SECS);
+        let secs = a.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS).min(MAX_TIMEOUT_SECS);
         let dur = Duration::from_secs(secs);
 
         let work_dir = match &a.path {
