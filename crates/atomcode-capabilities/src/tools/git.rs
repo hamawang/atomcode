@@ -112,6 +112,24 @@ impl Tool for GitTool {
             }
             Err(_) => RiskLevel::Risky,
         }
+    fn risk(&self, args: &str) -> RiskLevel {
+        match serde_json::from_str::<Args>(args) {
+            Ok(a) => {
+                // 1) bare operation alone is safe (e.g. "log", "diff", "status").
+                if SAFE_OPS.contains(&a.operation.as_str()) {
+                    return RiskLevel::Safe;
+                }
+                // 2) composite key for disambiguation (e.g. "stash" + "list" → "stash list").
+                if let Some(first) = a.args.first() {
+                    let key = format!("{} {}", a.operation, first);
+                    if SAFE_OPS.contains(&key.as_str()) {
+                        return RiskLevel::Safe;
+                    }
+                }
+                RiskLevel::Risky
+            }
+            Err(_) => RiskLevel::Risky,
+        }
     }
 
     /// Tool-wide scope: approving "always" on one git call covers all git calls
