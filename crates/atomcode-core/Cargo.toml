@@ -14,6 +14,13 @@ async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 http = "1"
+# Use native-tls on Windows so corporate/internal CA certificates
+# installed in the system certificate store are trusted.
+# See https://gitcode.com/atomgit_atomcode/atomcode/issues/514
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.12", features = ["stream", "json", "native-tls", "blocking"], default-features = false }
+
+[target.'cfg(unix)'.dependencies]
 reqwest = { version = "0.12", features = ["stream", "json", "rustls-tls", "blocking"], default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
