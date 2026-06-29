@@ -106,9 +106,6 @@ build-official.sh
 build-official-vscode.sh
 build-official-jetbrains.sh
 
-# git worktrees
-.worktrees/
-
 extensions/vscode/webview/webview.css
 extensions/vscode/webview/webview.css.map
 extensions/vscode/webview/webview.js
