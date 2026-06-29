@@ -25,7 +25,7 @@
 use super::retry::{self, RetryPolicy};
 use async_trait::async_trait;
 use atomcode_kernel::message::{Message, Role};
-use atomcode_kernel::provider::{ChatOptions, LlmProvider, ReasoningEffort, ToolChoice};
+use atomcode_kernel::provider::{ChatOptions, LlmProvider, model_name_suggests_vision, ReasoningEffort, ToolChoice};
 use atomcode_kernel::stream::{ProviderError, StreamEvent, TokenUsage};
 use atomcode_kernel::tool::{ToolCall, ToolDef};
 use futures::stream::BoxStream;
@@ -290,7 +290,7 @@ fn build_request_body(
     body.insert("max_tokens".into(), json!(options.max_tokens.unwrap_or(cfg.max_tokens)));
     body.insert("stream".into(), json!(true));
 
-    let (system, msgs) = format_messages(messages, cfg.thinking);
+    let (system, msgs) = format_messages(messages, cfg.thinking, model);
     if let Some(s) = system {
         body.insert("system".into(), json!(s));
     }
@@ -337,7 +337,7 @@ fn build_request_body(
 /// Split kernel messages into the Anthropic top-level `system` string (joined leading
 /// System messages) and the wire `messages[]` (User/Assistant/Tool mapped to content
 /// blocks; consecutive Tool results folded into one `user` message).
-fn format_messages(messages: &[Message], echo_thinking: bool) -> (Option<String>, Vec<Value>) {
+fn format_messages(messages: &[Message], echo_thinking: bool, model: &str) -> (Option<String>, Vec<Value>) {
     // Leading System messages lift to the top-level `system` (joined). Anthropic has no
     // system message ROLE on the wire.
     let system_text: String = messages
@@ -355,7 +355,7 @@ fn format_messages(messages: &[Message], echo_thinking: bool) -> (Option<String>
         match m.role {
             Role::System => {} // lifted above
             Role::User => {
-                out.push(format_user_message(m));
+                out.push(format_user_message(m, model));
                 i += 1;
                 continue;
             }
@@ -448,8 +448,8 @@ fn content_to_blocks(content: Value) -> Vec<Value> {
 
 /// A `user` message. Text-only → `content` is a STRING (prefix-cache parity with the
 /// no-block path); with images → an array of text + base64 `image` blocks.
-fn format_user_message(m: &Message) -> Value {
-    if m.images.is_empty() {
+fn format_user_message(m: &Message, model: &str) -> Value {
+    if m.images.is_empty() || !model_name_suggests_vision(model) {
         return json!({ "role": "user", "content": m.text });
     }
     let mut parts: Vec<Value> = Vec::with_capacity(m.images.len() + 1);
@@ -848,7 +848,7 @@ mod tests {
             Message::tool_result("c1", "result text", false),
             Message::user("<system-reminder>\nstatus\n</system-reminder>"),
         ];
-        let (_system, out) = format_messages(&msgs, false);
+        let (_system, out) = format_messages(&msgs, false, "claude");
         assert!(!has_consecutive_user(&out), "no consecutive user on the wire: {:?}", roles(&out));
         let wire = serde_json::to_string(&out).unwrap();
         assert!(wire.contains("system-reminder"), "reminder preserved (merged): {wire}");
@@ -862,7 +862,7 @@ mod tests {
         let mut summary = Message::user("summary of prior work");
         summary.synthetic = true;
         let msgs = vec![Message::user("prompt1"), summary, Message::user("follow up")];
-        let (_system, out) = format_messages(&msgs, false);
+        let (_system, out) = format_messages(&msgs, false, "claude");
         assert!(!has_consecutive_user(&out), "merged into one user: {:?}", roles(&out));
         assert_eq!(out.len(), 1, "three consecutive users → one");
         assert_eq!(out[0]["content"], json!("prompt1\n\nsummary of prior work\n\nfollow up"));
@@ -882,7 +882,7 @@ mod tests {
             Message::assistant("ans", vec![ToolCall { id: "tc1".into(), name: "read".into(), arguments: "{\"p\":\"a\"}".into() }]),
             Message::tool_result("tc1", "file body", false),
         ];
-        let (system, out) = format_messages(&msgs, false);
+        let (system, out) = format_messages(&msgs, false, "claude");
         assert_eq!(system.as_deref(), Some("be terse"), "leading System lifts to top-level system");
         // text-only user → content STRING (prefix-cache parity with no-block path).
         assert_eq!(out[0], json!({"role":"user","content":"hi"}));
@@ -908,7 +908,7 @@ mod tests {
             Message::tool_result("a", "ra", false),
             Message::tool_result("b", "rb", true),
         ];
-        let (_sys, out) = format_messages(&msgs, false);
+        let (_sys, out) = format_messages(&msgs, false, "claude");
         // user, assistant, then ONE user with two tool_result blocks.
         assert_eq!(out.len(), 3, "two consecutive tool results fold into one user message");
         let blocks = out[2]["content"].as_array().unwrap();
@@ -925,7 +925,7 @@ mod tests {
             ReasoningBlock { text: "let me think".into(), opaque: Some("sig-1".into()), provider: Some("anthropic".into()) },
             ReasoningBlock { text: String::new(), opaque: Some("redacted-data".into()), provider: Some("anthropic".into()) },
         ];
-        let (_s, out) = format_messages(&[Message::user("hi"), a], true);
+        let (_s, out) = format_messages(&[Message::user("hi"), a], true, "claude");
         let content = out[1]["content"].as_array().unwrap();
         // thinking blocks FIRST (signed), redacted next, then text, then tool_use.
         assert_eq!(content[0], json!({"type":"thinking","thinking":"let me think","signature":"sig-1"}));
@@ -938,7 +938,7 @@ mod tests {
     fn signed_thinking_is_dropped_when_thinking_disabled() {
         let mut a = Message::assistant("answer", vec![]);
         a.reasoning_blocks = vec![ReasoningBlock { text: "x".into(), opaque: Some("s".into()), provider: Some("anthropic".into()) }];
-        let (_s, out) = format_messages(&[Message::user("hi"), a], false);
+        let (_s, out) = format_messages(&[Message::user("hi"), a], false, "claude");
         // thinking disabled → no signed blocks echoed; plain text content.
         assert_eq!(out[1], json!({"role":"assistant","content":"answer"}));
     }
@@ -953,7 +953,7 @@ mod tests {
             ReasoningBlock { text: "no provider".into(), opaque: Some("x".into()), provider: None },
         ];
         // thinking ENABLED, but every block is foreign → collapses to a plain string.
-        let (_s, out) = format_messages(&[Message::user("hi"), a], true);
+        let (_s, out) = format_messages(&[Message::user("hi"), a], true, "claude");
         assert_eq!(
             out[1],
             json!({"role":"assistant","content":"answer"}),
@@ -968,7 +968,7 @@ mod tests {
             ReasoningBlock { text: "ours".into(), opaque: Some("sig-a".into()), provider: Some("anthropic".into()) },
             ReasoningBlock { text: "theirs".into(), opaque: Some("sig-b".into()), provider: Some("openai".into()) },
         ];
-        let (_s, out) = format_messages(&[Message::user("hi"), a], true);
+        let (_s, out) = format_messages(&[Message::user("hi"), a], true, "claude");
         let content = out[1]["content"].as_array().unwrap();
         // only the Anthropic block is echoed, then the text — the foreign one is dropped.
         assert_eq!(content[0], json!({"type":"thinking","thinking":"ours","signature":"sig-a"}));
@@ -979,7 +979,7 @@ mod tests {
     #[test]
     fn user_images_become_base64_image_blocks() {
         let m = Message::user_with_images("look", vec![ImageContent { media_type: "image/png".into(), data: "QUJD".into() }]);
-        let (_s, out) = format_messages(&[m], false);
+        let (_s, out) = format_messages(&[m], false, "claude-3-5-sonnet");
         let c = out[0]["content"].as_array().unwrap();
         assert_eq!(c[0], json!({"type":"text","text":"look"}));
         assert_eq!(c[1], json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}}));
@@ -1065,8 +1065,8 @@ mod tests {
         let h1 = vec![Message::system("s"), Message::user("u1")];
         let mut h2 = h1.clone();
         h2.push(Message::assistant("a1", vec![]));
-        let (_s1, f1) = format_messages(&h1, false);
-        let (_s2, f2) = format_messages(&h2, false);
+        let (_s1, f1) = format_messages(&h1, false, "claude");
+        let (_s2, f2) = format_messages(&h2, false, "claude");
         for i in 0..f1.len() {
             assert_eq!(
                 serde_json::to_string(&f1[i]).unwrap(),
