@@ -27,6 +27,8 @@ use atomcode_core::config::Config;
 use atomcode_core::conversation::Conversation;
 use atomcode_core::session::{Session, SessionId, SessionManager};
 
+use crate::markdown::{fence_start, is_closing_fence};
+
 /// Maximum recent project dirs we keep in memory + persist to disk.
 const MAX_RECENT_DIRS: usize = 5;
 
@@ -114,7 +116,13 @@ fn spawn_runtime(
     Session,
 ) {
     let runtime_id = ctx.bg_manager.allocate_runtime_id();
-    let (client, event_rx) = ctx.runtime_factory.spawn_runtime(Conversation::new());
+    // Engine v2: spawn through the injected bridge so in-TUI session switches run
+    // on the new stack too. The override reads the CURRENT config/working_dir (the
+    // same values the v1 factory would), keeping /model /provider /cd honoured.
+    let (client, event_rx) = match &ctx.runtime_spawn_override {
+        Some(spawn) => spawn(&ctx.config, &ctx.working_dir),
+        None => ctx.runtime_factory.spawn_runtime(Conversation::new()),
+    };
     bg_runtime::spawn_event_forwarder(runtime_id, event_rx, ctx.runtime_event_tx.clone());
     (runtime_id, client, session)
 }
@@ -224,7 +232,7 @@ fn render_instruction_status_block(working_dir: &std::path::Path) -> String {
 
 /// 把 TUI 附着到指定的 LiveSession（回放快照 + 启动转发器 + 渲染确认）。
 /// 供 `/webui` 自动附着和 `/sync` 手动附着共用，不重复逻辑。
-fn attach_live_session(
+pub(crate) fn attach_live_session(
     ctx: &mut LoopCtx,
     renderer: &mut dyn Renderer,
     session: std::sync::Arc<atomcode_core::live::LiveSession>,
@@ -345,7 +353,38 @@ pub(super) fn execute_slash_command(
 
     match cmd {
         "quit" | "exit" => {
-            ctx.agent.cmd_tx.send(AgentCommand::Shutdown).ok();
+            super::arm_shutdown_watchdog(ctx);
+        }
+        "copy" => {
+            // Copy a fenced code block from the most recent assistant reply to
+            // the system clipboard, VERBATIM — terminal-native selection copies
+            // the hard-wrapped + PAD-indented body cells, which breaks long
+            // commands; this reads the original markdown instead.
+            //   /copy        → the last code block (the command just shown)
+            //   /copy N      → the Nth code block (1-based)
+            //   /copy all    → every code block, blank-line separated
+            match resolve_copy(&state.last_assistant_response, arg) {
+                CopyResolve::NoBlocks => {
+                    renderer.render(UiLine::Warning(t(Msg::CopyNoCodeBlock).into_owned()));
+                }
+                CopyResolve::BadIndex(count) => {
+                    renderer.render(UiLine::Warning(
+                        t(Msg::CopyBadIndex { count }).into_owned(),
+                    ));
+                }
+                CopyResolve::Text(payload) => {
+                    let lines = payload.lines().count().max(1);
+                    let chars = payload.chars().count();
+                    if copy_text_to_clipboard_osc52(&payload) {
+                        renderer.render(UiLine::CommandOutput(
+                            t(Msg::CopyOk { lines, chars }).into_owned(),
+                        ));
+                    } else {
+                        renderer.render(UiLine::Error(t(Msg::CopyFailed).into_owned()));
+                    }
+                }
+            }
+            renderer.flush();
         }
         "help" => {
             if arg.trim() == "commands" {
@@ -511,6 +550,32 @@ pub(super) fn execute_slash_command(
             ));
             renderer.flush();
         }
+        "review" => {
+            // Trigger the v2 coding agent's `code_review` sub-agent tool. Map the optional
+            // arg to the tool's scope (default = working-tree changes; `staged`; or a base
+            // ref), then the model calls the tool and summarizes its findings. If the
+            // running engine lacks the tool (e.g. legacy v1), the model simply says so.
+            let scope = arg.trim();
+            let text = if scope.is_empty() {
+                "Review my current uncommitted changes: call the `code_review` tool with no \
+                 arguments, then give me a concise summary of its findings."
+                    .to_string()
+            } else if scope.eq_ignore_ascii_case("staged") {
+                "Review my staged changes: call the `code_review` tool with {\"staged\": true}, \
+                 then give me a concise summary of its findings."
+                    .to_string()
+            } else {
+                format!(
+                    "Review the changes since `{scope}`: call the `code_review` tool with \
+                     {{\"base\": \"{scope}\"}}, then give me a concise summary of its findings."
+                )
+            };
+            ctx.agent
+                .cmd_tx
+                .send(AgentCommand::SendMessage { text, images: vec![], image_markers: vec![] })
+                .ok();
+            state.on_submit();
+        }
         "config" => {
             // Head: current active provider + config path so users know
             // which provider is talking and where to edit.
@@ -561,6 +626,10 @@ pub(super) fn execute_slash_command(
                     ctx.config = new_cfg.clone();
                     ctx.runtime_factory.set_config(new_cfg.clone());
                     ctx.model_name = new_model.clone();
+                    // Refresh the footer context window now (see model_picker
+                    // Enter handler) — no turn fires here either, so the cached
+                    // snapshot's denominator would otherwise stay on the old model.
+                    state.on_model_window_changed(ctx.config.default_context_window());
                     ctx.agent
                         .cmd_tx
                         .send(AgentCommand::ReloadConfig(new_cfg))
@@ -583,17 +652,13 @@ pub(super) fn execute_slash_command(
             renderer.flush();
         }
         "clear" => {
-            // Physical clear via the renderer (keeps cached footer state
-            // coherent with the terminal). Scrollback is preserved by
-            // most terminals — \x1b[3J would nuke it, which we don't
-            // want; `clear_screen` emits \x1b[2J\x1b[H.
-            renderer.clear_screen();
-            let dir_display = ctx.working_dir.to_string_lossy().to_string();
-            renderer.render(UiLine::Welcome {
-                model: ctx.model_name.clone(),
-                working_dir: dir_display,
-            });
-            renderer.flush();
+            // `/clear` starts a fresh conversation (matches Claude Code and the
+            // common expectation): it was previously a SCREEN-ONLY wipe, so the
+            // engine kept the full history and the model still "remembered"
+            // everything after a clear. Delegate to the same reset `/session`
+            // uses — it sends ClearConversation to the engine AND wipes the
+            // screen + re-renders the welcome banner.
+            reset_to_new_session(ctx, state, renderer);
         }
         "session" => {
             // Start fresh in the current directory. Ports `/session` from the
@@ -789,13 +854,13 @@ pub(super) fn execute_slash_command(
             } else {
                 0
             };
-            let cost = atomcode_core::pricing::calculate_cost(
+            let cost = crate::pricing::calculate_cost(
                 &ctx.model_name,
                 state.prompt_tokens,
                 state.completion_tokens,
                 state.cached_tokens,
             );
-            let cost_str = atomcode_core::pricing::format_cost(cost);
+            let cost_str = crate::pricing::format_cost(cost);
             renderer.render(UiLine::CommandOutput(
                 t(Msg::CostReport {
                     prompt: state.prompt_tokens,
@@ -1168,6 +1233,11 @@ pub(super) fn execute_slash_command(
                     ctx.current_session = new_session;
                     bind_telemetry_to_session(ctx, &ctx.current_session);
                     state.on_turn_complete();
+                    // One DECSET 2026 envelope around the wipe + welcome
+                    // re-render so the foreground swap shows no blank frame
+                    // (same anti-flicker as `/resume`). Self-contained: the
+                    // arm has no early return between begin/end_sync.
+                    renderer.begin_sync();
                     renderer.reset();
                     render_welcome(renderer, ctx);
                     renderer.render(UiLine::CommandOutput(
@@ -1179,6 +1249,8 @@ pub(super) fn execute_slash_command(
                         })
                         .into_owned(),
                     ));
+                    renderer.flush();
+                    renderer.end_sync();
                 }
                 bg_runtime::BgCommand::Resume(slot) => {
                     sync_bg_foreground(ctx);
@@ -1360,7 +1432,7 @@ pub(super) fn execute_slash_command(
                 renderer.flush();
                 return Ok(());
             }
-            let content = atomcode_core::init::generate_project_instructions(&ctx.working_dir);
+            let content = crate::init::generate_project_instructions(&ctx.working_dir);
             match std::fs::write(&target, &content) {
                 Ok(()) => {
                     let path_str = target.display().to_string();
@@ -1568,6 +1640,12 @@ pub(super) fn execute_slash_command(
                 );
                 ctx.mcp_registry = Some(std::sync::Arc::new(registry));
                 ctx.mcp_connect_rx = Some(rx);
+
+                // The driver registry above feeds the palette; the ENGINE binds its own MCP
+                // at prepare time. Ask it to re-prepare so the reloaded servers reach the
+                // model too. (Legacy engine: a no-op hook reload; engine v2: a Resume
+                // respawn that re-mounts MCP/skills/hooks.)
+                ctx.agent.cmd_tx.send(AgentCommand::ReloadHooks).ok();
 
                 renderer.render(UiLine::CommandOutput(
                     t(Msg::McpClearedReconnecting { removed }).into_owned(),
@@ -1798,6 +1876,89 @@ pub(super) fn execute_slash_command(
                         ));
                         renderer.flush();
                     }
+                }
+            }
+        }
+        "goal" => {
+            // Sub-commands aligned with Claude Code's /goal (v2.1.139+):
+            //   /goal <condition>             → set a new goal
+            //   /goal                         → show status (or hint if none)
+            //   /goal status                  → explicit status (same)
+            //   /goal clear|stop|off|reset|none|cancel  → halt the active goal
+            //   /goal help|?|-h|--help        → usage
+            //
+            // CC has no `--max-rounds` flag and no wall-clock cap. Users
+            // express budgets in the condition text instead (e.g. "or stop
+            // after 20 turns"). Esc / Ctrl+C also halts at any time.
+            let trimmed = arg.trim();
+            let (head, _rest) = trimmed
+                .split_once(char::is_whitespace)
+                .map(|(h, r)| (h, r.trim()))
+                .unwrap_or((trimmed, ""));
+            match head {
+                "" | "status" => {
+                    if let Some(ref cond) = state.goal_condition {
+                        // Display 1-based, consistent with the footer goal row.
+                        let round = state.goal_round + 1;
+                        let elapsed = state
+                            .goal_started_at
+                            .map(|t| t.elapsed().as_secs())
+                            .unwrap_or(0);
+                        let mins = elapsed / 60;
+                        let secs = elapsed % 60;
+                        renderer.render(UiLine::CommandOutput(
+                            crate::i18n::t(crate::i18n::Msg::GoalStatus {
+                                condition: cond.as_str(),
+                                round,
+                                mins,
+                                secs,
+                            })
+                            .into_owned(),
+                        ));
+                    } else {
+                        renderer.render(UiLine::CommandOutput(
+                            crate::i18n::t(crate::i18n::Msg::GoalNoActive).into_owned(),
+                        ));
+                    }
+                    renderer.flush();
+                }
+                "clear" | "stop" | "off" | "reset" | "none" | "cancel" => {
+                    ctx.agent.cmd_tx.send(AgentCommand::ClearGoal).ok();
+                    state.goal_condition = None;
+                    state.goal_round = 0;
+                    state.goal_started_at = None;
+                    renderer.render(UiLine::CommandOutput(
+                        crate::i18n::t(crate::i18n::Msg::GoalCleared).into_owned(),
+                    ));
+                    renderer.flush();
+                }
+                "help" | "?" | "-h" | "--help" => {
+                    renderer.render(UiLine::CommandOutput(
+                        crate::i18n::t(crate::i18n::Msg::GoalHelp).into_owned(),
+                    ));
+                    renderer.flush();
+                }
+                _ => {
+                    // Treat the entire trimmed input as the condition.
+                    // (Empty input is unreachable here — `head` would be ""
+                    // and the `"" | "status"` arm above would have matched.)
+                    let condition = trimmed.to_owned();
+                    ctx.agent
+                        .cmd_tx
+                        .send(AgentCommand::SetGoal { condition: condition.clone() })
+                        .ok();
+                    state.goal_condition = Some(condition.clone());
+                    state.goal_round = 0;
+                    state.goal_started_at = Some(std::time::Instant::now());
+                    ctx.agent
+                        .cmd_tx
+                        .send(AgentCommand::SendMessage {
+                            text: condition,
+                            images: vec![],
+                            image_markers: vec![],
+                        })
+                        .ok();
+                    state.on_submit();
                 }
             }
         }
@@ -2454,7 +2615,7 @@ fn parse_scope_arg(s: &str) -> atomcode_core::plugin::InstallScope {
 
 /// Handle `/worktree` subcommands: create, list, done, cleanup.
 fn handle_worktree(arg: &str, ctx: &mut LoopCtx, renderer: &mut dyn Renderer) -> Result<()> {
-    use atomcode_core::git::worktree::WorktreeManager;
+    use crate::git::worktree::WorktreeManager;
 
     let parts: Vec<&str> = arg.split_whitespace().collect();
     let sub = parts.first().map(|s| s.to_ascii_lowercase());
@@ -3075,6 +3236,9 @@ pub(crate) fn reset_to_new_session(
     bind_telemetry_to_session(ctx, &ctx.current_session);
     // `reset()` wipes the terminal AND the renderer's cached footer/stream
     // state, so the next Welcome renders against a known (row 1, col 1) anchor.
+    // Wrap the wipe + welcome re-render in one DECSET 2026 envelope so capable
+    // hosts show no intermediate blank frame (same anti-flicker as `/resume`).
+    renderer.begin_sync();
     renderer.reset();
     let dir_display = crate::platform::collapse_home(&ctx.working_dir.to_string_lossy());
     renderer.render(UiLine::Welcome {
@@ -3083,6 +3247,7 @@ pub(crate) fn reset_to_new_session(
     });
     renderer.render(UiLine::CommandOutput(t(Msg::CmdNewSession).into_owned()));
     renderer.flush();
+    renderer.end_sync();
 }
 
 pub(crate) fn apply_cd(ctx: &mut LoopCtx, path: PathBuf) {
@@ -3096,6 +3261,22 @@ pub(crate) fn apply_cd(ctx: &mut LoopCtx, path: PathBuf) {
     // Without this, the popup continues showing files from the original
     // startup directory after the user runs `/cd`.
     ctx.file_index.reset(path.clone());
+    // Rebuild the session manager for the new project directory.
+    // `SessionManager::new` derives a `project_hash` from the working dir,
+    // which determines the bucket (`~/.atomcode/sessions/<hash>/`) that
+    // `/resume` lists. Without this, `/resume` after `/cd` still shows
+    // sessions from the old project because the manager still points at the
+    // old hash bucket.
+    ctx.session_manager = SessionManager::new(&path);
+    // Sync mode: drive the in-process LiveSession's working dir so (a) the live
+    // executor runs the next turn in the new dir (LIVE_WORKING_DIR override, #755)
+    // and (b) every webui tab follows the switch over the /live SSE wire. Mirrors
+    // the webui /cd endpoint (change_dir → live_set_working_dir). Self-echo is
+    // harmless: the broadcast loops back as ProjectSwitched but no-ops because
+    // ctx.working_dir already equals `path`.
+    if ctx.sync_session.is_some() {
+        atomcode_daemon::live_set_working_dir(path.clone());
+    }
     push_recent_dir(&mut ctx.recent_dirs, path);
     save_recent_dirs(&ctx.recent_dirs);
 }
@@ -3139,33 +3320,13 @@ pub(crate) fn save_recent_dirs(dirs: &[PathBuf]) {
     let _ = std::fs::write(&path, content);
 }
 
-fn resolve_cd(
+pub(crate) fn resolve_cd(
     arg: &str,
     cwd: &std::path::Path,
     prev: Option<&std::path::Path>,
 ) -> std::result::Result<PathBuf, String> {
     let home = crate::platform::home_dir();
-    let target = if arg.is_empty() {
-        home.ok_or_else(|| "home directory not known".to_string())?
-    } else if arg == "-" {
-        prev.map(|p| p.to_path_buf())
-            .ok_or_else(|| "No previous directory".to_string())?
-    } else if let Some(rest) = arg.strip_prefix('~') {
-        let home = home.ok_or_else(|| "home directory not known".to_string())?;
-        let rest = rest.strip_prefix('/').unwrap_or(rest);
-        if rest.is_empty() {
-            home
-        } else {
-            home.join(rest)
-        }
-    } else {
-        let p = PathBuf::from(arg);
-        if p.is_absolute() {
-            p
-        } else {
-            cwd.join(p)
-        }
-    };
+    let target = expand_cd_target(arg, home.as_deref(), cwd, prev)?;
     let canon = target
         .canonicalize()
         .map_err(|e| format!("{}: {}", target.display(), e))?;
@@ -3176,6 +3337,40 @@ fn resolve_cd(
         .into_owned());
     }
     Ok(canon)
+}
+
+/// Expand a `/cd` argument to a target path WITHOUT touching the filesystem (no
+/// canonicalize / existence check — the caller does that). Handles `~`, `~/sub`,
+/// `~\sub` (Windows backslash), `-` (previous dir), absolute, and relative-to-cwd.
+/// Pure (filesystem-free) so the path logic is unit-testable; `resolve_cd` wraps
+/// it with the canonicalize + is_dir validation.
+pub(crate) fn expand_cd_target(
+    arg: &str,
+    home: Option<&std::path::Path>,
+    cwd: &std::path::Path,
+    prev: Option<&std::path::Path>,
+) -> std::result::Result<PathBuf, String> {
+    if arg.is_empty() {
+        return home
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| "home directory not known".to_string());
+    }
+    if arg == "-" {
+        return prev
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| "No previous directory".to_string());
+    }
+    if let Some(rest) = arg.strip_prefix('~') {
+        let home = home.ok_or_else(|| "home directory not known".to_string())?;
+        // Strip the leading separator(s) after `~` — BOTH `/` and `\` so a Windows
+        // user can type `~\Desktop` like `~/Desktop`, and ALL of them so a doubled
+        // separator (`~//x`, easy typo) doesn't leave an absolute remnant that
+        // `home.join` would treat as a root and escape the home dir.
+        let rest = rest.trim_start_matches(['/', '\\']);
+        return Ok(if rest.is_empty() { home.to_path_buf() } else { home.join(rest) });
+    }
+    let p = PathBuf::from(arg);
+    Ok(if p.is_absolute() { p } else { cwd.join(p) })
 }
 
 /// Build the OAuth-prompt body shown in scrollback while waiting for
@@ -3300,6 +3495,137 @@ fn decide_qr_style(
         return None;
     }
     Some(QrStyle::Dense1x2)
+}
+
+/// Extract the verbatim bodies of fenced (```` ``` ```` / `~~~`) code blocks
+/// from markdown, in document order. Used by `/copy` to recover the ORIGINAL
+/// unwrapped command text — never the rendered body cells, which are already
+/// hard-wrapped + PAD-indented and would corrupt a pasted command.
+///
+/// A fence opens on a line whose trimmed form starts with three or more of the
+/// fence char (an info string like ```` ```bash ```` is fine) and closes on a
+/// line that is ONLY fence chars of the same kind. Inner lines are kept
+/// verbatim (their own indentation preserved). An unterminated fence (a reply
+/// truncated mid-stream) still yields what was captured.
+fn extract_code_blocks(md: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut inner: Vec<&str> = Vec::new();
+    let mut in_block = false;
+    let mut fence_char = '`';
+    let mut fence_len = 3;
+    for line in md.lines() {
+        let t = line.trim();
+        if !in_block {
+            if let Some((c, len)) = fence_start(t) {
+                in_block = true;
+                fence_char = c;
+                fence_len = len;
+                inner.clear();
+            }
+        } else if is_closing_fence(t, fence_char, fence_len) {
+            blocks.push(inner.join("\n"));
+            in_block = false;
+        } else {
+            inner.push(line);
+        }
+    }
+    if in_block {
+        blocks.push(inner.join("\n"));
+    }
+    blocks
+}
+
+/// Outcome of resolving a `/copy [arg]` request against a reply's markdown.
+enum CopyResolve {
+    /// The text to place on the clipboard.
+    Text(String),
+    /// The reply has no fenced code block (or there's no reply yet).
+    NoBlocks,
+    /// `/copy N` referenced an out-of-range index; carries the block count.
+    BadIndex(usize),
+}
+
+/// Map `/copy [arg]` to the text to copy. `""` → last block (the common
+/// "copy the command just shown" case); `all` → every block joined by a blank
+/// line; `N` (1-based) → the Nth block.
+fn resolve_copy(md: &str, arg: &str) -> CopyResolve {
+    let blocks = extract_code_blocks(md);
+    if blocks.is_empty() {
+        return CopyResolve::NoBlocks;
+    }
+    let arg = arg.trim();
+    if arg.is_empty() {
+        return CopyResolve::Text(blocks.last().cloned().unwrap_or_default());
+    }
+    if arg.eq_ignore_ascii_case("all") {
+        return CopyResolve::Text(blocks.join("\n\n"));
+    }
+    match arg.parse::<usize>() {
+        Ok(n) if (1..=blocks.len()).contains(&n) => CopyResolve::Text(blocks[n - 1].clone()),
+        _ => CopyResolve::BadIndex(blocks.len()),
+    }
+}
+
+/// Write `text` to the system clipboard. Tries arboard (system clipboard
+/// API) first; falls back to OSC 52 emitted to `stdout` for headless / SSH
+/// sessions where no windowing system is available.
+///
+/// OSC 52 format: `\x1b]52;c;<base64>\x1b\\`
+///
+/// This is the public entry-point used by both the `/copy` command and the
+/// retained renderer's auto-copy path (issue #699).
+pub(crate) fn copy_text_to_clipboard_osc52(text: &str) -> bool {
+    // Tier 1: system clipboard via arboard (desktop)
+    if try_arboard_clipboard(text) {
+        return true;
+    }
+    // Tier 2: OSC 52 escape sequence. Only emit when stdout is a real
+    // terminal — piping OSC bytes into a file or another process is
+    // meaningless (issue #699 P4).
+    use std::io::IsTerminal as _;
+    if !std::io::stdout().is_terminal() {
+        return false;
+    }
+    write_osc52_clipboard_to(&mut std::io::stdout(), text)
+}
+
+/// Variant of [`copy_text_to_clipboard_osc52`] that emits the OSC 52
+/// fallback through `writer` instead of raw stdout.  Retained-mode
+/// renderers should use this with their own `BufWriter<Stdout>` so the
+/// escape sequence stays ordered with buffered body/content writes.
+pub(crate) fn copy_text_to_clipboard_osc52_via(
+    writer: &mut impl std::io::Write,
+    text: &str,
+) -> bool {
+    if try_arboard_clipboard(text) {
+        return true;
+    }
+    write_osc52_clipboard_to(writer, text)
+}
+
+fn try_arboard_clipboard(text: &str) -> bool {
+    arboard::Clipboard::new()
+        .and_then(|mut c| c.set_text(text.to_string()))
+        .is_ok()
+}
+
+/// Emit an OSC 52 escape sequence through `writer`.
+fn write_osc52_clipboard_to(writer: &mut impl std::io::Write, text: &str) -> bool {
+    let seq = encode_osc52("c", text);
+    writer.write_all(seq.as_bytes()).is_ok() && writer.flush().is_ok()
+}
+
+/// Build an OSC 52 escape sequence: `ESC ]52;<buffer>;<base64> ST`.
+/// `buffer` is typically `"c"` (clipboard) or `"p"` (primary selection).
+///
+/// Note: some terminals cap OSC payloads at ~4096 bytes. For code blocks
+/// longer than ~3 KB the OSC 52 path may be silently truncated; the arboard
+/// desktop path (tier 1) has no such limit and will succeed first on any
+/// machine with a windowing system.
+pub(crate) fn encode_osc52(buffer: &str, text: &str) -> String {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(text);
+    format!("\x1b]52;{};{}\x1b\\", buffer, b64)
 }
 
 #[cfg(test)]
@@ -3506,6 +3832,37 @@ fn run_oauth_with_renderer(
     session.finish(Some(&ctx.telemetry))
 }
 
+/// Run `coding_plan::run()` on a blocking thread to prevent
+/// `reqwest::blocking::Client`'s internal tokio runtime from being
+/// dropped inside the TUI's async context. Returns the mutated config
+/// alongside the report — the caller MUST write the returned config back
+/// into `ctx.config`.
+///
+/// See `run_login_flow` for the rationale — the short version is that
+/// `reqwest::blocking::Client` creates its own runtime, and dropping it
+/// inside an existing runtime panics with "Cannot drop a runtime in a
+/// context where blocking is not allowed".
+fn run_coding_plan_blocking(
+    config: &atomcode_core::config::Config,
+    tel: &std::sync::Arc<atomcode_telemetry::Telemetry>,
+) -> Result<(atomcode_core::config::Config, atomcode_core::coding_plan::SetupReport)> {
+    let mut cfg = config.clone();
+    let tel = tel.clone();
+    // Run on a dedicated OS thread so `reqwest::blocking::Client`'s
+    // internal tokio runtime is created AND dropped outside the TUI's
+    // async context. Using `std::thread` instead of
+    // `tokio::task::spawn_blocking` keeps the call site synchronous
+    // (`run_login_flow` isn't async) and avoids the need to
+    // `Handle::block_on`.
+    std::thread::spawn(move || {
+        let report = atomcode_core::coding_plan::run(&mut cfg, Some(&tel));
+        (cfg, report)
+    })
+    .join()
+    .map_err(|_| anyhow::anyhow!("coding plan flow panicked"))
+    .and_then(|(cfg, report)| Ok((cfg, report?)))
+}
+
 /// Run the full login + CodingPlan setup flow: OAuth (if needed) →
 /// claim → fetch models + register providers → fetch status. Shares
 /// the orchestrator with `atomcode login` / `atomcode codingplan` (CLI).
@@ -3544,6 +3901,14 @@ pub(crate) fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> 
     // stdin / stdout interaction, so we don't need to suspend the
     // renderer. `step_login` short-circuits via `is_logged_in()`.
     //
+    // CodingPlan's `Client` wraps `reqwest::blocking::Client`, which
+    // internally creates its own tokio runtime. Dropping that runtime
+    // inside the TUI's async context (where this slash command runs)
+    // panics with "Cannot drop a runtime in a context where blocking is
+    // not allowed" and `panic = "abort"` kills the process. Run the
+    // whole flow on a blocking thread so the internal runtime is created
+    // and dropped outside the async context.
+    //
     // If the stored token is locally valid (file present, expires_in
     // not yet past) but the server rejects it (revoked, refresh-token
     // dead, etc.), the orchestrator surfaces `report.auth_expired =
@@ -3552,24 +3917,39 @@ pub(crate) fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> 
     // this the user sees "✓ already logged in as X" followed by
     // "✗ claim failed — run `atomcode login` again" and has to do
     // manually what `/codingplan` could do itself.
-    let mut report = atomcode_core::coding_plan::run(&mut ctx.config, Some(&ctx.telemetry));
-    if matches!(&report, Ok(r) if r.auth_expired) {
+    let (cfg_after, mut report) = match run_coding_plan_blocking(&ctx.config, &ctx.telemetry) {
+        Ok((cfg, r)) => (cfg, r),
+        Err(e) => {
+            renderer.render(UiLine::Error(format!("internal error: {e:#}")));
+            renderer.flush();
+            return Ok(());
+        }
+    };
+    ctx.config = cfg_after;
+    if report.auth_expired {
         renderer.render(UiLine::CommandOutput(t(Msg::CpReauthAfter401).into_owned()));
         renderer.flush();
         match run_oauth_with_renderer(renderer, ctx)
             .and_then(|auth| atomcode_core::auth::save_auth(&auth).map(|_| auth))
         {
             Ok(_) => {
-                report = atomcode_core::coding_plan::run(&mut ctx.config, Some(&ctx.telemetry));
+                let (cfg_after2, r2) = match run_coding_plan_blocking(&ctx.config, &ctx.telemetry) {
+                    Ok((cfg, r)) => (cfg, r),
+                    Err(e) => {
+                        renderer.render(UiLine::Error(format!("internal error: {e:#}")));
+                        renderer.flush();
+                        return Ok(());
+                    }
+                };
+                ctx.config = cfg_after2;
+                report = r2;
             }
             Err(e) => {
                 // Re-OAuth itself failed (user pressed ESC, network
                 // dead, etc.). Render the *original* report so they
                 // still see what triggered the retry, then surface the
                 // OAuth error.
-                if let Ok(r) = &report {
-                    renderer.render(UiLine::CommandOutput(r.render()));
-                }
+                renderer.render(UiLine::CommandOutput(report.render()));
                 renderer.render(UiLine::Error(
                     t(Msg::CodingPlanSetupFailed {
                         error: &e.to_string(),
@@ -3582,56 +3962,206 @@ pub(crate) fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> 
         }
     }
 
-    match report {
-        Ok(report) => {
-            if report.should_persist_config() {
-                // Config mutation only persists when critical steps passed —
-                // don't write a half-set-up config if login or models failed.
-                save_and_reload(ctx, renderer);
-                // Stamp the drift-monitor sync marker alongside the config
-                // write. Failures are non-fatal: at worst the 24h staleness
-                // hint mis-fires once.
-                let _ = atomcode_core::coding_plan::write_last_sync_now();
-                // Also bump our own last-seen timestamp so the cross-process
-                // sync-check on the next keystroke doesn't redundantly
-                // reload the config we just saved ourselves.
-                ctx.monitor_last_sync_seen = atomcode_core::coding_plan::read_last_sync();
-                // Sync ctx.model_name with the freshly-picked default so the
-                // status line and the next turn use the right model without
-                // requiring a /reload.
-                if let Some(p) = ctx.config.providers.get(&ctx.config.default_provider) {
-                    ctx.model_name = p.model.clone();
-                }
-                // Clear any stale drift warning now that we've just
-                // re-synced. Also reset the cooldown so the next
-                // pre-turn trigger (if conditions change) can fire
-                // immediately — no need to wait 15 min after a manual
-                // refresh.
-                if let Ok(mut g) = ctx.monitor_warning.lock() {
-                    *g = None;
-                }
-                ctx.monitor_last_check_at = None;
-                // Same for usage slot — a fresh /login run may have
-                // rotated the quota window or switched plan tiers.
-                if let Ok(mut g) = ctx.usage_slot.lock() {
-                    *g = None;
-                }
-                ctx.usage_last_check_at = None;
-            }
-            renderer.render(UiLine::CommandOutput(report.render()));
-            renderer.flush();
+    if report.should_persist_config() {
+        // Config mutation only persists when critical steps passed —
+        // don't write a half-set-up config if login or models failed.
+        save_and_reload(ctx, renderer);
+        // Stamp the drift-monitor sync marker alongside the config
+        // write. Failures are non-fatal: at worst the 24h staleness
+        // hint mis-fires once.
+        let _ = atomcode_core::coding_plan::write_last_sync_now();
+        // Also bump our own last-seen timestamp so the cross-process
+        // sync-check on the next keystroke doesn't redundantly
+        // reload the config we just saved ourselves.
+        ctx.monitor_last_sync_seen = atomcode_core::coding_plan::read_last_sync();
+        // Update `ctx.model_name` to reflect the new default provider from
+        // the just-completed login/setup. This ensures the status line shows
+        // the current model immediately rather than the pre-login value.
+        // The bridge's ReloadConfig is asynchronous (sent by `save_and_reload`
+        // above) — if the bridge fails to switch (e.g. gateway signer
+        // unavailable), the user will see the error on their next chat turn
+        // and can fall back to `/model`. This matches `/model`'s approach
+        // which also updates `ctx.model_name` optimistically.
+        if let Some(p) = ctx.config.providers.get(&ctx.config.default_provider) {
+            ctx.model_name = p.model.clone();
         }
-        Err(e) => {
-            renderer.render(UiLine::Error(
-                t(Msg::CodingPlanSetupFailed {
-                    error: &format!("{:#}", e),
-                })
-                .into_owned(),
-            ));
-            renderer.flush();
+        // NOTE: the footer context window is NOT refreshed here — `run_login_flow`
+        // has no `UiState` handle. The post-login window self-corrects on the
+        // first turn's ContextStats; threading state through just for this rare
+        // path isn't worth it. The /model picker + reload paths do refresh it.
+        // Clear any stale drift warning now that we've just
+        // re-synced. Also reset the cooldown so the next
+        // pre-turn trigger (if conditions change) can fire
+        // immediately — no need to wait 15 min after a manual
+        // refresh.
+        if let Ok(mut g) = ctx.monitor_warning.lock() {
+            *g = None;
+        }
+        ctx.monitor_last_check_at = None;
+        // Same for usage slot — a fresh /login run may have
+        // rotated the quota window or switched plan tiers.
+        if let Ok(mut g) = ctx.usage_slot.lock() {
+            *g = None;
+        }
+        ctx.usage_last_check_at = None;
+    }
+    renderer.render(UiLine::CommandOutput(report.render()));
+    renderer.flush();
+    Ok(())
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::{extract_code_blocks, resolve_copy, CopyResolve};
+
+    const REPLY: &str = "Run cmake + build:\n\
+        ```\n\
+        cmake D:\\proj -DBUILD=ON -DLONG=\"a very long windows path here\"\n\
+        ```\n\
+        then:\n\
+        ```bash\n\
+        cmake --build . --target demo -j4\n\
+        ```";
+
+    #[test]
+    fn extracts_blocks_verbatim_in_order() {
+        let blocks = extract_code_blocks(REPLY);
+        assert_eq!(blocks.len(), 2);
+        // No hard-wrap, no PAD indent — the command is one logical line.
+        assert_eq!(
+            blocks[0],
+            "cmake D:\\proj -DBUILD=ON -DLONG=\"a very long windows path here\""
+        );
+        assert_eq!(blocks[1], "cmake --build . --target demo -j4");
+    }
+
+    #[test]
+    fn multiline_block_preserves_inner_newlines_and_indent() {
+        let md = "```\nline1\n  indented2\nline3\n```";
+        let blocks = extract_code_blocks(md);
+        assert_eq!(blocks, vec!["line1\n  indented2\nline3".to_string()]);
+    }
+
+    #[test]
+    fn unterminated_fence_still_yields_partial() {
+        // A reply truncated mid-stream — still copyable.
+        let md = "```\nhalf a command";
+        assert_eq!(extract_code_blocks(md), vec!["half a command".to_string()]);
+    }
+
+    #[test]
+    fn no_fence_yields_nothing() {
+        assert!(extract_code_blocks("just prose, `inline code` only").is_empty());
+    }
+
+    #[test]
+    fn longer_fence_can_contain_a_shorter_fence() {
+        let md = "````markdown\n```rust\nfn main() {}\n```\n````";
+        assert_eq!(
+            extract_code_blocks(md),
+            vec!["```rust\nfn main() {}\n```".to_string()]
+        );
+    }
+
+    #[test]
+    fn tilde_fence_requires_a_matching_marker() {
+        let md = "~~~text\n```\nstill inside\n~~~";
+        assert_eq!(extract_code_blocks(md), vec!["```\nstill inside".to_string()]);
+    }
+
+    #[test]
+    fn resolve_default_picks_last_block() {
+        match resolve_copy(REPLY, "") {
+            CopyResolve::Text(t) => assert_eq!(t, "cmake --build . --target demo -j4"),
+            _ => panic!("default should resolve to the last block"),
         }
     }
-    Ok(())
+
+    #[test]
+    fn resolve_index_is_one_based() {
+        match resolve_copy(REPLY, "1") {
+            CopyResolve::Text(t) => assert!(t.starts_with("cmake D:\\proj")),
+            _ => panic!("/copy 1 should pick the first block"),
+        }
+    }
+
+    #[test]
+    fn resolve_all_joins_every_block() {
+        match resolve_copy(REPLY, "all") {
+            CopyResolve::Text(t) => {
+                assert!(t.contains("-DBUILD=ON"));
+                assert!(t.contains("--build ."));
+            }
+            _ => panic!("/copy all should join blocks"),
+        }
+    }
+
+    #[test]
+    fn resolve_bad_index_reports_count() {
+        assert!(matches!(resolve_copy(REPLY, "9"), CopyResolve::BadIndex(2)));
+        assert!(matches!(resolve_copy(REPLY, "0"), CopyResolve::BadIndex(2)));
+        assert!(matches!(resolve_copy(REPLY, "x"), CopyResolve::BadIndex(2)));
+    }
+
+    #[test]
+    fn resolve_no_blocks_when_reply_has_none() {
+        assert!(matches!(resolve_copy("plain reply", ""), CopyResolve::NoBlocks));
+        assert!(matches!(resolve_copy("", ""), CopyResolve::NoBlocks));
+    }
+}
+
+#[cfg(test)]
+mod expand_cd_target_tests {
+    use super::expand_cd_target;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn tilde_accepts_forward_and_back_slash() {
+        let home = PathBuf::from("/home/u");
+        let cwd = PathBuf::from("/work");
+        // `~/Desktop` and `~\Desktop` (Windows) must both expand to <home>/Desktop.
+        assert_eq!(
+            expand_cd_target("~/Desktop", Some(&home), &cwd, None).unwrap(),
+            home.join("Desktop")
+        );
+        assert_eq!(
+            expand_cd_target("~\\Desktop", Some(&home), &cwd, None).unwrap(),
+            home.join("Desktop")
+        );
+        assert_eq!(expand_cd_target("~", Some(&home), &cwd, None).unwrap(), home);
+    }
+
+    #[test]
+    fn tilde_strips_all_leading_separators_no_home_escape() {
+        // `~//Desktop` / `~\\Desktop` (double separator, easy typo) must stay
+        // home-relative — NOT degrade to the absolute `/Desktop` that a single
+        // `strip_prefix` would leave (Path::join with an absolute arg drops home).
+        let home = PathBuf::from("/home/u");
+        let cwd = PathBuf::from("/work");
+        assert_eq!(
+            expand_cd_target("~//Desktop", Some(&home), &cwd, None).unwrap(),
+            home.join("Desktop")
+        );
+        assert_eq!(
+            expand_cd_target("~\\\\Desktop", Some(&home), &cwd, None).unwrap(),
+            home.join("Desktop")
+        );
+    }
+
+    #[test]
+    fn relative_joins_cwd_absolute_kept() {
+        let cwd = PathBuf::from("/work");
+        assert_eq!(expand_cd_target("sub", None, &cwd, None).unwrap(), cwd.join("sub"));
+        assert_eq!(expand_cd_target("/abs/path", None, &cwd, None).unwrap(), Path::new("/abs/path"));
+    }
+
+    #[test]
+    fn dash_uses_previous_dir() {
+        let cwd = PathBuf::from("/work");
+        let prev = PathBuf::from("/old");
+        assert_eq!(expand_cd_target("-", None, &cwd, Some(&prev)).unwrap(), prev);
+        assert!(expand_cd_target("-", None, &cwd, None).is_err());
+    }
 }
 
 #[cfg(test)]

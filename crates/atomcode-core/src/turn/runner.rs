@@ -426,12 +426,18 @@ impl TurnRunner {
                             biased;
 
             _ = cancel.cancelled() => {
-                                conversation.finalize_stream();
+                                conversation.finalize_stream_with_reasoning(
+                                    reasoning_opt(&reasoning_buf),
+                                    std::mem::take(&mut thinking_blocks),
+                                );
                                 tel_return!(TurnResult::Cancelled, 0u32);
                             }
 
                             _ = tokio::time::sleep(timeout) => {
-                                conversation.finalize_stream();
+                                conversation.finalize_stream_with_reasoning(
+                                    reasoning_opt(&reasoning_buf),
+                                    std::mem::take(&mut thinking_blocks),
+                                );
                                 tel_return!(TurnResult::Failed(format!(
                                     "Stream timeout: no event for {:?}",
                                     timeout
@@ -463,7 +469,10 @@ impl TurnRunner {
                                                     visible_text_buf.push_str(&visible);
                                                     let _ = event_tx
                                                         .send(TurnEvent::TextDelta(visible));
-                                                    conversation.finalize_stream();
+                                                    conversation.finalize_stream_with_reasoning(
+                                                        reasoning_opt(&reasoning_buf),
+                                                        std::mem::take(&mut thinking_blocks),
+                                                    );
                                                     tel_return!(
                                                         TurnResult::Failed(reason),
                                                         0u32
@@ -669,7 +678,15 @@ impl TurnRunner {
                                             // 3-retry-with-backoff path takes over and
                                             // surfaces the issue to the user instead of
                                             // burying it as success.
-                                            let promoted = std::mem::take(&mut reasoning_buf);
+                                            // is_only_placeholder_filler already routed
+                                            // PURE-placeholder buffers to the empty-response
+                                            // path above, so we only reach here with REAL
+                                            // content — but a mimicking thinking model can
+                                            // splice placeholder copies INTO that content
+                                            // (mixed case). Strip them so the sentinel never
+                                            // surfaces in the user-visible answer.
+                                            let promoted = std::mem::take(&mut reasoning_buf)
+                                                .replace(crate::provider::REASONING_PLACEHOLDER, "");
                                             conversation.push_delta(&promoted);
                                             text_buf.push_str(&promoted);
                                             // Reasoning channel doesn't carry tool_call XML
@@ -746,7 +763,10 @@ impl TurnRunner {
                                     }
 
                                     Some(Ok(StreamEvent::Error(e))) => {
-                                        conversation.finalize_stream();
+                                        conversation.finalize_stream_with_reasoning(
+                                            reasoning_opt(&reasoning_buf),
+                                            std::mem::take(&mut thinking_blocks),
+                                        );
                                         tel_return!(TurnResult::Failed(e), 0u32);
                                     }
 
@@ -760,13 +780,20 @@ impl TurnRunner {
                                     }
 
                                     Some(Err(e)) => {
-                                        conversation.finalize_stream();
+                                        conversation.finalize_stream_with_reasoning(
+                                            reasoning_opt(&reasoning_buf),
+                                            std::mem::take(&mut thinking_blocks),
+                                        );
                                         tel_return!(TurnResult::Failed(e.to_string()), 0u32);
                                     }
 
                                     None => {
-                                        // Stream ended without Done event
-                                        conversation.finalize_stream();
+                                        // Stream ended without Done event — preserve any
+                                        // captured reasoning, mirroring the Done branch.
+                                        conversation.finalize_stream_with_reasoning(
+                                            reasoning_opt(&reasoning_buf),
+                                            std::mem::take(&mut thinking_blocks),
+                                        );
                                         break;
                                     }
                                 }
@@ -1299,71 +1326,9 @@ impl TurnRunner {
         // ghost inflight rows in scrollback). When we reach here the
         // call has already cleared that guard exactly once.
 
-        // Check permission via the injected PermissionDecider.
-        // AutoApprove tools execute immediately; RequireApproval tools go through
-        // the decider which handles interactive prompts or automatic policy.
-        let approval = tool.approval_with_context(&call.arguments, &self.context);
-        if let crate::tool::ApprovalRequirement::RequireApproval(ref reason)
-        | crate::tool::ApprovalRequirement::RequireApprovalAlways(ref reason)
-        | crate::tool::ApprovalRequirement::RequireApprovalScoped { ref reason, .. } = approval
-        {
-            // Only emit the ApprovalRequested event (which triggers the
-            // TUI approval prompt) when the decider actually needs user
-            // input.  If the PermissionStore already has a session grant
-            // or override (e.g. the user pressed [A] on a prior call of
-            // the same tool in this batch), `will_auto_approve` returns
-            // true and we skip the event — the subsequent `decide()` call
-            // will return Allow without blocking.  Without this guard,
-            // parallel MCP calls show N redundant "Waiting for approval"
-            // prompts even though all but the first are auto-resolved.
-            let needs_prompt = !self.permission.will_auto_approve(call, &approval);
-            if needs_prompt {
-                // Emit an informational event carrying a snapshot of
-                // conversation state so the TUI can persist mid-turn
-                // session state (e.g. for `/bg`). Only clone here
-                // (lazily, when approval is actually needed) instead
-                // of per-tool-call — avoids O(N) full message-list
-                // clones for batch turns with many tools.
-                let _ = event_tx.send(TurnEvent::ApprovalRequested {
-                    tool_name: call.name.clone(),
-                    reason: reason.clone(),
-                    call: call.clone(),
-                    snapshot: conversation.snapshot(),
-                });
-            }
-
-            let decision = self.permission.decide(call, &approval).await;
-            if !matches!(decision, PermissionDecision::Allow) {
-                let output = format!("Tool '{}' was denied by the user.", call.name);
-                let _ = event_tx.send(TurnEvent::ToolCallResult {
-                    call_id: call.id.clone(),
-                    name: call.name.clone(),
-                    output: output.clone(),
-                    success: false,
-                    duration: std::time::Duration::ZERO,
-                });
-            self.context.telemetry.track(TelemetryEvent::ToolCall {
-                name: corrected_name.clone(),
-                success: false,
-                duration_ms: 0,
-                error_kind: Some(ToolErrorKind::DeniedByUser),
-                error_data: Some(serde_json::json!({
-                    "tool_name": corrected_name,
-                    "duration_ms": 0,
-                    "args_summary": build_args_summary(&corrected_name, &call.arguments),
-                    "approval_reason": reason,
-                    "reason": "User denied tool execution",
-                }).to_string()),
-            });
-                return ToolResult {
-                    call_id: call.id.clone(),
-                    output,
-                    success: false,
-                };
-            }
-        }
-
-        // --- 统一 PreToolUse Hook ---
+        // --- 统一 PreToolUse Hook (before approval — Issue #512) ---
+        // PreToolUse hooks run BEFORE the approval check so that an explicit
+        // "allow" from a hook can skip the ApprovalPrompt entirely.
         let working_dir = self.context.working_dir.read().await.clone();
         let pr_hook_ctx = HookCtx::new(
             call.name.clone(),
@@ -1381,11 +1346,17 @@ impl TurnRunner {
         self.hook_engine.trigger_on_tool_call_start(&tc_start_ctx).await;
 
         let mut final_args = call.arguments.clone();
+        // Deferred init: every non-diverging match arm below assigns this (the
+        // `Err` arm returns early), so a `= false` initializer was dead.
+        let hook_explicitly_allowed;
         match self.hook_engine.trigger_pre_tool_use(&pr_hook_ctx).await {
-            Ok(Some(new_args)) => {
+            Ok((Some(new_args), allowed)) => {
                 final_args = new_args;
+                hook_explicitly_allowed = allowed;
             }
-            Ok(None) => {}
+            Ok((None, allowed)) => {
+                hook_explicitly_allowed = allowed;
+            }
             Err(reason) => {
                 let output = format!("Tool '{}' was blocked by hook: {}", call.name, reason);
                 let _ = event_tx.send(TurnEvent::ToolCallResult {
@@ -1413,6 +1384,74 @@ impl TurnRunner {
                     output,
                     success: false,
                 };
+            }
+        }
+
+        // Check permission via the injected PermissionDecider.
+        // AutoApprove tools execute immediately; RequireApproval tools go through
+        // the decider which handles interactive prompts or automatic policy.
+        // Skip approval entirely when a PreToolUse hook explicitly allowed
+        // the tool call (Issue #512).
+        if !hook_explicitly_allowed {
+            let approval = tool.approval_with_context(&final_args, &self.context);
+            if let crate::tool::ApprovalRequirement::RequireApproval(ref reason)
+            | crate::tool::ApprovalRequirement::RequireApprovalAlways(ref reason)
+            | crate::tool::ApprovalRequirement::RequireApprovalScoped { ref reason, .. } = approval
+            {
+                // Only emit the ApprovalRequested event (which triggers the
+                // TUI approval prompt) when the decider actually needs user
+                // input.  If the PermissionStore already has a session grant
+                // or override (e.g. the user pressed [A] on a prior call of
+                // the same tool in this batch), `will_auto_approve` returns
+                // true and we skip the event — the subsequent `decide()` call
+                // will return Allow without blocking.  Without this guard,
+                // parallel MCP calls show N redundant "Waiting for approval"
+                // prompts even though all but the first are auto-resolved.
+                let needs_prompt = !self.permission.will_auto_approve(call, &approval);
+                if needs_prompt {
+                    // Emit an informational event carrying a snapshot of
+                    // conversation state so the TUI can persist mid-turn
+                    // session state (e.g. for `/bg`). Only clone here
+                    // (lazily, when approval is actually needed) instead
+                    // of per-tool-call — avoids O(N) full message-list
+                    // clones for batch turns with many tools.
+                    let _ = event_tx.send(TurnEvent::ApprovalRequested {
+                        tool_name: call.name.clone(),
+                        reason: reason.clone(),
+                        call: call.clone(),
+                        snapshot: conversation.snapshot(),
+                    });
+                }
+
+                let decision = self.permission.decide(call, &approval).await;
+                if !matches!(decision, PermissionDecision::Allow) {
+                    let output = format!("Tool '{}' was denied by the user.", call.name);
+                    let _ = event_tx.send(TurnEvent::ToolCallResult {
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        output: output.clone(),
+                        success: false,
+                        duration: std::time::Duration::ZERO,
+                    });
+                self.context.telemetry.track(TelemetryEvent::ToolCall {
+                    name: corrected_name.clone(),
+                    success: false,
+                    duration_ms: 0,
+                    error_kind: Some(ToolErrorKind::DeniedByUser),
+                    error_data: Some(serde_json::json!({
+                        "tool_name": corrected_name,
+                        "duration_ms": 0,
+                        "args_summary": build_args_summary(&corrected_name, &call.arguments),
+                        "approval_reason": reason,
+                        "reason": "User denied tool execution",
+                    }).to_string()),
+                });
+                    return ToolResult {
+                        call_id: call.id.clone(),
+                        output,
+                        success: false,
+                    };
+                }
             }
         }
 
@@ -1597,6 +1636,22 @@ fn is_only_placeholder_filler(reasoning: &str) -> bool {
         .replace(crate::provider::REASONING_PLACEHOLDER, "")
         .trim()
         .is_empty()
+}
+
+/// `None` for an empty/whitespace reasoning buffer, else `Some(buf)`.
+///
+/// Used at every stream-termination site (Done, error, abort, stream-end) so
+/// any captured thinking-model reasoning is preserved into history rather than
+/// dropped — `finalize_stream_with_reasoning(None, _)` is identical to the old
+/// `finalize_stream()`, so non-thinking models are unaffected. Preserving real
+/// reasoning means the next request echoes it instead of falling back to the
+/// `REASONING_PLACEHOLDER` filler.
+fn reasoning_opt(buf: &str) -> Option<&str> {
+    if buf.trim().is_empty() {
+        None
+    } else {
+        Some(buf)
+    }
 }
 
 fn normalize_tool_args(args: &str) -> String {
@@ -2165,6 +2220,17 @@ mod is_only_placeholder_filler_tests {
         // the real reasoning we'd want to keep.
         let mixed = format!("{} but actually I see now that...", REASONING_PLACEHOLDER);
         assert!(!is_only_placeholder_filler(&mixed));
+    }
+
+    #[test]
+    fn reasoning_opt_maps_empty_to_none_and_content_to_some_verbatim() {
+        use super::reasoning_opt;
+        assert_eq!(reasoning_opt(""), None);
+        assert_eq!(reasoning_opt("   \n\t "), None);
+        assert_eq!(reasoning_opt("real thinking"), Some("real thinking"));
+        // Emptiness is judged after trim, but the value is returned verbatim
+        // (never trimmed) so we never mutate captured reasoning.
+        assert_eq!(reasoning_opt("  pad  "), Some("  pad  "));
     }
 }
 

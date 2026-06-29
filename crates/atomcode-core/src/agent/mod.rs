@@ -6,6 +6,8 @@ pub mod background;
 pub mod git_auto_commit;
 pub mod git_checkpoint;
 pub mod compression;
+pub mod goal;
+pub mod goal_evaluator;
 pub mod parallel_edit;
 pub mod subtask_driver;
 
@@ -127,6 +129,12 @@ pub enum AgentCommand {
     LocalShell {
         cmd: String,
     },
+    /// Set a goal condition — agent will loop until evaluator says met.
+    SetGoal {
+        condition: String,
+    },
+    /// Clear the active goal.
+    ClearGoal,
     /// Shutdown the agent.
     Shutdown,
 }
@@ -371,6 +379,14 @@ pub enum AgentEvent {
         turns: usize,
         reason: String,
     },
+    /// Goal evaluator update — TUI shows progress.
+    GoalUpdate {
+        active: bool,
+        round: u32,
+        elapsed_secs: u64,
+        condition: String,
+        last_reason: Option<String>,
+    },
     /// `/background` task finished. `summary` is the final assistant text
     /// (truncated if long). `success` is false on error / timeout / cancel.
     BackgroundComplete {
@@ -425,6 +441,8 @@ pub enum AgentEvent {
     PeerBusy(bool),
     /// 同步会话的另一视图（webui 下拉框）切换了模型。TUI 据此更新头部显示与活动 provider。
     ProviderChanged(String),
+    /// 同步会话的另一视图（webui）创建了新会话。TUI 据此跟随切换到新会话。
+    SessionSwitched(String),
 }
 
 /// The current phase of the agent (for UI display).
@@ -472,6 +490,13 @@ pub struct AgentLoop {
     /// TurnRunner owns the provider, tools, and context.
     pub turn_runner: TurnRunner,
     pub permission_store: std::sync::Arc<std::sync::RwLock<PermissionStore>>,
+    /// `--dangerously-skip-permissions` / `-y`: auto-approve every tool without
+    /// prompting. Stored here (not just on the decider) so `AgentRuntimeFactory`
+    /// can read it back via `from_initial_loop` and propagate the bypass to every
+    /// runtime it re-spawns (/session, /resume, /bg). Without it, a re-spawned
+    /// runtime silently re-enabled approval prompts while the ⚠ BYPASS badge
+    /// stayed on (issue #714).
+    pub dangerously_skip_permissions: bool,
     pub config: Config,
     /// Context construction strategy for the active provider. Selected
     /// at construction via `ctx::for_provider` and rebuilt on
@@ -512,6 +537,13 @@ pub struct AgentLoop {
     /// LLM returns no tool calls, or when the step budget is hit).
     max_turns: Option<usize>,
     retry_count: usize,
+    /// Independent retry budget for empty-response failures (provider
+    /// returned 200 OK with no text and no tool calls). Kept separate from
+    /// `retry_count` because an empty response is an instant, transient
+    /// upstream hiccup that usually recovers on a quick resend — it gets
+    /// more attempts and a far shorter backoff than the generic error path.
+    /// Reset alongside `retry_count` on each new user message / goal round.
+    empty_response_retries: usize,
     /// Tool-call IDs already forwarded to the renderer in the current
     /// user turn. Cleared at the start of each new user message (in
     /// `process_user_input` per-turn reset block).
@@ -619,6 +651,31 @@ pub struct AgentLoop {
     /// boundaries: SetPlanMode, ClearConversation, ReloadConfig, change_dir.
     cached_system_prompt: Option<String>,
 
+    /// Active /goal state. Default is inactive (no goal set).
+    goal: goal::GoalState,
+
+    /// Files edited across all rounds of the current /goal session.
+    /// `files_edited_this_turn` is reset every turn boundary, so we maintain
+    /// this separate cumulative set for the evaluator's summary — lets the
+    /// evaluator see progress across many rounds (see CR M13).
+    /// Cleared in `SetGoal` and `finalize_goal_cancelled`.
+    goal_files_edited: Vec<String>,
+
+    /// Goal evaluator — built lazily in `run()` from evaluator_provider config.
+    goal_evaluator: Option<goal_evaluator::GoalEvaluator>,
+
+    /// Stop reason from the most recent turn loop iteration. Updated by
+    /// `finish_turn` so `run_turn_loop` can return it.
+    last_stop_reason: TurnStopReason,
+
+    /// Set by the inner-turn Shutdown handler so the outer command loop
+    /// can break after `handle_send_message` / `handle_local_shell`
+    /// returns. Without this, Shutdown consumed inside a turn (e.g. /quit
+    /// during Streaming) only cancels the current LLM call and the agent
+    /// stays alive waiting for the next command — the user has to type
+    /// /quit a second time to actually exit.
+    shutdown_requested: std::sync::atomic::AtomicBool,
+
     // Channels
     cmd_rx: mpsc::UnboundedReceiver<AgentCommand>,
     event_tx: mpsc::UnboundedSender<AgentEvent>,
@@ -653,6 +710,9 @@ pub struct AgentRuntimeFactory {
     pub shared_tools: std::sync::Arc<ToolRegistry>,
     pub skill_registry: std::sync::Arc<std::sync::RwLock<SkillRegistry>>,
     pub max_turns: Option<usize>,
+    /// Propagated to every runtime this factory spawns so a `/session` /
+    /// `/resume` / `/bg` re-spawn inherits the launch-time `-y` bypass (issue #714).
+    pub dangerously_skip_permissions: bool,
     runtime_counter: std::sync::Arc<AtomicU64>,
 }
 
@@ -702,7 +762,7 @@ impl AgentRuntimeFactory {
         ));
         tool_context.lsp = self.lsp.clone();
 
-        let (mut loop_, handle) = AgentLoop::new_with_shared_parts(
+        let (mut loop_, handle) = AgentLoop::new_with_shared_parts_skip(
             self.config.clone(),
             provider,
             self.shared_tools.clone(),
@@ -710,6 +770,7 @@ impl AgentRuntimeFactory {
             Some(runtime_label),
             tool_context,
             conversation,
+            self.dangerously_skip_permissions,
         );
         loop_.set_max_turns(self.max_turns);
 
@@ -738,6 +799,7 @@ impl AgentRuntimeFactory {
             shared_tools: agent_loop.tool_registry.clone(),
             skill_registry: agent_loop.skill_registry.clone(),
             max_turns,
+            dangerously_skip_permissions: agent_loop.dangerously_skip_permissions,
             runtime_counter: std::sync::Arc::new(AtomicU64::new(1)),
         }
     }
@@ -757,6 +819,7 @@ impl AgentRuntimeFactory {
             shared_tools,
             skill_registry,
             max_turns: None,
+            dangerously_skip_permissions: false,
             runtime_counter: std::sync::Arc::new(AtomicU64::new(1)),
         }
     }
@@ -878,7 +941,7 @@ impl AgentLoop {
         tool_context: ToolContext,
         conversation: Conversation,
     ) -> (Self, AgentHandle) {
-        Self::new_from_shared_bootstrap(
+        Self::new_with_shared_parts_skip(
             config,
             provider,
             shared_tools,
@@ -887,6 +950,34 @@ impl AgentLoop {
             tool_context,
             conversation,
             false,
+        )
+    }
+
+    /// Same as [`new_with_shared_parts`] but carries the
+    /// `--dangerously-skip-permissions` / `-y` bypass. Used by
+    /// [`AgentRuntimeFactory::spawn_runtime`] so a runtime re-spawned for
+    /// `/session` / `/resume` / `/bg` keeps the launch-time bypass instead of
+    /// silently re-enabling approval prompts (issue #714).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_shared_parts_skip(
+        config: Config,
+        provider: Box<dyn LlmProvider>,
+        shared_tools: std::sync::Arc<ToolRegistry>,
+        skill_registry: std::sync::Arc<std::sync::RwLock<SkillRegistry>>,
+        runtime_label: Option<String>,
+        tool_context: ToolContext,
+        conversation: Conversation,
+        skip_permissions: bool,
+    ) -> (Self, AgentHandle) {
+        Self::new_from_shared_bootstrap(
+            config,
+            provider,
+            shared_tools,
+            skill_registry,
+            runtime_label,
+            tool_context,
+            conversation,
+            skip_permissions,
         )
     }
 
@@ -1024,6 +1115,7 @@ impl AgentLoop {
             tool_registry: shared_tools.clone(),
             turn_runner,
             permission_store,
+            dangerously_skip_permissions: skip_permissions,
             config,
             ctx,
             env_snapshot,
@@ -1036,6 +1128,7 @@ impl AgentLoop {
             turn_count: 0,
             max_turns: None,
             retry_count: 0,
+            empty_response_retries: 0,
             emitted_tool_ids: std::collections::HashSet::new(),
             approval_req_rx,
             approval_resp_tx,
@@ -1064,6 +1157,11 @@ impl AgentLoop {
             datalog,
             cached_system_prompt_extensions: Vec::new(),
             cached_system_prompt: None,
+            goal: goal::GoalState::default(),
+            goal_files_edited: Vec::new(),
+            goal_evaluator: None,
+            last_stop_reason: TurnStopReason::Natural,
+            shutdown_requested: std::sync::atomic::AtomicBool::new(false),
             cmd_rx,
             event_tx,
         };
@@ -1154,14 +1252,103 @@ impl AgentLoop {
             self.cached_system_prompt_extensions.extend(session_msgs);
         }
 
+        // Build goal evaluator from evaluator_provider config (or fall back
+        // to the main provider when not configured).
+        //
+        // `create_provider` may run blocking I/O (OAuth refresh via
+        // `reqwest::blocking::Client`) when the provider config doesn't
+        // carry a static `api_key` (e.g. atomgit endpoints). Calling that
+        // from this async `run()` context panics with "Cannot drop a
+        // runtime in a context where blocking is not allowed". Wrap the
+        // construction in `spawn_blocking` so the blocking client lives
+        // and dies on a blocking-allowed worker thread.
+        //
+        // Failure of an *explicitly configured* evaluator_provider is
+        // surfaced to the TUI via AgentEvent::Error rather than silently
+        // falling back to the main model — otherwise the user thinks they
+        // are paying for a cheap Haiku eval but is actually paying for
+        // the main (Opus-class) model to evaluate every round (CR C6).
+        {
+            let eval_provider: std::sync::Arc<dyn crate::provider::LlmProvider> = match self
+                .config
+                .evaluator_provider
+                .clone()
+            {
+                None => self.turn_runner.provider.clone(),
+                Some(key) => match self.config.providers.get(&key).cloned() {
+                    None => {
+                        let msg = format!(
+                            "[goal] evaluator_provider '{key}' not found in [providers] — using main model. Add `[providers.{key}]` to config or remove `evaluator_provider` to silence this warning."
+                        );
+                        eprintln!("{msg}");
+                        let _ = self.event_tx.send(AgentEvent::Error {
+                            error: msg,
+                            snapshot: self.conversation.snapshot(),
+                        });
+                        self.turn_runner.provider.clone()
+                    }
+                    Some(pc) => {
+                        let build_result = tokio::task::spawn_blocking({
+                            let pc = pc.clone();
+                            move || crate::provider::create_provider(&pc)
+                        })
+                        .await;
+                        match build_result {
+                            Ok(Ok(p)) => std::sync::Arc::from(p),
+                            Ok(Err(e)) => {
+                                let msg = format!(
+                                    "[goal] evaluator_provider '{key}' failed to initialise: {e:#} — using main model for goal evaluation"
+                                );
+                                eprintln!("{msg}");
+                                let _ = self.event_tx.send(AgentEvent::Error {
+                            error: msg,
+                            snapshot: self.conversation.snapshot(),
+                        });
+                                self.turn_runner.provider.clone()
+                            }
+                            Err(join_err) if join_err.is_panic() => {
+                                let msg = format!(
+                                    "[goal] evaluator_provider '{key}' construction panicked: {join_err} — using main model"
+                                );
+                                eprintln!("{msg}");
+                                let _ = self.event_tx.send(AgentEvent::Error {
+                            error: msg,
+                            snapshot: self.conversation.snapshot(),
+                        });
+                                self.turn_runner.provider.clone()
+                            }
+                            Err(join_err) => {
+                                let msg = format!(
+                                    "[goal] evaluator_provider '{key}' construction cancelled: {join_err} — using main model"
+                                );
+                                eprintln!("{msg}");
+                                let _ = self.event_tx.send(AgentEvent::Error {
+                            error: msg,
+                            snapshot: self.conversation.snapshot(),
+                        });
+                                self.turn_runner.provider.clone()
+                            }
+                        }
+                    }
+                },
+            };
+            self.goal_evaluator = Some(goal_evaluator::GoalEvaluator::new(eval_provider));
+        }
+
         while let Some(cmd) = self.cmd_rx.recv().await {
             crate::ctrace!("AGT", "outer cmd_rx pop: {:?}", std::mem::discriminant(&cmd));
             match cmd {
                 AgentCommand::SendMessage { text, images, image_markers } => {
                     self.handle_send_message(text, images, image_markers).await;
+                    if self.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
                 }
                 AgentCommand::LocalShell { cmd } => {
                     self.handle_local_shell(cmd).await;
+                    if self.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
                 }
                 AgentCommand::Cancel => {
                     crate::ctrace!("AGT", "outer Cancel -> cancel_token.cancel() (was_cancelled={})", self.cancel_token.is_cancelled());
@@ -1171,6 +1358,13 @@ impl AgentLoop {
                     // Cancel the current turn — preserve completed content, backfill
                     // (cancelled) for unpaired tool calls, and mark turn as Completed.
                     self.conversation.cancel_current_turn();
+                    // Ctrl+C/Esc must also halt any /goal auto-continuation
+                    // — otherwise the evaluator schedules a new turn right
+                    // after this cancel and the user sees endless
+                    // "(cancelled)" cycles (CR C3).
+                    if self.goal.active {
+                        self.finalize_goal_cancelled();
+                    }
                     // Sync the preserved messages to TUI
                     let snapshot = self.conversation.snapshot();
                     let _ = self.event_tx.send(AgentEvent::TurnCancelled { snapshot });
@@ -1560,6 +1754,18 @@ impl AgentLoop {
                     let snapshot = self.conversation.snapshot();
                     let _ = self.event_tx.send(AgentEvent::MessagesSync { snapshot });
                 }
+                AgentCommand::SetGoal { condition } => {
+                    self.goal = goal::GoalState::new(condition);
+                    self.goal_files_edited.clear();
+                    self.emit_goal_update(true, None);
+                }
+                AgentCommand::ClearGoal => {
+                    let prev_active = self.goal.active;
+                    self.goal.clear();
+                    if prev_active {
+                        self.emit_goal_update(false, Some("cleared by user".into()));
+                    }
+                }
                 AgentCommand::Shutdown => {
                     // --- SessionEnd Hook ---
                     let session_ctx = crate::hook::SessionContext {
@@ -1832,6 +2038,7 @@ impl AgentLoop {
         self.tool_call_count = 0;
         self.turn_count = 0;
         self.retry_count = 0;
+        self.empty_response_retries = 0;
         self.emitted_tool_ids.clear();
         self.files_read_this_turn.clear();
         self.files_edited_this_turn.clear();
@@ -1905,7 +2112,158 @@ impl AgentLoop {
             .event_tx
             .send(AgentEvent::PhaseChange(AgentPhase::Thinking));
 
-        self.run_turn_loop().await;
+        let mut stop_reason = self.run_turn_loop().await;
+
+        // ── Goal auto-continuation loop ──
+        // If user cancelled (Esc/Ctrl+C) mid-turn, halt the goal and tell
+        // the TUI so the indicator clears. Previously this clear was silent
+        // and left the indicator spinning forever (CR C3).
+        if matches!(stop_reason, TurnStopReason::Cancelled) {
+            self.finalize_goal_cancelled();
+            return;
+        }
+
+        while self.goal.active && !self.goal.is_evaluator_exhausted() {
+            // Carry over this turn's edits into the goal-level cumulative set
+            // so the evaluator's summary shows progress across many rounds.
+            for f in self.files_edited_this_turn.iter() {
+                if !self.goal_files_edited.contains(f) {
+                    self.goal_files_edited.push(f.clone());
+                }
+            }
+
+            let summary = self.summarize_recent_turns_for_goal();
+
+            // Evaluator call. Pass our cancel_token so Esc fires immediately
+            // rather than waiting the full 30s evaluator timeout (CR C5).
+            let outcome = if let Some(ref evaluator) = self.goal_evaluator {
+                evaluator
+                    .evaluate(&self.goal.condition, &summary, &self.cancel_token)
+                    .await
+            } else {
+                goal_evaluator::EvalOutcome {
+                    result: goal::GoalResult::Error(anyhow::anyhow!(
+                        "no evaluator configured"
+                    )),
+                    usage: None,
+                }
+            };
+
+            // Accumulate evaluator cost so /goal status shows the full bill.
+            let (prompt_tok, completion_tok) = match &outcome.usage {
+                Some(u) => (Some(u.prompt_tokens), Some(u.completion_tokens)),
+                None => (None, None),
+            };
+            if let Some(u) = outcome.usage.as_ref() {
+                self.goal
+                    .add_tokens((u.prompt_tokens + u.completion_tokens) as u64);
+            }
+
+            // Audit trail: evaluator calls happen between main turns and
+            // therefore aren't covered by the per-turn datalog. Without this,
+            // users debugging "why did the goal stop / why does it keep
+            // looping" have no record of what the evaluator was asked or
+            // what it said (CR M4).
+            let (verdict_for_log, reason_for_log) = match &outcome.result {
+                goal::GoalResult::Met { reason } => ("yes", reason.as_str()),
+                goal::GoalResult::NotMet { reason } => ("no", reason.as_str()),
+                goal::GoalResult::Error(_) => ("error", "(see TUI for details)"),
+            };
+            self.datalog.log_evaluator_round(
+                self.goal.round + 1,
+                verdict_for_log,
+                reason_for_log,
+                prompt_tok,
+                completion_tok,
+            );
+
+            // Cancellation can fire during evaluate() — bail before injecting
+            // any continuation prompt (CR C5).
+            if self.cancel_token.is_cancelled() {
+                self.finalize_goal_cancelled();
+                return;
+            }
+
+            match outcome.result {
+                goal::GoalResult::Met { reason } => {
+                    self.goal.active = false;
+                    self.goal.last_eval_reason = Some(reason.clone());
+                    // TUI renders the "✓ Goal met: ..." banner from the
+                    // GoalUpdate event itself (active=false + reason).
+                    // Avoid sending an extra TextDelta — the alt-screen
+                    // markdown path drops it after a TurnSeparator and the
+                    // user sees nothing.
+                    self.emit_goal_update(false, Some(reason));
+                    break;
+                }
+                goal::GoalResult::NotMet { reason } => {
+                    self.goal.round += 1;
+                    self.goal.last_eval_reason = Some(reason.clone());
+                    self.goal.evaluator_consecutive_failures = 0;
+                    self.emit_goal_update(true, Some(reason.clone()));
+
+                    // Wrap condition in a fence so negative-keyword heuristics
+                    // ("stop"/"cancel"/"wrong") in the literal goal text don't
+                    // trip discipline injections meant for real user feedback
+                    // (CR M6).
+                    self.conversation.add_user_message(&format!(
+                        "Goal not yet met: {}\n\nContinue working toward this goal:\n```\n{}\n```",
+                        reason, self.goal.condition
+                    ));
+
+                    // Reset per-turn state for the next iteration.
+                    self.turn_count = 0;
+                    self.tool_call_count = 0;
+                    self.retry_count = 0;
+                    self.empty_response_retries = 0;
+                    self.cancel_token = CancellationToken::new();
+                    self.files_edited_this_turn.clear();
+                    self.files_read_this_turn.clear();
+
+                    stop_reason = self.run_turn_loop().await;
+
+                    if matches!(stop_reason, TurnStopReason::Cancelled) {
+                        self.finalize_goal_cancelled();
+                        return;
+                    }
+                }
+                goal::GoalResult::Error(e) => {
+                    self.goal.evaluator_consecutive_failures += 1;
+                    let public = format!("{:#}", e);
+                    // Surface every failure so the user sees activity rather
+                    // than ~90s of silence before the final "unavailable"
+                    // message lands (CR M12).
+                    self.emit_goal_update(
+                        true,
+                        Some(format!(
+                            "evaluator failed ({}/{}): {}",
+                            self.goal.evaluator_consecutive_failures,
+                            goal::MAX_EVAL_FAILURES,
+                            public
+                        )),
+                    );
+                    if self.goal.is_evaluator_exhausted() {
+                        self.goal.active = false;
+                        // TUI renders "⚠ Goal stopped: evaluator unavailable …"
+                        // from GoalUpdate's last_reason — no extra TextDelta.
+                        self.emit_goal_update(
+                            false,
+                            Some(format!("evaluator unavailable: {public}")),
+                        );
+                        break;
+                    }
+                    // Backoff so a transient blip can't burn all 3 strikes
+                    // in milliseconds; cooperate with cancel during the wait.
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                        _ = self.cancel_token.cancelled() => {
+                            self.finalize_goal_cancelled();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // needs_planning replaced by task_classifier::TaskType::needs_planning()
@@ -1913,11 +2271,60 @@ impl AgentLoop {
     // auto_diagnose_errors → diagnose.rs
     // find_file_in_project → diagnose.rs
 
+    /// Finalize a user-cancelled turn (Esc / stop button).
+    ///
+    /// Shared by two paths: (1) `run_with_filter` returning
+    /// `TurnResult::Cancelled` because the in-flight LLM stream was interrupted
+    /// mid-turn, and (2) the top-of-loop guard in `run_turn_loop` catching a
+    /// cancellation that landed *between* turns (the previous round finished as
+    /// `UsedTools`/`Responded` before the cancel was observed). Both must leave
+    /// the conversation in a valid state and emit `TurnCancelled` exactly once,
+    /// WITHOUT emitting `TurnComplete` (which would buffer a stale "✓ done · N
+    /// rounds" line that fires on the user's next submission).
+    ///
+    /// Sets `last_stop_reason = Cancelled` FIRST so callers (notably the /goal
+    /// wrapper) see Cancelled and break out of their auto-continuation loop.
+    fn finalize_cancelled(&mut self) -> TurnStopReason {
+        self.last_stop_reason = TurnStopReason::Cancelled;
+        // If AgentCommand::Cancel already marked the turn Completed (the outer
+        // run() handler path calls cancel_current_turn itself), there is nothing
+        // left to backfill — just return.
+        if self.conversation.turn_tracker.active_turn().is_none() {
+            return self.last_stop_reason;
+        }
+        // Preserve completed content + backfill (cancelled) for unpaired tool calls.
+        self.conversation.cancel_current_turn();
+        let snapshot = self.conversation.snapshot();
+        let _ = self.event_tx.send(AgentEvent::TurnCancelled { snapshot });
+        // finish_turn's bookkeeping without emitting TurnComplete (see doc above).
+        self.datalog.end_turn(self.turn_tokens, self.tool_call_count);
+        self.turn_start = None;
+        self.phase = AgentPhase::Idle;
+        let _ = self
+            .event_tx
+            .send(AgentEvent::PhaseChange(AgentPhase::Idle));
+        self.conversation.save(&Conversation::history_path());
+        self.last_stop_reason
+    }
+
     /// Multi-turn execution loop using TurnRunner.
     /// Each iteration calls TurnRunner.run() for one LLM turn, then applies
     /// discipline (reminders, step limits) and decides whether to continue.
-    async fn run_turn_loop(&mut self) {
+    async fn run_turn_loop(&mut self) -> TurnStopReason {
         loop {
+            // User-cancellation guard. The cancel token stays cancelled across
+            // iterations (the inner Cancel handler no longer resets it), so a
+            // stop that landed while the previous round was finishing as
+            // UsedTools/Responded — i.e. *between* turns, before the cancel was
+            // observed by the LLM stream — is caught here instead of silently
+            // starting another reasoning/tool round. Without this the user had
+            // to press stop once per round to fully halt a multi-step task.
+            // The token is reset to a fresh one by handle_send_message (and the
+            // /goal loop) before the next run_turn_loop, so this is only true
+            // for a genuine in-progress cancellation.
+            if self.cancel_token.is_cancelled() {
+                return self.finalize_cancelled();
+            }
             // Turn budget check BEFORE incrementing, so the reported
             // turn_count equals the number of turns actually executed
             // (not including the "would-be" next turn we refuse to run).
@@ -1925,7 +2332,7 @@ impl AgentLoop {
             // the CLI [done] line surfaces it as `stopped=turn_limit`.
             if self.check_turn_limit() {
                 self.finish_turn(TurnStopReason::TurnLimit);
-                return;
+                return self.last_stop_reason;
             }
             self.turn_count += 1;
 
@@ -2391,8 +2798,19 @@ impl AgentLoop {
                             match cmd {
                                 AgentCommand::Cancel => {
                                     crate::ctrace!("AGT", "inner Cancel -> cancel_token.cancel() (was_cancelled={})", cancel_token.is_cancelled());
+                                    // Cancel the in-flight turn. Do NOT reset the
+                                    // token to a fresh one here: it must stay
+                                    // cancelled so the outer turn loop's
+                                    // top-of-loop guard halts the *whole* task
+                                    // instead of starting the next reasoning/tool
+                                    // round. Previously the reset meant one Cancel
+                                    // only interrupted the current step — if the
+                                    // turn finished as UsedTools/Responded the loop
+                                    // continued with a clean token and the user had
+                                    // to press stop once per round. A fresh token is
+                                    // installed by handle_send_message on the next
+                                    // user message.
                                     cancel_token.cancel();
-                                    *cancel_token = CancellationToken::new();
                                 }
                                 AgentCommand::ApproveTool => {
                                     *phase = AgentPhase::Thinking;
@@ -2425,6 +2843,7 @@ impl AgentLoop {
                                 }
                                 AgentCommand::Shutdown => {
                                     cancel_token.cancel();
+                                    self.shutdown_requested.store(true, std::sync::atomic::Ordering::Release);
                                 }
                                 AgentCommand::AppendInput(text) => {
                                     if let Some(ref mut existing) = pending_input {
@@ -2625,7 +3044,7 @@ impl AgentLoop {
                     }
 
                     self.finish_turn(TurnStopReason::Natural);
-                    return;
+                    return self.last_stop_reason;
                 }
                 TurnResult::UsedTools {
                     tool_count,
@@ -2659,7 +3078,7 @@ impl AgentLoop {
                     // Safety cap at 200 tool calls — only for runaway cost protection.
                     if self.check_step_limit() {
                         self.finish_turn(TurnStopReason::StepLimit);
-                        return;
+                        return self.last_stop_reason;
                     }
                     // Continue to next turn
                     self.phase = AgentPhase::Thinking;
@@ -2693,6 +3112,10 @@ impl AgentLoop {
                     // "[API error 请求失败]" lines hardcoded in Chinese that
                     // would also display to English-locale users).
                     let is_official_build_required = is_codingplan_unavailable_error(&e);
+                    // Provider returned 200 OK with a completely empty
+                    // completion (no text, no tool calls). Transient upstream
+                    // hiccup — handled by its own fast-retry branch below.
+                    let is_empty_response = is_empty_response_error(&e);
 
                     if is_official_build_required {
                         self.datalog.log_error(&e);
@@ -2702,7 +3125,49 @@ impl AgentLoop {
                             snapshot: self.conversation.snapshot(),
                         });
                         self.finish_turn(TurnStopReason::Error);
-                        return;
+                        return self.last_stop_reason;
+                    } else if is_empty_response {
+                        // Provider returned a 200 OK with a completely empty
+                        // completion (no text, no tool calls). Confirmed
+                        // transient on deepseek-v4-flash via the atomgit
+                        // gateway, which only forwards to DeepSeek's official
+                        // API: datalog shows the SAME request resent recovers
+                        // (one session logged empty×3 then success on the 4th
+                        // send), and the empty rate was actually HIGHER at
+                        // <10K context than at >100K — so this is an upstream/
+                        // model hiccup, not a context-size or request problem.
+                        // It returns instantly, so the generic 3/6/9s backoff
+                        // is pure wasted latency: retry quickly, a few more
+                        // times, on an independent budget.
+                        if self.empty_response_retries < EMPTY_RESPONSE_MAX_RETRIES {
+                            self.empty_response_retries += 1;
+                            // Front-loaded short backoff: 1,1,2,2,3s (~9s for
+                            // all 5 attempts vs 18s for the old 3-shot path).
+                            let wait =
+                                (((self.empty_response_retries + 1) / 2).min(3)) as u64;
+                            let _ = self.event_tx.send(AgentEvent::TextDelta(format!(
+                                "\n[模型返回空响应，重试中({}/{})...]\n",
+                                self.empty_response_retries, EMPTY_RESPONSE_MAX_RETRIES
+                            )));
+                            tokio::time::sleep(Duration::from_secs(wait)).await;
+                            continue;
+                        } else {
+                            // Exhausted: surface a clear, non-alarming reason
+                            // (not the misleading generic "请求失败") and keep
+                            // the conversation snapshot so the user can simply
+                            // resend.
+                            self.datalog.log_error(&e);
+                            self.report_error("empty_response", &e).await;
+                            let _ = self.event_tx.send(AgentEvent::Error {
+                                error: format!(
+                                    "模型连续 {} 次返回空响应（上游偶发，与上下文长度无关）。可直接回车重试，或稍后再试。",
+                                    EMPTY_RESPONSE_MAX_RETRIES
+                                ),
+                                snapshot: self.conversation.snapshot(),
+                            });
+                            self.finish_turn(TurnStopReason::Error);
+                            return self.last_stop_reason;
+                        }
                     } else if (is_messages_illegal || is_context_overflow) && self.retry_count < 2 {
                         self.retry_count += 1;
                         let sys_prompt = self.build_system_prompt();
@@ -2745,7 +3210,7 @@ impl AgentLoop {
                             snapshot: self.conversation.snapshot(),
                         });
                         self.finish_turn(TurnStopReason::Error);
-                        return;
+                        return self.last_stop_reason;
                     } else if is_insufficient_balance {
                         // Non-retryable: no balance means every retry of this
                         // exact request fails identically. Fail-fast like the
@@ -2759,7 +3224,7 @@ impl AgentLoop {
                             snapshot: self.conversation.snapshot(),
                         });
                         self.finish_turn(TurnStopReason::Error);
-                        return;
+                        return self.last_stop_reason;
                     } else if is_rate_limited && self.retry_count < 5 {
                         self.retry_count += 1;
                         // 指数退避基线（3/6/9/12/15s）。但若网关在错误体里明确给了冷却
@@ -2786,7 +3251,7 @@ impl AgentLoop {
                             snapshot: self.conversation.snapshot(),
                         });
                         self.finish_turn(TurnStopReason::Error);
-                        return;
+                        return self.last_stop_reason;
                     } else if self.retry_count < 3 {
                         self.retry_count += 1;
                         let wait = (self.retry_count as u64 * 3).min(15);
@@ -2805,39 +3270,27 @@ impl AgentLoop {
                             snapshot: self.conversation.snapshot(),
                         });
                         self.finish_turn(TurnStopReason::Error);
-                        return;
+                        return self.last_stop_reason;
                     }
                 }
                 TurnResult::Cancelled => {
-                    // Check if turn was already cancelled by AgentCommand::Cancel
-                    // (which marks the turn as Completed immediately)
-                    if self.conversation.turn_tracker.active_turn().is_none() {
-                        // Already handled by AgentCommand::Cancel - just return
-                        return;
-                    }
-                    // Preserve completed content + backfill (cancelled) for unpaired tool calls
-                    self.conversation.cancel_current_turn();
-                    // Send TurnCancelled event for TUI to sync
-                    let snapshot = self.conversation.snapshot();
-                    let _ = self.event_tx.send(AgentEvent::TurnCancelled { snapshot });
-                    // Do finish_turn's bookkeeping WITHOUT emitting TurnComplete.
-                    // TurnCancelled already tells the TUI the turn ended; emitting
-                    // TurnComplete on top buffers a stale "✓ done · N rounds" line
-                    // that fires the next time the TUI's phase becomes Streaming —
-                    // i.e. right after the user's next submission.
-                    // Note: cancel_current_turn() already marks the turn Completed,
-                    // so complete_current() is a no-op; kept as defensive safety net.
-                    self.datalog
-                        .end_turn(self.turn_tokens, self.tool_call_count);
-                    self.turn_start = None;
-                    self.phase = AgentPhase::Idle;
-                    let _ = self
-                        .event_tx
-                        .send(AgentEvent::PhaseChange(AgentPhase::Idle));
-                    self.conversation.save(&Conversation::history_path());
-                    return;
+                    // In-flight stream interrupted mid-turn. Shared finalize:
+                    // marks Cancelled first (so the /goal wrapper breaks out of
+                    // its auto-continuation loop instead of scheduling another
+                    // "(cancelled)" round), backfills unpaired tool calls, and
+                    // emits TurnCancelled without a stale TurnComplete.
+                    return self.finalize_cancelled();
                 }
             }
+        }
+        // run_turn_loop's body is `loop { ... }` — every match arm returns,
+        // so the post-loop expression below is unreachable. Kept as an
+        // explicit `unreachable!` (rather than removed) so any future
+        // change that introduces a `break` will fail loudly instead of
+        // silently returning a stale `last_stop_reason`.
+        #[allow(unreachable_code)]
+        {
+            unreachable!("run_turn_loop must return via a match arm");
         }
     }
 
@@ -3152,7 +3605,111 @@ impl AgentLoop {
         summary
     }
 
+    /// Emit a `GoalUpdate` event reflecting current `GoalState`. Centralises
+    /// the 6-field event construction that was duplicated 6 times across the
+    /// agent loop — adding/renaming a field now only touches this one place
+    /// and reduces "I forgot one path" bugs.
+    fn emit_goal_update(&self, active: bool, last_reason: Option<String>) {
+        let _ = self.event_tx.send(AgentEvent::GoalUpdate {
+            active,
+            round: self.goal.round,
+            elapsed_secs: self.goal.elapsed_secs(),
+            condition: self.goal.condition.clone(),
+            last_reason,
+        });
+    }
+
+    /// Clear the goal AND notify the TUI in one shot. Used by Esc/Cancel
+    /// paths — historically these clears were silent and left the TUI
+    /// indicator running even after the agent had given up (see CR C3).
+    fn finalize_goal_cancelled(&mut self) {
+        if !self.goal.active && self.goal.condition.is_empty() {
+            return; // nothing to clear
+        }
+        self.goal.clear();
+        self.emit_goal_update(false, Some("cancelled by user".to_owned()));
+    }
+
+    /// Compact summary of recent agent work for the goal evaluator. Includes:
+    /// - last 5 assistant text responses (truncated to ~200 chars), and
+    /// - cumulative facts (file edits, last evaluator reason) so evaluators
+    ///   see *progress over time* rather than a single-frame snapshot. At
+    ///   round 20 the evaluator was previously blind to "we already passed
+    ///   12/14 tests" — the cumulative summary fixes that (see CR M13).
+    fn summarize_recent_turns_for_goal(&self) -> String {
+        use crate::conversation::message::{MessageContent, Role};
+
+        let mut sections: Vec<String> = Vec::new();
+
+        // Cumulative facts across all rounds of this /goal session. The
+        // agent's `files_edited_this_turn` is reset at every turn boundary,
+        // so we maintain a separate `goal_files_edited` set on the wrapper.
+        // Round-over-round visibility: at round 20 the evaluator can see
+        // "we already wrote tests/auth.rs in round 3" instead of just the
+        // current frame's chatter (see CR M13).
+        if !self.goal_files_edited.is_empty() {
+            let head: Vec<&String> = self.goal_files_edited.iter().take(20).collect();
+            let more = self.goal_files_edited.len().saturating_sub(head.len());
+            let extra = if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            };
+            sections.push(format!(
+                "Files edited this goal: {}{}",
+                head.iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                extra,
+            ));
+        }
+
+        if let Some(reason) = self.goal.last_eval_reason.as_deref() {
+            sections.push(format!(
+                "Previous round verdict (round {}): {}",
+                self.goal.round, reason
+            ));
+        }
+
+        // Recent assistant replies — newest first scan, drop empties, cap 5.
+        let mut recent: Vec<String> = Vec::new();
+        for msg in self.conversation.messages.iter().rev() {
+            if msg.role != Role::Assistant {
+                continue;
+            }
+            let text = match &msg.content {
+                MessageContent::Text(t) => t.clone(),
+                MessageContent::AssistantWithToolCalls { text, .. } => {
+                    text.clone().unwrap_or_default()
+                }
+                _ => continue,
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
+            recent.push(text.chars().take(200).collect());
+            if recent.len() >= 5 {
+                break;
+            }
+        }
+        recent.reverse();
+        if !recent.is_empty() {
+            sections.push(format!(
+                "Recent assistant replies (oldest → newest):\n{}",
+                recent.join("\n---\n")
+            ));
+        }
+
+        if sections.is_empty() {
+            "(no agent work yet)".to_owned()
+        } else {
+            sections.join("\n\n")
+        }
+    }
+
     fn finish_turn(&mut self, stop_reason: TurnStopReason) {
+        self.last_stop_reason = stop_reason;
         // Error exits must not leave the user's message in the history
         // as an "orphan turn" (user message with no assistant reply).
         // The next send_message would then stack another user message
@@ -3667,6 +4224,28 @@ fn is_codingplan_unavailable_error(e: &str) -> bool {
     e.contains("atomgit_atomcode/atomcode/releases")
 }
 
+/// Max quick-retries for an empty provider response before giving up.
+/// Empty responses are instant and transient (see `is_empty_response_error`),
+/// so more attempts with a short backoff recover the common bursty case far
+/// better than the generic 3-shot / 18s path.
+const EMPTY_RESPONSE_MAX_RETRIES: usize = 5;
+
+/// True when the turn failed because the provider returned a 200 OK with a
+/// completely empty completion — no text and no tool calls (per datalog,
+/// usually no reasoning either). Emitted verbatim by `turn::runner` when both
+/// `text_buf` and `tool_calls_buf` are empty.
+///
+/// Confirmed transient on deepseek-v4-flash (atomgit gateway → DeepSeek's
+/// official API): the identical request resent recovers — one logged session
+/// returned empty×3 then succeeded on the 4th send — and the empty rate was
+/// higher at <10K context than at >100K, ruling out a context-size cause.
+/// The retry classifier routes this to a dedicated fast-retry branch instead
+/// of the generic backoff, so the common hiccup recovers in ~1-2s rather than
+/// stalling 18s and then mislabeling itself "请求失败".
+fn is_empty_response_error(e: &str) -> bool {
+    e.contains("Provider returned an empty response")
+}
+
 fn should_show_raw_api_error() -> bool {
     !matches!(
         std::env::var("ATOMCODE_SHOW_RAW_API_ERROR").as_deref(),
@@ -3879,6 +4458,64 @@ mod agent_handle_tests {
         assert_eq!(factory.working_dir, std::path::PathBuf::from("/tmp/new"));
     }
 
+    /// Issue #714: launching with `-y` / `--dangerously-skip-permissions` must
+    /// keep the bypass across runtime re-spawns (/session, /resume, /bg). The
+    /// factory is built from the initial loop, so it must read the flag back
+    /// and a runtime it spawns must inherit it — otherwise approval prompts
+    /// silently return while the ⚠ BYPASS badge stays on.
+    #[test]
+    fn factory_propagates_skip_permissions_from_initial_loop() {
+        let mut config = crate::config::Config::default();
+        config.providers.clear();
+        let tool_context = crate::tool::ToolContext::new(std::path::PathBuf::from("/tmp/p714"));
+
+        // Initial loop launched WITH the bypass (mirrors `atomcode -y`).
+        let (loop_, _handle) = super::AgentLoop::new_with_skip_permissions(
+            config,
+            crate::provider::unavailable_provider("test"),
+            crate::tool::ToolRegistry::new(),
+            tool_context,
+            crate::conversation::Conversation::new(),
+            true,
+        );
+        assert!(
+            loop_.dangerously_skip_permissions,
+            "the initial loop must record the launch-time -y bypass"
+        );
+
+        // The factory built from that loop must carry the flag forward...
+        let factory = AgentRuntimeFactory::from_initial_loop(&loop_, None);
+        assert!(
+            factory.dangerously_skip_permissions,
+            "factory must inherit the bypass so re-spawns honor -y (issue #714)"
+        );
+
+        // ...and the runtime it constructs must, too. `will_auto_approve` is the
+        // observable signal: under bypass it returns true for a normally-gated call.
+        let (spawned, _h) = super::AgentLoop::new_with_shared_parts_skip(
+            factory.config.clone(),
+            factory.build_provider(),
+            factory.shared_tools.clone(),
+            factory.skill_registry.clone(),
+            Some("runtime-1".to_string()),
+            crate::tool::ToolContext::new(factory.working_dir.clone()),
+            crate::conversation::Conversation::new(),
+            factory.dangerously_skip_permissions,
+        );
+        let call = crate::tool::ToolCall {
+            id: "1".into(),
+            name: "bash".into(),
+            arguments: "{}".into(),
+        };
+        assert!(
+            spawned.turn_runner.permission.will_auto_approve(
+                &call,
+                &crate::tool::ApprovalRequirement::RequireApprovalAlways("sudo".into()),
+            ),
+            "a factory-spawned runtime must auto-approve under -y, even RequireApprovalAlways"
+        );
+    }
+
     /// Part-2 regression (system-prompt prefix-cache stability): the system
     /// prompt is messages[0], so any byte change zeroes the entire prefix
     /// cache. It must stay byte-identical across turns even when the model
@@ -3934,6 +4571,36 @@ mod agent_handle_tests {
         assert!(
             sys3.contains(&new_wd.display().to_string()),
             "the rebuilt prompt should reflect the new cwd"
+        );
+    }
+
+    /// Regression for the user-reported web_search "wrong year" bug: with no
+    /// current-date anchor the model fell back to its training-era year and
+    /// built "2025 latest news" queries in 2026. The current date (day-granular,
+    /// frozen per session — see `system_prompt_is_frozen_across_model_cwd_change`)
+    /// must be present in the system prompt's env metadata.
+    #[tokio::test]
+    async fn system_prompt_includes_current_date() {
+        let wd = std::path::PathBuf::from(format!("/tmp/atomcode_date_{}", std::process::id()));
+        let tool_context = crate::tool::ToolContext::new(wd);
+        let (mut loop_, _handle) = super::AgentLoop::new_with_shared_parts(
+            crate::config::Config::default(),
+            crate::provider::unavailable_provider("test"),
+            std::sync::Arc::new(crate::tool::ToolRegistry::new()),
+            std::sync::Arc::new(std::sync::RwLock::new(crate::skill::SkillRegistry::new())),
+            Some("test".to_string()),
+            tool_context,
+            crate::conversation::Conversation::new(),
+        );
+        let sys = loop_.build_system_prompt();
+        assert!(
+            sys.contains("Today's date:"),
+            "system prompt must carry a current-date anchor for time-sensitive queries"
+        );
+        let year = chrono::Local::now().format("%Y").to_string();
+        assert!(
+            sys.contains(&year),
+            "system prompt must contain the current year ({year}) so the model stops using a training-era year for web_search"
         );
     }
 
@@ -4010,8 +4677,9 @@ mod agent_handle_tests {
 mod classifier_tests {
     use super::{
         extract_provider_ctx_limit, is_auth_error, is_codingplan_unavailable_error,
-        is_context_overflow_error, is_rate_limited_error, parse_retry_after_hint,
-        public_error_message, public_error_reason, reload_should_clear_conversation,
+        is_context_overflow_error, is_empty_response_error, is_insufficient_balance_error,
+        is_rate_limited_error, parse_retry_after_hint, public_error_message, public_error_reason,
+        reload_should_clear_conversation,
     };
 
     // ── reload_should_clear_conversation ──
@@ -4098,6 +4766,32 @@ mod classifier_tests {
     #[test]
     fn generic_rate_limit_is_not_overflow() {
         assert!(!is_context_overflow_error("429 Too Many Requests"));
+    }
+
+    #[test]
+    fn empty_provider_response_is_classified() {
+        // Exact string emitted by turn::runner when text_buf + tool_calls
+        // are both empty (crates/atomcode-core/src/turn/runner.rs).
+        let msg = "Provider returned an empty response (no text, no tool calls).";
+        assert!(is_empty_response_error(msg));
+    }
+
+    #[test]
+    fn empty_response_not_confused_with_other_errors() {
+        let msg = "Provider returned an empty response (no text, no tool calls).";
+        // Must NOT be stolen by (or fail-fast'd in) any other classifier:
+        // the dedicated fast-retry branch has to win.
+        assert!(!is_context_overflow_error(msg));
+        assert!(!is_rate_limited_error(msg));
+        assert!(!is_auth_error(msg));
+        assert!(!is_insufficient_balance_error(msg));
+        assert!(!is_codingplan_unavailable_error(msg));
+        // The inline `is_messages_illegal` guard keys off "illegal"/"messages";
+        // neither appears in the empty-response string, so it can't steal it.
+        assert!(!msg.contains("illegal") && !msg.contains("messages"));
+        // And real errors are not misread as empty responses.
+        assert!(!is_empty_response_error("429 Too Many Requests"));
+        assert!(!is_empty_response_error("prompt is too long: 250000 tokens"));
     }
 
     #[test]
@@ -4347,6 +5041,13 @@ mod classifier_tests {
         // public_error_reason covers the routing logic regardless of env state.
         assert_eq!(
             public_error_reason("Stream timeout: no event for 300s"),
+            "模型响应超时"
+        );
+        // The provider-layer byte-idle timeout (now 300s, env-configurable via
+        // ATOMCODE_IDLE_TIMEOUT_SECS) emits a different phrasing — it must still
+        // route to the same reason so the retry/UX path is unchanged.
+        assert_eq!(
+            public_error_reason("Stream timeout: no data received for 300s"),
             "模型响应超时"
         );
     }
