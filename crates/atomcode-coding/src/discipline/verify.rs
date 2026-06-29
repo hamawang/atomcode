@@ -51,6 +51,11 @@ fn unverified_edit_id(convo: &Conversation) -> Option<String> {
     // Determine the current turn: the highest turn_id across all messages.
     // When no messages carry meta (e.g. tests), current_turn stays 0 so ALL
     // messages are scanned — preserving legacy behavior.
+    //
+    // Note: this is a separate first pass (O(n)), not a performance concern —
+    // we MUST know the max turn_id BEFORE deciding which messages to skip in
+    // the second pass. A single-pass approach would require buffering, which
+    // would use more memory for no algorithmic gain.
     let current_turn = convo
         .messages
         .iter()
