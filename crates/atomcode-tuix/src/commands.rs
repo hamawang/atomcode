@@ -191,6 +191,7 @@ pub fn cmd_desc_i18n(name: &str) -> Option<std::borrow::Cow<'static, str>> {
         "effort" => Msg::CmdDescEffort,
         "help" => Msg::CmdDescHelp,
         "guide" => Msg::CmdDescGuide,
+        "sync" => Msg::CmdDescSync,
         "keys" => Msg::CmdDescKeys,
         "language" => Msg::CmdDescLanguage,
         "welcome" => Msg::CmdWelcomeDescription,

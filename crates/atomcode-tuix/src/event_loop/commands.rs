@@ -307,7 +307,7 @@ pub(crate) fn attach_live_session(
     ctx.sync_forwarder = Some(handle);
     ctx.sync_session = Some(session);
     renderer.render(UiLine::CommandOutput(
-        "已同步当前会话（与浏览器实时互通）".to_string(),
+        t(Msg::CmdSyncAttached).into_owned(),
     ));
 }
 
@@ -1007,7 +1007,7 @@ pub(super) fn execute_slash_command(
                 }
                 ctx.sync_session = None;
                 renderer.render(UiLine::CommandOutput(
-                    "已退出同步，回到独立会话".to_string(),
+                    t(Msg::CmdSyncDetached).into_owned(),
                 ));
             } else {
                 // #561 修复：始终用 ensure_live_session 把当前会话上下文传给 LiveSession，

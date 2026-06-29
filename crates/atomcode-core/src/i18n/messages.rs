@@ -613,6 +613,12 @@ pub enum Msg<'a> {
     CodeBlockCopied,
     /// Description for the `/guide` slash command — asks atomcode-guide a question.
     CmdDescGuide,
+    /// Description for the `/sync` slash command — attaches to live webui session.
+    CmdDescSync,
+    /// `/sync` (without args): confirmation that the session is now shared with the webui.
+    CmdSyncAttached,
+    /// `/sync off`: confirmation that the sync session has been detached.
+    CmdSyncDetached,
     /// Description for the `/view` slash command — opens an overlay modal showing file content.
     CmdDescView,
     /// Error shown when `/view` is used without a filepath argument.
