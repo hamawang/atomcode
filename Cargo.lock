@@ -332,6 +332,7 @@ dependencies = [
  "async-trait",
  "atomcode-codingplan-crypto",
  "atomcode-telemetry",
+ "atomcode-tuix",
  "base64",
  "bincode",
  "chrono",
