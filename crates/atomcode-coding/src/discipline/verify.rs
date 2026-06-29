@@ -43,7 +43,21 @@ impl VerifyCadenceHook {
 
 /// Scan the conversation: returns the tool_call_id of the most recent successful edit
 /// IF it has no successful `bash` after it (i.e. unverified), else `None`.
+///
+/// Only scans messages from the CURRENT turn (highest `turn_id`) so that edits from
+/// a completed task do NOT trigger a verification reminder when the user starts an
+/// entirely new, unrelated task (see GH issue #8).
 fn unverified_edit_id(convo: &Conversation) -> Option<String> {
+    // Determine the current turn: the highest turn_id across all messages.
+    // When no messages carry meta (e.g. tests), current_turn stays 0 so ALL
+    // messages are scanned — preserving legacy behavior.
+    let current_turn = convo
+        .messages
+        .iter()
+        .filter_map(|m| m.meta.as_ref().map(|meta| meta.turn_id))
+        .max()
+        .unwrap_or(0);
+
     // Tool-call ids are assigned by the assistant message that precedes the matching
     // tool-result message, so a single forward pass can resolve a result's tool name.
     let mut names: HashMap<&str, &str> = HashMap::new();
@@ -51,6 +65,12 @@ fn unverified_edit_id(convo: &Conversation) -> Option<String> {
     let mut bash_after_edit = false;
 
     for msg in &convo.messages {
+        // Skip messages from PREVIOUS turns — only the current turn's edits matter.
+        if let Some(meta) = &msg.meta {
+            if meta.turn_id < current_turn {
+                continue;
+            }
+        }
         match msg.role {
             Role::Assistant => {
                 for tc in &msg.tool_calls {
