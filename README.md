@@ -111,6 +111,7 @@ Connect to any LLM that supports OpenAI's function-calling API:
 - **Real-time streaming** with markdown rendering and syntax highlighting
 - **Code blocks** with language labels, line numbers, and `base16-ocean.dark` theme
 - **Multi-line input** with Shift+Enter (or `\` + Enter), auto-growing height, input history
+- **Task completion notifications** — long-running tasks notify via native terminal protocol, falling back to system notifications when needed
 - **Text selection** with mouse drag, auto-scroll, and clipboard copy
 - **Slash commands** — `/model`, `/provider`, `/resume`, `/bg`, `/diff`, `/undo`, `/cost`, `/clear`, `/compact`, etc. (see table below)
 - **File attachment** — paste file paths to attach content as context
@@ -417,31 +418,37 @@ Type `/` in the TUI to browse the full list with live completion; `/help` shows 
 
 ## Architecture
 
-AtomCode is a Rust workspace with four crates:
+AtomCode is a Rust workspace with 12 crates, organized in layers:
 
 ```
 atomcode/
   crates/
-    atomcode-core/     # Headless library — no TUI dependency
-      agent/           # AgentLoop: autonomous tool-use loop
-      turn/            # TurnRunner, datalog, permission decider
-      config/          # Config loading, provider configs
-      conversation/    # Message types, windowed context
-      provider/        # LlmProvider trait + OpenAI/Claude/Ollama
-      tool/            # Tool trait + built-in tool implementations
-      session/         # Persistent sessions
-      skill.rs         # User-defined skills
+    # ── L0: Core ──────────────────────────────────────────────────
+    atomcode-core/          # Headless library — no TUI dependency
+      agent/                # AgentLoop: autonomous tool-use loop
+      turn/                 # TurnRunner, datalog, permission decider
+      config/               # Config loading, provider configs
+      conversation/         # Message types, windowed context
+      provider/             # LlmProvider trait + OpenAI/Claude/Ollama
+      tool/                 # Tool trait + built-in tool implementations
+      session/              # Persistent sessions
+      skill.rs              # User-defined skills
 
-    atomcode-tuix/     # Terminal UI — retained-mode renderer (CC-style normal mode)
-      event_loop/      # App state machine, command dispatch
-      render/          # Cell-based renderer, diff, retained-mode frame loop
-      modals/          # Picker UIs (dir, model, session, provider, issue)
+    atomcode-kernel/        # Neutral agent kernel (new engine, L0 spike)
+    atomcode-capabilities/  # L1 capabilities on kernel: providers, tools, MCP, skills
+    atomcode-coding/        # L2 coding specialization: self-correcting coding agent
+    atomcode-review/        # L2 review specialization: read-only code-review agent
+    atomcode-bridge/        # Engine bridge: lets existing drivers run the new engine
 
-    atomcode-cli/      # Binary entry point (TUI + headless -p mode)
-      main.rs          # CLI args, first-run wizard, launch
-      auth/            # AtomGit OAuth client
+    # ── Drivers ───────────────────────────────────────────────────
+    atomcode-tuix/          # Terminal UI — retained-mode renderer (CC-style normal mode)
+    atomcode-cli/           # Binary entry point (TUI + headless -p mode)
+    atomcode-clix/          # Standalone new-stack CLI (code / review commands)
+    atomcode-daemon/        # HTTP/SSE API server over atomcode-core
 
-    atomcode-daemon/   # HTTP/SSE API server over atomcode-core
+    # ── Infra ─────────────────────────────────────────────────────
+    atomcode-telemetry/     # Telemetry and metrics
+    atomcode-codingplan-crypto/  # Crypto overlay (closed-source, optional feature)
 ```
 
 ### Design Principles

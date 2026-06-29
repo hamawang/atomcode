@@ -414,31 +414,37 @@ atomcode --prompt-file task.md
 
 ## 架构
 
-AtomCode 是一个 Rust workspace，由四个 crate 组成：
+AtomCode 是一个 Rust workspace，由 12 个 crate 组成，按层级组织：
 
 ```
 atomcode/
   crates/
-    atomcode-core/     # 无头核心库，不依赖 TUI
-      agent/           # AgentLoop：自主工具调用循环
-      turn/            # TurnRunner、datalog、权限决策器
-      config/          # 配置加载、provider 配置
-      conversation/    # 消息类型、窗口化上下文
-      provider/        # LlmProvider trait + OpenAI/Claude/Ollama
-      tool/            # Tool trait + 内置工具实现
-      session/         # 持久化会话
-      skill.rs         # 用户自定义 skill
+    # ── L0: 核心 ──────────────────────────────────────────────────
+    atomcode-core/          # 无头核心库，不依赖 TUI
+      agent/                # AgentLoop：自主工具调用循环
+      turn/                 # TurnRunner、datalog、权限决策器
+      config/               # 配置加载、provider 配置
+      conversation/         # 消息类型、窗口化上下文
+      provider/             # LlmProvider trait + OpenAI/Claude/Ollama
+      tool/                 # Tool trait + 内置工具实现
+      session/              # 持久化会话
+      skill.rs              # 用户自定义 skill
 
-    atomcode-tuix/     # 终端 UI — retained-mode 渲染器（CC 风格 normal mode）
-      event_loop/      # App 状态机、命令分发
-      render/          # cell-level 渲染器、diff、retained-mode 帧循环
-      modals/          # 各种 picker（dir、model、session、provider、issue）
+    atomcode-kernel/        # 中性 agent 内核（新引擎，L0 验证层）
+    atomcode-capabilities/  # L1 能力层：provider、工具、MCP、skills
+    atomcode-coding/        # L2 编程特化：自纠错编程 agent
+    atomcode-review/        # L2 审查特化：只读代码审查 agent
+    atomcode-bridge/        # 引擎桥接：让已有驱动运行新引擎
 
-    atomcode-cli/      # 可执行入口（TUI + headless -p 模式）
-      main.rs          # CLI 参数、首次运行向导、启动
-      auth/            # AtomGit OAuth 客户端
+    # ── 驱动层 ───────────────────────────────────────────────────
+    atomcode-tuix/          # 终端 UI — retained-mode 渲染器（CC 风格 normal mode）
+    atomcode-cli/           # 可执行入口（TUI + headless -p 模式）
+    atomcode-clix/          # 独立新栈 CLI（code / review 命令）
+    atomcode-daemon/        # 基于 atomcode-core 的 HTTP/SSE API 服务
 
-    atomcode-daemon/   # 基于 atomcode-core 的 HTTP/SSE API 服务
+    # ── 基础设施 ─────────────────────────────────────────────────
+    atomcode-telemetry/     # 遥测与指标
+    atomcode-codingplan-crypto/  # 加密层（闭源，可选 feature）
 ```
 
 ### 设计原则
