@@ -1710,9 +1710,9 @@ impl<W: Write + Send> RetainedRenderer<W> {
         let cursor_abs_row = (footer_top + 1 + cursor_row_in_middle + 1) as u16;
         let cursor_abs_col = (2 + cursor_col_in_row + 1) as u16;
         self.screen.set_cursor(cursor_abs_row, cursor_abs_col);
-        // Hide the terminal cursor while EITHER a live spinner OR an
-        // inflight-tool row is animating. The inflight branch was added
-        // when `render_inflight_tool` switched to direct cursor-position
+        // Hide the terminal cursor while an inflight-tool row is
+        // animating. The inflight branch was added when
+        // `render_inflight_tool` switched to direct cursor-position
         // writes (to fix the scrollback-leak bug): those writes leave
         // the real terminal cursor at end-of-row, but `screen` doesn't
         // know that since it bypasses the cell-diff path. Without
@@ -1721,7 +1721,10 @@ impl<W: Write + Send> RetainedRenderer<W> {
         // box's caret. `inflight_tool.is_none()` flips back as soon as
         // the call commits, so the cursor reappears at the input box on
         // the very next 5ms paint tick.
-        let suppress_cursor = self.live_spinner_active || self.inflight_tool.is_some();
+        // NOTE: `live_spinner_active` is intentionally NOT included here
+        // — the cursor should stay visible in the input box while the
+        // model is thinking/streaming, so the user can type ahead.
+        let suppress_cursor = self.inflight_tool.is_some();
         self.screen.set_cursor_visible(!suppress_cursor);
     }
 
