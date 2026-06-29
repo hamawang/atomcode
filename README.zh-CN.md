@@ -111,7 +111,7 @@ AtomCode 是一款住在你终端里的 AI 编码助手。用自然语言给它�
 - **实时流式输出** —— Markdown 渲染 + 语法高亮
 - **代码块** —— 语言标签、行号、`base16-ocean.dark` 主题
 - **多行输入** —— Shift+Enter 或 `\` + Enter 换行、高度自适应、历史记录
-- **任务完成通知** —— 长任务结束后优先走终端原生通知协议，必要时回退到系统通知
+- **任务完成通知** —— 长任务结束后优先使用终端原生通知协议，必要时回退到系统通知
 - **文本选择** —— 鼠标拖选、自动滚动、复制到剪贴板
 - **斜杠命令** —— `/model`、`/provider`、`/resume`、`/bg`、`/diff`、`/undo`、`/cost`、`/clear`、`/compact` 等（完整列表见下）
 - **文件附加** —— 粘贴文件路径即可把内容作为上下文带入
@@ -127,7 +127,7 @@ AtomCode 是一款住在你终端里的 AI 编码助手。用自然语言给它�
 ### 安全性
 
 - **破坏性命令检测** —— `rm -rf`、`git push --force`、`DROP TABLE` 等需要显式确认
-- **按路径分层确认** —— 工作区外读取、敏感路径访问、以及所有工作区外写入会按风险等级请求确认
+- **按路径分层确认** —— 工作区外读取、敏感路径访问、以及所有工作区外写入操作，均按风险等级请求确认
 - **敏感文件保护** —— 系统保护路径、凭证目录、shell 配置、`.env` 文件、密钥/证书文件会触发更强的确认规则
 - **Shell 绕过防护** —— `cat`、`head`、`ls`、`cp`、`mv`、`tee` 等常见 shell 文件命令会继承和文件工具一致的路径审批模型
 - **按会话的权限授予** —— 单条工具模式一次授权，或设为始终允许
@@ -263,7 +263,7 @@ atomcode -p "简要说明这个仓库的 agent loop"
 atomcode --prompt-file task.md
 ```
 
-在 headless 模式下，需要确认的 `bash` 会自动批准并写到 stderr；其他需要确认的工具会被拒绝。
+在 headless 模式下，需要确认的 `bash` 会自动批准并写入 stderr；其他需要确认的工具会被拒绝。
 
 然后直接用自然语言描述你想做的事：
 
@@ -579,7 +579,7 @@ cargo install --path crates/atomcode-cli
   （核心引擎中不写任何针对特定语言/框架的逻辑；通过
   `package.json` / `Cargo.toml` / `pom.xml` 等探测，并通过 adapter 分发）
 - 工具失败必须优雅处理——把错误作为 observation 返回给模型，绝不 panic
-- 破坏性操作必须需要用户确认
+- 破坏性操作必须经用户确认
 - 系统提示保持紧凑（约 1.5K tokens）
 - 提交前先跑 `cargo fmt` 和 `cargo clippy`
 
@@ -592,7 +592,7 @@ cargo install --path crates/atomcode-cli
 
 ## 社区交流
 
-用微信扫描下方二维码加入 AtomCode 用户群，反馈问题、分享使用心得，和其他用户、维护者一起交流：
+用微信扫描下方二维码加入 AtomCode 用户群，反馈问题、分享使用心得，与其他用户和维护者交流：
 
 <p align="center">
   <img src="https://cdn-news.gitcode.com/news/AtomCode_qun.png" alt="AtomCode 微信用户群二维码" width="220">
