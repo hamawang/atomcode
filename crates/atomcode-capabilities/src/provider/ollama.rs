@@ -22,7 +22,7 @@
 use super::retry::{self, RetryPolicy};
 use async_trait::async_trait;
 use atomcode_kernel::message::{Message, Role};
-use atomcode_kernel::provider::{ChatOptions, LlmProvider, ReasoningEffort, ToolChoice};
+use atomcode_kernel::provider::{ChatOptions, LlmProvider, model_name_suggests_vision, ReasoningEffort, ToolChoice};
 use atomcode_kernel::stream::{ProviderError, StreamEvent, TokenUsage};
 use atomcode_kernel::tool::{ToolCall, ToolDef};
 use futures::stream::BoxStream;
@@ -250,8 +250,9 @@ async fn open_stream(
 
 /// Map kernel `Message`s onto Ollama `messages[]`. `system` is a ROLE here; tool results
 /// are `role:"tool"`; assistant `tool_calls[].function.arguments` is an OBJECT.
-fn format_messages(messages: &[Message]) -> Vec<Value> {
+fn format_messages(messages: &[Message], model: &str) -> Vec<Value> {
     let mut out = Vec::with_capacity(messages.len());
+    let is_vision_model = model_name_suggests_vision(model);
     for m in messages {
         match m.role {
             // Coalesce consecutive system messages into ONE wire entry — many chat
@@ -262,14 +263,20 @@ fn format_messages(messages: &[Message]) -> Vec<Value> {
                 obj.insert("role".into(), json!("user"));
                 obj.insert("content".into(), json!(m.text));
                 // Ollama images are BARE base64 strings (no data: URL prefix).
-                let imgs: Vec<Value> = m
-                    .images
-                    .iter()
-                    .filter(|i| !i.data.is_empty())
-                    .map(|i| json!(i.data))
-                    .collect();
-                if !imgs.is_empty() {
-                    obj.insert("images".into(), json!(imgs));
+                // Only include images when the model suggests vision support;
+                // otherwise strip them so a non-vision model (e.g. llama3) does
+                // not receive historical images from a prior vision-model turn
+                // (e.g. llava).
+                if is_vision_model {
+                    let imgs: Vec<Value> = m
+                        .images
+                        .iter()
+                        .filter(|i| !i.data.is_empty())
+                        .map(|i| json!(i.data))
+                        .collect();
+                    if !imgs.is_empty() {
+                        obj.insert("images".into(), json!(imgs));
+                    }
                 }
                 out.push(Value::Object(obj));
             }
@@ -313,7 +320,7 @@ fn build_request_body(
 ) -> Value {
     let mut body = Map::new();
     body.insert("model".into(), json!(model));
-    body.insert("messages".into(), json!(format_messages(messages)));
+    body.insert("messages".into(), json!(format_messages(messages, model)));
     body.insert("stream".into(), json!(true));
 
     // `options` sub-object — only inserted if it has at least one knob.
@@ -514,7 +521,7 @@ mod tests {
             Message::assistant("", vec![ToolCall { id: "x".into(), name: "read".into(), arguments: "{\"p\":\"a\"}".into() }]),
             Message::tool_result("x", "body", false),
         ];
-        let out = format_messages(&msgs);
+        let out = format_messages(&msgs, "qwen3");
         assert_eq!(out[0], json!({"role":"system","content":"sys"}));
         assert_eq!(out[1], json!({"role":"user","content":"hi"}));
         // assistant tool_calls: arguments is an OBJECT, no id on the wire.
@@ -532,7 +539,7 @@ mod tests {
             Message::system("MEMORY\n- fact"),
             Message::user("hi"),
         ];
-        let out = format_messages(&msgs);
+        let out = format_messages(&msgs, "qwen3");
         assert_eq!(out.iter().filter(|v| v["role"] == "system").count(), 1, "{out:?}");
         assert_eq!(out[0], json!({"role":"system","content":"persona\n\nMEMORY\n- fact"}));
         assert_eq!(out[1], json!({"role":"user","content":"hi"}));
@@ -541,7 +548,7 @@ mod tests {
     #[test]
     fn user_images_are_bare_base64_array() {
         let m = Message::user_with_images("look", vec![ImageContent { media_type: "image/png".into(), data: "QUJD".into() }]);
-        let out = format_messages(&[m]);
+        let out = format_messages(&[m], "llava");
         assert_eq!(out[0], json!({"role":"user","content":"look","images":["QUJD"]}));
     }
 
