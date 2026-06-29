@@ -196,11 +196,12 @@ pub struct UiState {
     /// turn-complete / turn-cancelled / error. Used to surface the
     /// total wall-clock duration in the TurnComplete event payload.
     pub turn_started_at: Option<std::time::Instant>,
-    /// When the current phase began. Reset on every phase transition
-    /// (on_submit, on_thinking, on_tool_call_streaming,
-    /// on_tool_call_started) so the spinner shows time spent on the
-    /// CURRENT operation — `Pondering… 12s`, `Running ReadFile… 4s`
-    /// — instead of accumulating over the whole turn. Cleared on
+    /// When the current phase began. Reset on phase transitions
+    /// (on_submit, on_thinking, on_tool_batch_started, on_approval_needed,
+    /// on_approval_resolved) so the spinner shows time spent on the
+    /// CURRENT operation. Does NOT reset on on_tool_call_streaming or
+    /// on_tool_call_started — sequential tool calls accumulate time
+    /// for a monotonically increasing elapsed display. Cleared on
     /// turn-complete / turn-cancelled / error so the idle spinner
     /// (rare) doesn't tick a stale duration.
     pub phase_started_at: Option<std::time::Instant>,
@@ -623,24 +624,22 @@ impl UiState {
 
     /// Set the spinner label to `"Running {name}"` (no trailing ellipsis —
     /// the renderer appends `...` uniformly so it looks right even when
-    /// the elapsed-time suffix is appended). Resets the phase clock so
-    /// the spinner timer starts fresh on this tool execution.
+    /// the elapsed-time suffix is appended). Does NOT reset the phase clock:
+    /// the timer accumulates across sequential tool calls within the same
+    /// turn so the user sees monotonically increasing time (e.g. 3s → 5s → 10s)
+    /// instead of jumping backward (3s → 2s → 5s). The phase clock is seeded
+    /// by `on_submit` / `on_thinking` / `on_tool_batch_started` — those remain
+    /// the authoritative anchors.
     pub fn on_tool_call_started(&mut self, name: &str) {
         self.spinner_label = format!("Running {}", name);
-        // During a parallel batch many tool events interleave; resetting the
-        // phase clock on each made the spinner's elapsed-ms flicker 0→N→0. The
-        // batch anchors the clock once (`on_tool_batch_started`); only a
-        // standalone tool call resets it here.
-        if self.active_tool_batches.is_empty() {
-            self.phase_started_at = Some(std::time::Instant::now());
-        }
     }
 
     pub fn on_tool_call_streaming(&mut self, name: &str) {
         self.spinner_label = format!("Preparing {}", name);
-        if self.active_tool_batches.is_empty() {
-            self.phase_started_at = Some(std::time::Instant::now());
-        }
+        // Do NOT reset phase_started_at here — keeping it anchored to the
+        // initial on_submit / on_thinking / on_tool_batch_started timestamp
+        // gives monotonically increasing elapsed time across sequential tools.
+        // Resetting per-call made the timer jump backward (3s → 2s → 5s).
     }
 
     /// A parallel tool batch is starting. Anchor the spinner clock once here so
@@ -1143,16 +1142,20 @@ mod tests {
     }
 
     #[test]
-    fn standalone_tool_event_resets_phase_clock() {
-        // No active batch → a single tool call anchors a fresh clock (unchanged).
+    fn standalone_tool_event_does_not_reset_phase_clock() {
+        // No active batch → sequential tool calls must NOT restart the phase
+        // clock. The timer should accumulate across tools (3s → 5s → 10s)
+        // instead of jumping backward (3s → 2s → 5s). The clock is seeded
+        // by on_submit / on_thinking / on_tool_batch_started.
         let mut s = UiState::new();
         s.on_submit();
-        let before = s.phase_started_at.unwrap();
+        let anchor = s.phase_started_at.unwrap();
         std::thread::sleep(std::time::Duration::from_millis(15));
         s.on_tool_call_streaming("Bash(x)");
-        assert!(
-            s.phase_started_at.unwrap() > before,
-            "standalone tool event must reset the clock"
+        assert_eq!(
+            s.phase_started_at,
+            Some(anchor),
+            "standalone tool event must NOT reset the clock — timer must be cumulative"
         );
     }
 
@@ -1356,5 +1359,32 @@ mod tests {
         };
         assert_eq!(q.images.len(), 1);
         assert_eq!(q.image_markers, vec![1]);
+    }
+
+    #[test]
+    fn sequential_tools_accumulate_phase_elapsed() {
+        // Issue #7: sequential tool calls must NOT reset phase_started_at;
+        // the elapsed time should be monotonically increasing across tools.
+        let mut s = UiState::new();
+        s.on_submit();
+        let anchor = s.phase_started_at.unwrap();
+
+        // Tool 1: streaming + started (must NOT reset the clock)
+        s.on_tool_call_streaming("read_file");
+        assert_eq!(s.phase_started_at, Some(anchor), "tool 1 streaming reset clock");
+        s.on_tool_call_started("read_file");
+        assert_eq!(s.phase_started_at, Some(anchor), "tool 1 started reset clock");
+
+        // Tool 2: streaming + started (same anchor — cumulative)
+        s.on_tool_call_streaming("grep");
+        assert_eq!(s.phase_started_at, Some(anchor), "tool 2 streaming reset clock");
+        s.on_tool_call_started("grep");
+        assert_eq!(s.phase_started_at, Some(anchor), "tool 2 started reset clock");
+
+        // Tool 3: streaming + started (same anchor — cumulative)
+        s.on_tool_call_streaming("bash");
+        assert_eq!(s.phase_started_at, Some(anchor), "tool 3 streaming reset clock");
+        s.on_tool_call_started("bash");
+        assert_eq!(s.phase_started_at, Some(anchor), "tool 3 started reset clock");
     }
 }
