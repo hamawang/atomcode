@@ -1536,6 +1536,25 @@ impl RunningAgent {
                 session_id: self.session_id.as_deref().map(str::to_string),
                 finish_reason,
             };
+            // RECOVER a MISROUTED answer. Some gateways/serving layers put the model's
+            // ACTUAL answer into the reasoning channel and leave `content` empty — observed
+            // with Qwen3-VL via a gateway whose reasoning-parser never sees a closing
+            // `</think>`, so the whole answer lands in `reasoning_content`. The turn would
+            // otherwise render BLANK (the driver hides reasoning by default). When a turn
+            // ends with NO content, NO tool calls, and a real (stop) finish but NON-empty
+            // reasoning, PROMOTE the reasoning to be the body: emit it live (so the driver
+            // shows the answer, not a blank) and let it ride the stored message as `content`
+            // so it persists for the next turn's context. GATED TIGHTLY so a normal model is
+            // never affected: a turn with ANY content, or any tool-call turn, is excluded —
+            // a model that legitimately separates reasoning from its answer keeps both.
+            if assistant_text.trim().is_empty()
+                && !reasoning.trim().is_empty()
+                && pending_calls.is_empty()
+                && !truncated
+            {
+                assistant_text = std::mem::take(&mut reasoning);
+                self.rt.emit(AgentEvent::TextDelta(assistant_text.clone()));
+            }
             let mut assistant_msg = Message::assistant(assistant_text.clone(), pending_calls.clone());
             assistant_msg.meta = Some(meta);
             // STORE the accumulated reasoning losslessly: Some(..) iff the model
@@ -1837,17 +1856,20 @@ impl RunningAgent {
                 } else if batch_start.is_some() {
                     batch_ok += 1;
                 }
-                self.rt.emit(AgentEvent::ToolResult { result: result.clone() });
-                convo.push(Message::tool_result(&result.call_id, &result.content, result.is_error));
                 // VISION: a tool may return inline images (read_file on a picture). The
                 // tool-result message itself stays TEXT — a provider rejects images in a
                 // tool message — so harvest them here and attach to a single follow-up
                 // user message once ALL of this assistant's tool_results are pushed
                 // (interleaving a user message between tool_results would be an
                 // API-invalid payload). Not size-capped: matches user-pasted images.
+                // Drained BEFORE the event/message below so the emitted ToolResult event
+                // (consumed only for its text/call_id/is_error) never clones the multi-MB
+                // base64 payload, and the stored tool_result message never carries it.
                 if !result.images.is_empty() {
                     turn_images.append(&mut result.images);
                 }
+                self.rt.emit(AgentEvent::ToolResult { result: result.clone() });
+                convo.push(Message::tool_result(&result.call_id, &result.content, result.is_error));
                 // CC PostToolUse `decision: "block"`: feed the reason back to the
                 // model so it can course-correct. Hard turn-termination (stop before
                 // the next model call) needs a dedicated StopReason and lands with the
