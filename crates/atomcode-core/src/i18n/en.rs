@@ -1093,6 +1093,7 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
                  plain OpenAI-compatible endpoint with an api_key."
             ).into(),
         Msg::StreamStalled => "slow response · esc to cancel".into(),
+        Msg::StreamStalledReasoning => "model is thinking · esc to cancel".into(),
     }
 }
 

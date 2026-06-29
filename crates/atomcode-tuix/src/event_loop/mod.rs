@@ -8954,7 +8954,12 @@ fn format_spinner_label(state: &UiState, queue_len: usize, reasoning_effort: Opt
     // BEFORE the ticking elapsed so its width never jitters the segments after it.
     if state.stream_stalled() {
         out.push_str(" · ");
-        out.push_str(&crate::i18n::t(crate::i18n::Msg::StreamStalled));
+        let hint = if state.turn_saw_reasoning {
+            crate::i18n::t(crate::i18n::Msg::StreamStalledReasoning)
+        } else {
+            crate::i18n::t(crate::i18n::Msg::StreamStalled)
+        };
+        out.push_str(&hint);
     }
     // Phase elapsed (NOT total turn elapsed) — `Pondering… 8s`,
     // `Running ReadFile… 4s`. CC behaviour: timer resets on every phase
