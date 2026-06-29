@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use super::{bg_runtime, save_and_reload, LoopCtx};
 use crate::i18n::{t, Msg};
 use crate::modals::{
-    DirPicker, FileViewer, IssueWizard, LanguagePicker, Modal, ModelPicker, ProviderWizard, SessionPicker,
+    DirPicker, FileViewer, IssueWizard, LanguagePicker, Modal, ModelPicker, ProviderWizard,
+    ProxyPicker, SessionPicker,
 };
 use crate::render::{Renderer, UiLine};
 use crate::state::{AgentMode, UiState};
@@ -40,6 +41,37 @@ fn foreground_state_from_ui(state: &UiState) -> bg_runtime::RuntimeState {
         bg_runtime::RuntimeState::Running
     } else {
         bg_runtime::RuntimeState::Idle
+    }
+}
+
+pub(super) fn dispatch_undo(arg: &str, state: &UiState, ctx: &LoopCtx, renderer: &mut dyn Renderer) {
+    if state.phase != crate::state::UiPhase::Idle {
+        renderer.render(UiLine::CommandOutput(t(Msg::CmdUndoBusy).into_owned()));
+        renderer.flush();
+        return;
+    }
+
+    let a = arg.trim();
+    // None = bare /undo (last turn); Some(n) = /undo n; Err = bad arg.
+    let parsed: Result<Option<usize>, ()> = if a.is_empty() {
+        Ok(None)
+    } else {
+        match a.parse::<usize>() {
+            Ok(n) if n >= 1 => Ok(Some(n)),
+            _ => Err(()),
+        }
+    };
+    match parsed {
+        Ok(nth) => {
+            ctx.agent
+                .cmd_tx
+                .send(AgentCommand::UndoToPrompt { nth })
+                .ok();
+        }
+        Err(()) => {
+            renderer.render(UiLine::CommandOutput(t(Msg::CmdUndoBadArg).into_owned()));
+            renderer.flush();
+        }
     }
 }
 
@@ -777,6 +809,9 @@ pub(super) fn execute_slash_command(
             ));
             renderer.flush();
         }
+        "proxy" => {
+            *active_modal = Some(Box::new(ProxyPicker::open(&ctx.config)));
+        }
         "status" => {
             let mut txt = t(Msg::StatusBody {
                 model: &ctx.model_name,
@@ -785,6 +820,10 @@ pub(super) fn execute_slash_command(
                 tokens: state.total_tokens,
             })
             .into_owned();
+            txt.push_str(&format!(
+                "  Proxy:  {}\n",
+                ctx.config.network.proxy.summary()
+            ));
             txt.push_str(&render_codingplan_status_for_status_cmd());
 
             txt.push('\n');
@@ -819,33 +858,7 @@ pub(super) fn execute_slash_command(
             renderer.flush();
         }
         "undo" => {
-            if state.phase != crate::state::UiPhase::Idle {
-                renderer.render(UiLine::CommandOutput(t(Msg::CmdUndoBusy).into_owned()));
-                renderer.flush();
-            } else {
-                let a = arg.trim();
-                // None = bare /undo (last turn); Some(n) = /undo n; Err = bad arg.
-                let parsed: Result<Option<usize>, ()> = if a.is_empty() {
-                    Ok(None)
-                } else {
-                    match a.parse::<usize>() {
-                        Ok(n) if n >= 1 => Ok(Some(n)),
-                        _ => Err(()),
-                    }
-                };
-                match parsed {
-                    Ok(nth) => {
-                        ctx.agent
-                            .cmd_tx
-                            .send(AgentCommand::UndoToPrompt { nth })
-                            .ok();
-                    }
-                    Err(()) => {
-                        renderer.render(UiLine::CommandOutput(t(Msg::CmdUndoBadArg).into_owned()));
-                        renderer.flush();
-                    }
-                }
-            }
+            dispatch_undo(arg, state, ctx, renderer);
         }
         "cost" => {
             let total = state.prompt_tokens + state.completion_tokens;
@@ -1841,9 +1854,7 @@ pub(super) fn execute_slash_command(
             let provider = ctx.config.providers.get_mut(&provider_name);
             match provider {
                 None => {
-                    renderer.render(UiLine::Error(
-                        t(Msg::CmdNoActiveProvider).into_owned(),
-                    ));
+                    renderer.render(UiLine::Error(t(Msg::CmdNoActiveProvider).into_owned()));
                     renderer.flush();
                 }
                 Some(p) => {
@@ -2918,28 +2929,19 @@ fn render_codingplan_status_for_status_cmd() -> String {
     })
     .into_owned();
     // Prefer the per-window `rate_limit_windows` schema when present, mirroring
-    // `/login` (setup.rs). When the monthly cap is exhausted the server flags it
-    // via `quota_exhausted` while hiding the window (`show_enable=0`) and leaving
-    // the 5h rolling window visible at a misleading 0% — so we detect exhaustion
-    // via `blocking_exhausted_window` and suppress the rolling-window usage line.
+    // `/login` (setup.rs). Iterate visible short windows (show_enable=1) normally.
     if !status.rate_limit_windows.is_empty() {
-        use atomcode_core::coding_plan::setup::{blocking_exhausted_window, format_duration_secs};
-        if let Some(w) = blocking_exhausted_window(&status.rate_limit_windows) {
-            out.push_str(&t(Msg::StatusCpMonthlyExhausted {
+        use atomcode_core::coding_plan::setup::format_duration_secs;
+        for w in status
+            .rate_limit_windows
+            .iter()
+            .filter(|w| w.show_enable == 1)
+        {
+            out.push_str(&t(Msg::StatusCpUsage {
+                usage: &w.usage_status_desc,
+                reset_at: &w.reset_at_display,
                 duration: &format_duration_secs(w.seconds_until_reset),
             }));
-        } else {
-            for w in status
-                .rate_limit_windows
-                .iter()
-                .filter(|w| w.show_enable == 1)
-            {
-                out.push_str(&t(Msg::StatusCpUsage {
-                    usage: &w.usage_status_desc,
-                    reset_at: &w.reset_at_display,
-                    duration: &format_duration_secs(w.seconds_until_reset),
-                }));
-            }
         }
     } else if status.window_quota_exhausted {
         // Legacy backward-compat path (old server, no `rate_limit_windows`):
@@ -3226,8 +3228,7 @@ pub(crate) fn reset_to_new_session(
     // New session = new session file on disk. Old session (already saved at its
     // last TurnComplete) stays on disk so it can still be `/resume`d; we just
     // stop writing into it.
-    ctx.current_session =
-        atomcode_core::session::Session::default_session(ctx.working_dir.clone());
+    ctx.current_session = atomcode_core::session::Session::default_session(ctx.working_dir.clone());
     ctx.bg_manager
         .set_foreground_session(ctx.current_session.clone());
     // Bind telemetry + agent session id to the new session's UUID (the
@@ -3626,6 +3627,118 @@ pub(crate) fn encode_osc52(buffer: &str, text: &str) -> String {
     use base64::Engine;
     let b64 = base64::engine::general_purpose::STANDARD.encode(text);
     format!("\x1b]52;{};{}\x1b\\", buffer, b64)
+}
+
+/// Build the non-error rate-limit pause body line. Two branches:
+/// - `reset_at_display` non-empty → user must wait (Pause); shows reset
+///   time and remaining duration.
+/// - `reset_at_display` empty + small `secs_until_reset` → kernel is
+///   auto-retrying (WaitAndRetry); shows a countdown.
+///
+/// Kept as a pure function so it is unit-testable without a renderer.
+pub(crate) fn format_rate_limited_line(
+    reset_at_display: &str,
+    _reset_label: &str,
+    secs_until_reset: Option<u64>,
+    auto_resuming: bool,
+) -> String {
+    if auto_resuming {
+        // WaitAndRetry: kernel is sleeping then will retry automatically.
+        let n = secs_until_reset.unwrap_or(0);
+        return format!("⏳ 限流，{n}s 后自动继续…");
+    }
+    // Pause: kernel stopped, user must act.
+    if reset_at_display.is_empty() {
+        // Pause but no reset time available.
+        return "⏸ 5小时窗口已用尽，稍后恢复 · 已保留已完成内容 · 可换模型或稍后重试".to_string();
+    }
+    let tail = match secs_until_reset {
+        Some(s) => format!("（还有 {}）", fmt_dur(s)),
+        None => String::new(),
+    };
+    format!(
+        "⏸ 5小时窗口已用尽，约 {reset_at_display} 恢复{tail} · 已保留已完成内容 · 可换模型或稍后重试"
+    )
+}
+
+/// Format a duration in seconds as a compact human string: "2h11m" / "45m" / "30s".
+fn fmt_dur(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}h{}m", secs / 3600, (secs % 3600) / 60)
+    } else if secs >= 60 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+#[cfg(test)]
+mod rate_limited_tests {
+    use super::*;
+
+    // Branch 1: auto_resuming=true → countdown line (WaitAndRetry)
+    #[test]
+    fn rate_limited_wait_shows_countdown() {
+        let line = format_rate_limited_line("", "", Some(45), true);
+        assert!(line.contains("45"), "should contain countdown seconds");
+        assert!(line.contains("自动继续"), "should mention auto-continue");
+        assert!(line.contains('⏳'), "must use clock glyph ⏳ for WaitAndRetry");
+        assert!(!line.contains('⏸'), "must not use pause glyph ⏸ for WaitAndRetry");
+    }
+
+    // Branch 2: auto_resuming=false, reset_at_display non-empty → pause with time (Pause)
+    #[test]
+    fn rate_limited_renders_non_error_pause_line() {
+        let line = format_rate_limited_line("18:09", "（每 5 小时一个窗口）", Some(7200), false);
+        assert!(line.contains("18:09"), "should contain reset time");
+        assert!(
+            line.contains("可换模型") || line.contains("稍后重试"),
+            "should contain retry suggestion"
+        );
+        assert!(!line.starts_with('!'), "must not start with '!' prefix");
+        assert!(line.contains('⏸'), "must contain pause glyph ⏸");
+        assert!(line.contains("2h0m"), "should format 7200s as 2h0m");
+        assert!(!line.contains("自动继续"), "Pause must not say 自动继续");
+    }
+
+    // Branch 3: auto_resuming=false, reset_at_display empty → pause without time
+    #[test]
+    fn rate_limited_pause_no_time_shows_no_countdown_no_reset_time() {
+        let line = format_rate_limited_line("", "", None, false);
+        assert!(line.contains('⏸'), "must use pause glyph ⏸");
+        assert!(!line.contains("自动继续"), "must not say 自动继续");
+        assert!(!line.contains("约"), "must not say 约 _ 恢复 when no reset time");
+        assert!(!line.contains("还有"), "must not show countdown when no reset time");
+        assert!(
+            line.contains("稍后恢复") || line.contains("稍后重试"),
+            "should indicate to retry later"
+        );
+    }
+
+    #[test]
+    fn rate_limited_no_secs_shows_no_duration() {
+        let line = format_rate_limited_line("23:59", "", None, false);
+        assert!(line.contains("23:59"));
+        assert!(!line.contains("还有"));
+    }
+
+    #[test]
+    fn fmt_dur_hours_and_minutes() {
+        assert_eq!(fmt_dur(7931), "2h12m"); // 2h 12m 11s → floor minutes
+        assert_eq!(fmt_dur(3600), "1h0m");
+    }
+
+    #[test]
+    fn fmt_dur_minutes_only() {
+        assert_eq!(fmt_dur(90), "1m");
+        assert_eq!(fmt_dur(120), "2m");
+    }
+
+    #[test]
+    fn fmt_dur_seconds() {
+        assert_eq!(fmt_dur(45), "45s");
+        assert_eq!(fmt_dur(0), "0s");
+    }
 }
 
 #[cfg(test)]

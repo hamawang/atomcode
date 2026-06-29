@@ -111,7 +111,7 @@ Connect to any LLM that supports OpenAI's function-calling API:
 - **Real-time streaming** with markdown rendering and syntax highlighting
 - **Code blocks** with language labels, line numbers, and `base16-ocean.dark` theme
 - **Multi-line input** with Shift+Enter (or `\` + Enter), auto-growing height, input history
-- **Task completion notifications** — long-running tasks notify via native terminal protocol, falling back to system notifications when needed
+- **Task completion notifications** — long-running tasks trigger terminal-native notifications first (kitty / WezTerm / iTerm2), falling back to OS-native alerts
 - **Text selection** with mouse drag, auto-scroll, and clipboard copy
 - **Slash commands** — `/model`, `/provider`, `/resume`, `/bg`, `/diff`, `/undo`, `/cost`, `/clear`, `/compact`, etc. (see table below)
 - **File attachment** — paste file paths to attach content as context
@@ -294,6 +294,7 @@ Then just type what you want:
 | `Alt+Enter` | New line (most terminals; see compatibility note below) |
 | `\` + `Enter` | New line (works on all terminals — type a `\` and press Enter; the `\` is consumed) |
 | `Esc` | Clear input / Cancel stream |
+| `Esc` ×2 | Undo the previous turn |
 | `Up/Down` | Browse input history |
 | `Tab` | Accept suggestion |
 | `Ctrl+U` | Clear line |
