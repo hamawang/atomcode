@@ -14,12 +14,16 @@
 //! is not unit-testable off Windows; coverage here is structural (the spawn path
 //! routes through this helper) and the behavior must be verified on a Windows build.
 
+/// `CREATE_NO_WINDOW` flag value for Windows — tells the system not to allocate
+/// a console window for the child process. Shared by both `tokio` and `std` variants.
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
 /// Apply `CREATE_NO_WINDOW` to a `tokio::process::Command` on Windows; no-op
 /// elsewhere. `tokio`'s `creation_flags` is an inherent method on Windows, so
 /// (unlike the `_sync` std variant) no `CommandExt` import is needed.
 #[cfg(target_os = "windows")]
 pub(crate) fn suppress_console_window(cmd: &mut tokio::process::Command) {
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
@@ -31,7 +35,6 @@ pub(crate) fn suppress_console_window(_cmd: &mut tokio::process::Command) {}
 #[cfg(target_os = "windows")]
 pub(crate) fn suppress_console_window_sync(cmd: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
