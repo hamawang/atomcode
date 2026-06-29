@@ -1,4 +1,5 @@
-use std::time::Instant;
+﻿use std::time::Instant;
+use std::path::Path;
 
 use futures::StreamExt;
 use tokio::sync::mpsc;
@@ -36,13 +37,13 @@ pub struct TurnRunner {
     pub config: Config,
     /// Context construction strategy. Shared with the parent
     /// `AgentLoop::ctx` (same `Arc`) so the turn's actual send and
-    /// the agent's datalog snapshot go through one ctx — per-model
+    /// the agent's datalog snapshot go through one ctx 鈥?per-model
     /// logic like `apply_model_directives` lands on both paths.
     /// Rebuilt on `AgentCommand::ReloadConfig` alongside the agent's
     /// clone.
     pub ctx: std::sync::Arc<dyn crate::ctx::CtxBuilder>,
     pub permission: Box<dyn PermissionDecider>,
-    /// 统一 Hook 引擎 (Arc, 由 AgentLoop 管理)
+    /// 缁熶竴 Hook 寮曟搸 (Arc, 鐢?AgentLoop 绠＄悊)
     pub hook_engine: std::sync::Arc<HookEngine>,
     /// Files edited during the current session (tracked for context awareness).
     pub recently_edited_files: Vec<String>,
@@ -89,12 +90,12 @@ impl TurnRunner {
         let parent = CurrentContext::current();
         // Telemetry envelope fields:
         //   provider      = vendor type ("claude" / "openai" / "ollama"),
-        //                   read directly from ProviderConfig — analytics
+        //                   read directly from ProviderConfig 鈥?analytics
         //                   want the vendor label, not the user's named alias.
         //   provider_host = host parsed from base_url, with vendor default
         //                   fallback. Resolved by the telemetry crate so the
         //                   default-host table lives next to the schema.
-        //   model         = LlmProvider::model_name() — the wire-level model
+        //   model         = LlmProvider::model_name() 鈥?the wire-level model
         //                   string sent to the API.
         let pcfg = self
             .config
@@ -118,7 +119,7 @@ impl TurnRunner {
 
         // 1. Build messages within token budget.
         // Goes through `self.ctx.build_messages` (trait dispatch), NOT
-        // `ctx::render::build_messages` (free fn) — otherwise per-model
+        // `ctx::render::build_messages` (free fn) 鈥?otherwise per-model
         // logic like `apply_model_directives` only lands in datalog and
         // the actually-sent messages diverge from what we logged.
         let context_window = self.ctx.ctx_window();
@@ -160,7 +161,7 @@ impl TurnRunner {
         };
 
         // Inject ALL known-existing files into write_file description.
-        // Includes both edited AND read files — anything the model touched exists on disk.
+        // Includes both edited AND read files 鈥?anything the model touched exists on disk.
         {
             let mut known_files: Vec<String> = self.recently_edited_files.clone();
             // Extract read files from conversation tool calls
@@ -176,7 +177,7 @@ impl TurnRunner {
                                 serde_json::from_str::<serde_json::Value>(&call.arguments)
                             {
                                 if let Some(fp) = args.get("file_path").and_then(|v| v.as_str()) {
-                                    let short = fp.rsplit('/').next().unwrap_or(fp).to_string();
+                                    let short = Path::new(fp).file_name().and_then(|n| n.to_str()).unwrap_or(fp).to_string();
                                     if !known_files.contains(&short) {
                                         known_files.push(short);
                                     }
@@ -191,7 +192,7 @@ impl TurnRunner {
                     // Display basenames for readability in tool description
                     let display_names: Vec<&str> = known_files
                         .iter()
-                        .map(|p| p.rsplit('/').next().unwrap_or(p.as_str()))
+                        .map(|p| Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p.as_str()))
                         .collect();
                     let list = if display_names.len() <= 6 {
                         display_names.join(", ")
@@ -203,7 +204,7 @@ impl TurnRunner {
                         )
                     };
                     wf.description.push_str(&format!(
-                        "\nThese files ALREADY EXIST — use edit_file instead: {}",
+                        "\nThese files ALREADY EXIST 鈥?use edit_file instead: {}",
                         list,
                     ));
                 }
@@ -212,12 +213,12 @@ impl TurnRunner {
 
         // Log the request to <datalog_dir>/llm/<ts>.json right before send.
         // `pending_request_log` holds the path so the response call below
-        // can merge into the same file — passed explicitly to avoid the old
+        // can merge into the same file 鈥?passed explicitly to avoid the old
         // process-wide-static approach that bled across concurrent daemon
         // sessions.
         //
         // `datalog_dir` is resolved from `[datalog].dir` (default
-        // `$ATOMCODE_HOME/datalog/<project-slug>/`) — the same root the
+        // `$ATOMCODE_HOME/datalog/<project-slug>/`) 鈥?the same root the
         // markdown writer uses, so request JSON, response JSON, calls.log,
         // and the markdown summary all live next to each other for any
         // given project.
@@ -238,7 +239,7 @@ impl TurnRunner {
                 &tool_defs,
                 self.provider.model_name(),
                 context_window,
-                0, // step — always 0 in calls.log today; step param
+                0, // step 鈥?always 0 in calls.log today; step param
                 // kept for future per-tool-call correlation.
                 &self.provider.session_id(),
                 self.config.datalog.enabled,
@@ -251,18 +252,18 @@ impl TurnRunner {
 
         // 4. Process stream events
         let mut tool_calls_buf: Vec<ToolCall> = Vec::new();
-        // RAW accumulator — keeps `<tool_call>...</tool_call>` blocks intact
+        // RAW accumulator 鈥?keeps `<tool_call>...</tool_call>` blocks intact
         // so the rescue path at Done can parse them when the model emitted
         // its tool calls as XML in text instead of using the structured
         // tool_calls API (Qwen / GLM / DeepSeek occasional misbehavior).
         let mut text_buf = String::new();
-        // VISIBLE accumulator — mirror of what `stream_filter` actually
+        // VISIBLE accumulator 鈥?mirror of what `stream_filter` actually
         // emitted to UI / conversation history. Used for `TurnResult::
         // Responded.text` so downstream consumers (datalog `log_text`,
         // ATLAS plan extraction, telemetry) see the same clean text the
         // user saw, not the raw text_buf with leaked XML. Earlier bug
         // (5-7 datalog 20-14-23 Turn 5): Responded.text was raw text_buf
-        // → datalog `**Response:**` block carried `<tool_call>grep<arg_key>
+        // 鈫?datalog `**Response:**` block carried `<tool_call>grep<arg_key>
         // pattern</arg_key>...</tool_call>` mid-prose, polluting A/B
         // analysis.
         let mut visible_text_buf = String::new();
@@ -270,11 +271,11 @@ impl TurnRunner {
         // autoregressive loop emitting the same character forever, we
         // abort the turn rather than burning the user's quota waiting
         // for the upstream max_tokens cap (#225). The detector keeps
-        // running across all visible Delta text in this turn — tool
+        // running across all visible Delta text in this turn 鈥?tool
         // call boundaries reset stream_filter but not this; a real
         // runaway will still trip on the per-segment text alone.
         let mut runaway_detector = crate::stream::RunawayDetector::with_default_threshold();
-        // Reasoning-model thinking content collected separately — not emitted
+        // Reasoning-model thinking content collected separately 鈥?not emitted
         // to scrollback by default (users don't want to read the thinking).
         // If `text_buf` ends up empty at `Done` but this is non-empty, we
         // promote reasoning to the final answer: some gateways route entire
@@ -284,7 +285,7 @@ impl TurnRunner {
         // Anthropic extended-thinking blocks (text + signature) accumulated
         // from `StreamEvent::ThinkingBlock`. Carried into the message via
         // `finalize_stream_with_tool_calls_and_thinking` so the next
-        // request can echo them back — Anthropic 400s otherwise (`The
+        // request can echo them back 鈥?Anthropic 400s otherwise (`The
         // content[].thinking in the thinking mode must be passed back`).
         let mut thinking_blocks: Vec<crate::conversation::message::ThinkingBlock> =
             Vec::new();
@@ -459,7 +460,7 @@ impl TurnRunner {
                                             let visible = stream_filter.feed(&text);
                                             if !visible.is_empty() {
                                                 // Runaway guard runs on the visible stream
-                                                // only — XML scaffolding inside <tool_call>
+                                                // only 鈥?XML scaffolding inside <tool_call>
                                                 // blocks legitimately runs long, and we
                                                 // don't want to false-positive on it (#225).
                                                 if let Some(reason) =
@@ -496,7 +497,7 @@ impl TurnRunner {
                                         got_any_event = true;
                                         // Anthropic-only path: store the block (with
                                         // its signature) for echo-back. Don't emit a
-                                        // UI event — the text was already streamed
+                                        // UI event 鈥?the text was already streamed
                                         // through ReasoningDelta during the deltas.
                                         thinking_blocks.push(
                                             crate::conversation::message::ThinkingBlock {
@@ -507,8 +508,8 @@ impl TurnRunner {
                                     }
                                     Some(Ok(StreamEvent::ToolCallStart { id, name })) => {
                                         got_any_event = true;
-                                        // Surface the tool name to UI immediately — otherwise users see
-                                        // "Generating…" for the entire args-streaming window (can be 30s+
+                                        // Surface the tool name to UI immediately 鈥?otherwise users see
+                                        // "Generating鈥? for the entire args-streaming window (can be 30s+
                                         // for large write_file calls).
                                         let _ = event_tx.send(TurnEvent::ToolCallStreaming { name: name.clone(), hint: String::new() });
                                         conversation.tool_call_buffer = Some(ToolCallBuffer {
@@ -538,13 +539,13 @@ impl TurnRunner {
 
                                     Some(Ok(StreamEvent::ToolCallDone(mut call))) => {
                                         conversation.tool_call_buffer = None;
-                                        // Variant E — atomgit gateway occasionally
+                                        // Variant E 鈥?atomgit gateway occasionally
                                         // corrupts `function.name` by spilling argument
                                         // attributes into it (e.g.
                                         // name='grep" path="..." pattern="..."'). The
                                         // `arguments` field is then "{}". Drop the call
                                         // entirely so it never enters tool_calls_buf nor
-                                        // the assistant message — the next stream is a
+                                        // the assistant message 鈥?the next stream is a
                                         // fresh routing-lottery roll. Surface a one-line
                                         // Error event so the user sees what happened.
                                         if name_looks_corrupt(&call.name) {
@@ -555,7 +556,7 @@ impl TurnRunner {
                                             continue;
                                         }
 
-                                        // Variants A/A2/B/C/D — atomgit gateway wraps
+                                        // Variants A/A2/B/C/D 鈥?atomgit gateway wraps
                                         // tool args in `{"arguments": ...}` envelopes
                                         // (string- or object-valued, 1-3 levels deep,
                                         // with optional sibling fields). Schema-aware
@@ -569,7 +570,7 @@ impl TurnRunner {
                                             call.arguments = recovered;
                                         }
 
-                                        // ToolCallStarted is intentionally NOT sent here —
+                                        // ToolCallStarted is intentionally NOT sent here 鈥?
                                         // it's emitted when the tool actually starts executing,
                                         // so tool call and result are paired correctly in the
                                         // UI for sequential execution.
@@ -594,7 +595,7 @@ impl TurnRunner {
                                     Some(Ok(StreamEvent::Done { truncated: is_truncated })) => {
                                         // Flush any holdback from the tool_call filter. If the
                                         // stream ended mid-`<tool_call>` block, the filter
-                                        // discards the partial — preferring a missing close to
+                                        // discards the partial 鈥?preferring a missing close to
                                         // a leaked tag.
                                         let trailing = stream_filter.flush();
                                         if !trailing.is_empty() {
@@ -608,9 +609,9 @@ impl TurnRunner {
                                         // reasoning models (MiniMax-M2.7, DeepSeek-R1). If
                                         // we end up here with empty `content`, empty
                                         // tool_calls, but a non-empty reasoning buffer, treat
-                                        // the reasoning as the answer — otherwise the agent's
+                                        // the reasoning as the answer 鈥?otherwise the agent's
                                         // empty-response retry loop fires twice, sleeps 4s,
-                                        // and finally reports a silent "Nailed it · 0 tok".
+                                        // and finally reports a silent "Nailed it 路 0 tok".
                                         //
                                         // Rescue runs before this so real tool-call-in-text
                                         // escapes still take priority.
@@ -625,7 +626,7 @@ impl TurnRunner {
                                             }
                                         } else {
                                             // Repair path: model split intent across two channels
-                                            // — function-calling JSON arrived with truncated args
+                                            // 鈥?function-calling JSON arrived with truncated args
                                             // (e.g. only `new_string`, missing `old_string`),
                                             // while the text stream carried the complete args as
                                             // `<tool_call>` XML. Fill missing keys from the XML
@@ -653,14 +654,14 @@ impl TurnRunner {
                                             // response's reasoning_content; more often
                                             // the model mimics the pattern from a
                                             // context full of historical placeholder
-                                            // copies — DeepSeek V4 thinking-mode
+                                            // copies 鈥?DeepSeek V4 thinking-mode
                                             // requires non-empty reasoning_content on
                                             // every historical assistant tool_call
                                             // message, so a 17-round session has 17
                                             // copies of the placeholder in context, and
                                             // the response often comes back as 3+
                                             // copies concatenated. `is_only_placeholder_filler`
-                                            // handles any N (≥1) copies plus
+                                            // handles any N (鈮?) copies plus
                                             // interleaved whitespace. Promoting that
                                             // would commit a meaningless string to
                                             // history AND present `Responded { text:
@@ -681,7 +682,7 @@ impl TurnRunner {
                                             // is_only_placeholder_filler already routed
                                             // PURE-placeholder buffers to the empty-response
                                             // path above, so we only reach here with REAL
-                                            // content — but a mimicking thinking model can
+                                            // content 鈥?but a mimicking thinking model can
                                             // splice placeholder copies INTO that content
                                             // (mixed case). Strip them so the sentinel never
                                             // surfaces in the user-visible answer.
@@ -692,7 +693,7 @@ impl TurnRunner {
                                             // Reasoning channel doesn't carry tool_call XML
                                             // (it's a separate stream from delta text), so
                                             // promoting it directly to visible_text_buf is
-                                            // safe — no need to re-feed through stream_filter.
+                                            // safe 鈥?no need to re-feed through stream_filter.
                                             visible_text_buf.push_str(&promoted);
                                             let _ = event_tx.send(TurnEvent::TextDelta(promoted));
                                         }
@@ -728,7 +729,7 @@ impl TurnRunner {
                                         // Finalize conversation state. Pass the accumulated
                                         // reasoning_buf so thinking-model providers (Moonshot
                                         // Kimi K2-thinking/K2.6, etc.) can echo it back on
-                                        // the next request — without this the provider 400s
+                                        // the next request 鈥?without this the provider 400s
                                         // with "reasoning_content is missing in assistant
                                         // tool call message". The send-side ReasoningPolicy
                                         // (per-provider) decides whether the field actually
@@ -746,7 +747,7 @@ impl TurnRunner {
                                                     std::mem::take(&mut thinking_blocks),
                                                 );
                                         } else {
-                                            // No tool calls — still preserve the
+                                            // No tool calls 鈥?still preserve the
                                             // final-answer reasoning so the next
                                             // request echoes the REAL reasoning_content
                                             // (thinking-mode contract) instead of a
@@ -771,7 +772,7 @@ impl TurnRunner {
                                     }
 
                                     Some(Ok(StreamEvent::Warning(w))) => {
-                                        // Advisory only — keep streaming. The
+                                        // Advisory only 鈥?keep streaming. The
                                         // TUI surfaces this to the user so a
                                         // truncating proxy is visible at the
                                         // moment of the bad request, not three
@@ -788,7 +789,7 @@ impl TurnRunner {
                                     }
 
                                     None => {
-                                        // Stream ended without Done event — preserve any
+                                        // Stream ended without Done event 鈥?preserve any
                                         // captured reasoning, mirroring the Done branch.
                                         conversation.finalize_stream_with_reasoning(
                                             reasoning_opt(&reasoning_buf),
@@ -802,7 +803,7 @@ impl TurnRunner {
         }
 
         // Log LLM response (text + tool calls) into the same per-project
-        // datalog dir as the request — see comment on the matching
+        // datalog dir as the request 鈥?see comment on the matching
         // `log_llm_request` call above.
         let response_duration = stream_start.elapsed().as_millis() as u64;
         let wd = self
@@ -836,12 +837,12 @@ impl TurnRunner {
             );
         }
 
-        // 5. If no tool calls, we're done — LLM produced text only.
+        // 5. If no tool calls, we're done 鈥?LLM produced text only.
         //    Use the FILTERED accumulator so downstream consumers
         //    (datalog `log_text`, ATLAS plan extraction, telemetry)
         //    see clean prose, not raw text_buf with leaked XML
         //    tool_call blocks. Earlier bug: 5-7 atomgr datalog
-        //    20-14-23 Turn 5 logged `### 3. 传输层安全<tool_call>grep
+        //    20-14-23 Turn 5 logged `### 3. 浼犺緭灞傚畨鍏?tool_call>grep
         //    <arg_key>...` because Responded.text was raw.
         if tool_calls_buf.is_empty() {
             self.trigger_post_turn_hooks("Responded").await;
@@ -863,10 +864,10 @@ impl TurnRunner {
         // Models often generate 2+ separate edit_file calls for the same file instead of
         // using the edits array. Merging at framework level is 100% reliable vs prompt ~50%.
 
-        // ── Layer B: per-turn read budget allocation ──
+        // 鈹€鈹€ Layer B: per-turn read budget allocation 鈹€鈹€
         // Count read_file calls in this batch and set per-file token budget.
         // Formula: 20% of ctx budget / num_reads. This ensures N reads in one
-        // turn share the budget fairly — 1 read gets 20%, 3 reads get 6.7% each.
+        // turn share the budget fairly 鈥?1 read gets 20%, 3 reads get 6.7% each.
         // read.rs Layer A checks file_tokens against this to decide full vs skeleton.
         {
             let num_reads = tool_calls_buf
@@ -910,9 +911,9 @@ impl TurnRunner {
             }
         }
 
-        // ── ToolBatchStarted: fires when ≥ 2 non-duplicate calls fan
+        // 鈹€鈹€ ToolBatchStarted: fires when 鈮?2 non-duplicate calls fan
         // out from one assistant message. Lets the UI render a single
-        // grouped block instead of N independent ▸ rows.
+        // grouped block instead of N independent 鈻?rows.
         // Per-call ToolCallStarted events still fire below for backward
         // compat (UI dedupes via batch_id membership).
         let non_dup_count = is_dup.iter().filter(|d| !**d).count();
@@ -944,13 +945,13 @@ impl TurnRunner {
                 tel_return!(TurnResult::Cancelled, tool_count);
             }
 
-            // ── Dup-in-batch: silent skip BEFORE any UI event ──
+            // 鈹€鈹€ Dup-in-batch: silent skip BEFORE any UI event 鈹€鈹€
             // Some thinking-mode models emit the same tool_call N times in
             // one assistant message. Dispatching them all wastes execute
             // cycles, so we replay the first call's result for #2..N. The
             // model still sees one ToolResult per tool_call (parity
             // preserved via add_tool_result), but the UI must not render
-            // ghost inflight rows for the duplicates — which it would if
+            // ghost inflight rows for the duplicates 鈥?which it would if
             // ToolCallStarted fired before the is_dup gate.
             //
             // Symptom users saw before this gate moved up: a wall of
@@ -960,7 +961,7 @@ impl TurnRunner {
             if is_dup[i] {
                 let result = ToolResult {
                     call_id: call.id.clone(),
-                    output: "[Duplicate call — same tool and arguments as an earlier call in this batch. \
+                    output: "[Duplicate call 鈥?same tool and arguments as an earlier call in this batch. \
                              Result already returned above.]".to_string(),
                     success: true,
                 };
@@ -968,7 +969,7 @@ impl TurnRunner {
                 continue;
             }
 
-            // ── Cross-batch loop guard ──
+            // 鈹€鈹€ Cross-batch loop guard 鈹€鈹€
             // The in-batch `is_dup` above only catches a model emitting
             // the same call N times *within one assistant message*. The
             // 22-identical-`Bash(cargo check)` symptom from weak models
@@ -1001,7 +1002,7 @@ impl TurnRunner {
                 arguments: call.arguments.clone(),
             });
 
-            // Enforce tool filter at execution time — LLM may call tools
+            // Enforce tool filter at execution time 鈥?LLM may call tools
             // not in the provided tool_defs (e.g., during diagnosis read-only phase).
             if let Some(filter) = allowed_tools {
                 if !filter.contains(&call.name.as_str()) {
@@ -1054,7 +1055,7 @@ impl TurnRunner {
             // Record into the cross-batch loop guard. Must run on every
             // real execution (success OR failure) so the next turn's
             // check() sees the full history. The guard's own state-
-            // change reset rule lives inside record() — runner doesn't
+            // change reset rule lives inside record() 鈥?runner doesn't
             // need to know the tool taxonomy.
             self.loop_guard
                 .record(&call.name, &call.arguments, &result.output, result.success);
@@ -1062,8 +1063,8 @@ impl TurnRunner {
             conversation.add_tool_result(result);
         }
 
-        // ── ToolBatchCompleted: closes the group started above. UI
-        // uses this to swap the spinner header to a static `· N/M ok ·
+        // 鈹€鈹€ ToolBatchCompleted: closes the group started above. UI
+        // uses this to swap the spinner header to a static `路 N/M ok 路
         // Xs wall` summary. Only fires when a batch was actually opened.
         if let Some((batch_id, started_at, total)) = active_batch_id {
             let _ = event_tx.send(TurnEvent::ToolBatchCompleted {
@@ -1081,14 +1082,14 @@ impl TurnRunner {
         // a single `ls -la node_modules` / wide `find` dump (multi-MB)
         // stays raw in `conversation.messages` and the NEXT LLM call
         // blows the upstream context limit. Every caller of TurnRunner
-        // used to have to remember to invoke this — daemon didn't, which
+        // used to have to remember to invoke this 鈥?daemon didn't, which
         // was the root of the 738K-token 400 bug. Making runner own it
         // removes the implicit contract.
         crate::ctx::truncate::post_process_tool_results(
             &mut conversation.messages,
             tool_count,
-            "", // fallback only — each result is keyed by its own
-            // call_id → ATC.tool_name lookup (see ctx::truncate).
+            "", // fallback only 鈥?each result is keyed by its own
+            // call_id 鈫?ATC.tool_name lookup (see ctx::truncate).
             context_window,
         );
 
@@ -1144,8 +1145,8 @@ impl TurnRunner {
         let system_prompt = "You are an execution agent. Your ONLY job: apply the edit instruction to the file below.\n\
             RULES:\n\
             1. Call edit_file IMMEDIATELY with old_string/new_string. Do NOT explain.\n\
-            2. Do NOT read_file — the file content is already provided.\n\
-            3. Do NOT fix other issues — ONLY apply the given instruction.\n\
+            2. Do NOT read_file 鈥?the file content is already provided.\n\
+            3. Do NOT fix other issues 鈥?ONLY apply the given instruction.\n\
             4. If the instruction is unclear, apply your best interpretation.";
 
         let user_message = format!(
@@ -1177,7 +1178,7 @@ impl TurnRunner {
     /// Execute a single tool call with permission checking.
     ///
     /// `cancel` is polled while the tool future runs so Ctrl+C interrupts
-    /// mid-execution — without this, long-running tools (deep `glob`, slow
+    /// mid-execution 鈥?without this, long-running tools (deep `glob`, slow
     /// `grep`, network calls) complete before the turn-level cancel check
     /// runs on the next iteration, and the user sees an unresponsive UI.
     async fn execute_single_tool(
@@ -1200,7 +1201,7 @@ impl TurnRunner {
             _ => "",
         };
         let corrected_name = if corrected_name.is_empty() {
-            // No alias match — try case-insensitive lookup in registry
+            // No alias match 鈥?try case-insensitive lookup in registry
             if self.tools.get(&call.name).await.is_some() {
                 call.name.clone()
             } else if let Some(name) = self.tools.iter().await
@@ -1214,7 +1215,7 @@ impl TurnRunner {
         } else {
             corrected_name.to_string()
         };
-        // Clone the Arc so the borrow of `self.tools` ends here — we need to
+        // Clone the Arc so the borrow of `self.tools` ends here 鈥?we need to
         // call `self.detect_call_loop(..)` mutably below.
         let tool = match self.tools.get(&corrected_name).await {
             Some(t) => t,
@@ -1286,9 +1287,9 @@ impl TurnRunner {
         // required field missing); without this guard, write_file's
         // fail-closed approval branch would prompt the user, the user
         // would Allow, and execute would then fail with the same parse
-        // error — a wasted approval round-trip on a known-broken call.
+        // error 鈥?a wasted approval round-trip on a known-broken call.
         // Runs AFTER `repair_tool_args` (so wrapper-shape / fence / nested
-        // payloads recover first) but BEFORE approval — the unrecoverable
+        // payloads recover first) but BEFORE approval 鈥?the unrecoverable
         // remainder is what gets bounced.
         if let Err(reason) = tool.validate_args(&call.arguments) {
             // `reason` already comes from `diagnose_args` (or a sibling
@@ -1326,7 +1327,7 @@ impl TurnRunner {
         // ghost inflight rows in scrollback). When we reach here the
         // call has already cleared that guard exactly once.
 
-        // --- 统一 PreToolUse Hook (before approval — Issue #512) ---
+        // --- 缁熶竴 PreToolUse Hook (before approval 鈥?Issue #512) ---
         // PreToolUse hooks run BEFORE the approval check so that an explicit
         // "allow" from a hook can skip the ApprovalPrompt entirely.
         let working_dir = self.context.working_dir.read().await.clone();
@@ -1336,7 +1337,7 @@ impl TurnRunner {
             working_dir.to_string_lossy().to_string(),
         );
 
-        // --- 统一 ToolCallStart Hook (fire-and-forget) ---
+        // --- 缁熶竴 ToolCallStart Hook (fire-and-forget) ---
         let tc_start_ctx = crate::hook::ToolCallStartContext {
             tool_name: call.name.clone(),
             tool_args: call.arguments.clone(),
@@ -1403,7 +1404,7 @@ impl TurnRunner {
                 // input.  If the PermissionStore already has a session grant
                 // or override (e.g. the user pressed [A] on a prior call of
                 // the same tool in this batch), `will_auto_approve` returns
-                // true and we skip the event — the subsequent `decide()` call
+                // true and we skip the event 鈥?the subsequent `decide()` call
                 // will return Allow without blocking.  Without this guard,
                 // parallel MCP calls show N redundant "Waiting for approval"
                 // prompts even though all but the first are auto-resolved.
@@ -1413,7 +1414,7 @@ impl TurnRunner {
                     // conversation state so the TUI can persist mid-turn
                     // session state (e.g. for `/bg`). Only clone here
                     // (lazily, when approval is actually needed) instead
-                    // of per-tool-call — avoids O(N) full message-list
+                    // of per-tool-call 鈥?avoids O(N) full message-list
                     // clones for batch turns with many tools.
                     let _ = event_tx.send(TurnEvent::ApprovalRequested {
                         tool_name: call.name.clone(),
@@ -1471,7 +1472,7 @@ impl TurnRunner {
         // Dropping the tool future is safe for read-only tools (glob /
         // grep / read_file); mutating tools (write_file / edit_file /
         // bash) finish fast enough that interrupting them mid-execution
-        // is acceptable — user pressed Ctrl+C knowing they want to stop.
+        // is acceptable 鈥?user pressed Ctrl+C knowing they want to stop.
         let start = Instant::now();
         crate::ctrace!("RNR", "execute_single_tool start name={} cancel_already={}", call.name, cancel.is_cancelled());
         let result = tokio::select! {
@@ -1542,7 +1543,7 @@ impl TurnRunner {
             },
         };
 
-        // --- 统一 PostToolUse Hook ---
+        // --- 缁熶竴 PostToolUse Hook ---
         let result_ctx = ToolResultContext {
             tool_name: call.name.clone(),
             tool_args: final_args.clone(),
@@ -1608,28 +1609,28 @@ impl TurnRunner {
 /// Canonicalise a tool-call `arguments` string for in-batch dedup keying.
 ///
 /// Weak/streaming models routinely re-emit the same call with cosmetically
-/// different formatting — `{"pattern":"foo"}` vs `{"pattern": "foo"}` vs
+/// different formatting 鈥?`{"pattern":"foo"}` vs `{"pattern": "foo"}` vs
 /// `{"a":1,"b":2}` vs `{"b":2,"a":1}`. Byte-comparison treats them as
 /// distinct, the in-batch `is_dup` misses, and N ghost ToolCallInFlight
 /// rows leak into the UI (the symptom from the deepseek-v4-flash
 /// screenshot: 2 empty `Glob(**/*.rs)` rows + 1 with body).
 ///
 /// We re-parse and serialise compact. `serde_json::Map` is BTreeMap-backed
-/// when the `preserve_order` feature is off (it is — see workspace
-/// Cargo.toml), so object keys come out alphabetically — two re-orderings
+/// when the `preserve_order` feature is off (it is 鈥?see workspace
+/// Cargo.toml), so object keys come out alphabetically 鈥?two re-orderings
 /// of the same object hash to the same canonical string. Non-JSON args
 /// (free-form text, garbage from broken streams) round-trip through the
 /// fallback unchanged so we don't regress free-form tools or accidentally
 /// merge two genuinely different malformed payloads.
 /// True iff `reasoning` contains nothing besides one or more copies
 /// of the outbound placeholder (`REASONING_PLACEHOLDER`) interleaved
-/// with whitespace — including the all-empty / all-whitespace case.
+/// with whitespace 鈥?including the all-empty / all-whitespace case.
 ///
 /// The Done-event skip-promotion guard uses this to detect not just
 /// the trivial single-copy echo but also the multi-copy mimicry seen
 /// on DeepSeek V4 thinking-mode (a long session has many historical
 /// copies of the placeholder in context, and the model regenerates the
-/// pattern in its own response — observed 3+ copies concatenated in a
+/// pattern in its own response 鈥?observed 3+ copies concatenated in a
 /// single reasoning_content stream).
 fn is_only_placeholder_filler(reasoning: &str) -> bool {
     reasoning
@@ -1642,7 +1643,7 @@ fn is_only_placeholder_filler(reasoning: &str) -> bool {
 ///
 /// Used at every stream-termination site (Done, error, abort, stream-end) so
 /// any captured thinking-model reasoning is preserved into history rather than
-/// dropped — `finalize_stream_with_reasoning(None, _)` is identical to the old
+/// dropped 鈥?`finalize_stream_with_reasoning(None, _)` is identical to the old
 /// `finalize_stream()`, so non-thinking models are unaffected. Preserving real
 /// reasoning means the next request echoes it instead of falling back to the
 /// `REASONING_PLACEHOLDER` filler.
@@ -1663,7 +1664,7 @@ fn normalize_tool_args(args: &str) -> String {
 
 /// Strip model-internal reasoning tags from streaming output.
 /// Extract a file path hint from partial JSON args (e.g. `{"file_path":"/src/main.rs"`).
-/// Returns the short filename on success, empty on failure. Only fires once — caller
+/// Returns the short filename on success, empty on failure. Only fires once 鈥?caller
 /// should stop calling after the first hit.
 fn extract_path_hint(partial_json: &str) -> Option<String> {
     // Look for "file_path":"..." or "path":"..."
@@ -1677,8 +1678,14 @@ fn extract_path_hint(partial_json: &str) -> Option<String> {
             let full_path = &rest[..end];
             if !full_path.is_empty() {
                 // Return just the filename or last 2 path components
-                let short = full_path.rsplit('/').take(2).collect::<Vec<_>>();
-                let display = short.into_iter().rev().collect::<Vec<_>>().join("/");
+let path = Path::new(full_path);
+let file_name = path.file_name().and_then(|n| n.to_str());
+let parent_name = path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str());
+let display = match (parent_name, file_name) {
+    (Some(p), Some(f)) => format!("{}/{}", p, f),
+    (_, Some(f)) => f.to_string(),
+    _ => full_path.to_string(),
+};
                 return Some(display);
             }
         }
@@ -1688,7 +1695,7 @@ fn extract_path_hint(partial_json: &str) -> Option<String> {
 
 /// Detect provider-side corruption of a tool_call's `function.name` field.
 /// atomgit's gateway sometimes spills attribute syntax into `name`, leaving
-/// `arguments` as `"{}"` — e.g. `name='grep" path="..." pattern="..."'`.
+/// `arguments` as `"{}"` 鈥?e.g. `name='grep" path="..." pattern="..."'`.
 /// Legitimate tool names are short ASCII identifiers (`bash`, `read_file`,
 /// `mcp__server__tool`), so any whitespace/quote/`=`/`<`/`>` or a length
 /// far above what we register is a strong corruption signal.
@@ -1707,7 +1714,7 @@ fn truncate(s: &str, max: usize) -> String {
         s.to_string()
     } else {
         let mut out: String = s.chars().take(max).collect();
-        out.push('…');
+        out.push('鈥?);
         out
     }
 }
@@ -1731,12 +1738,12 @@ fn strip_model_tags(text: &str) -> String {
 }
 
 /// Rescue tool calls embedded as text in the model's response. Four variants:
-///   1. `<tool_call>name(json)</tool_call>` — paren+JSON
-///   2. `<tool_call>name(k=v, k=v)</tool_call>` — paren+kv (legacy single-line)
+///   1. `<tool_call>name(json)</tool_call>` 鈥?paren+JSON
+///   2. `<tool_call>name(k=v, k=v)</tool_call>` 鈥?paren+kv (legacy single-line)
 ///   3. `<tool_call><tool_name>name</tool_name><arg_key>k</arg_key><arg_value>v</arg_value>...</tool_call>`
-///      — Qwen2.5 / GLM XML format
+///      鈥?Qwen2.5 / GLM XML format
 ///   4. `<tool_call><function=name><parameter=k>v</parameter>...</function></tool_call>`
-///      — OpenHands / Qwen3+ "function-tag" format (attribute-style)
+///      鈥?OpenHands / Qwen3+ "function-tag" format (attribute-style)
 /// Returns rescued ToolCalls, empty vec if nothing found.
 fn rescue_text_tool_calls(text: &str) -> Vec<ToolCall> {
     let mut calls = Vec::new();
@@ -1859,7 +1866,7 @@ fn parse_xml_tool_call(body: &str) -> Option<(String, String)> {
 ///
 /// This format is what Qwen3 / Qwen3-Coder / Qwen3.6 / GLM-Z1-Agent emit
 /// when the inference gateway doesn't parse them out into the OpenAI
-/// `tool_calls` field — they were SFT-trained on OpenHands-style data.
+/// `tool_calls` field 鈥?they were SFT-trained on OpenHands-style data.
 /// Without this rescue, the XML leaks into the visible assistant text
 /// and the tool never executes.
 fn parse_xml_attr_style_tool_call(body: &str) -> Option<(String, String)> {
@@ -1888,7 +1895,7 @@ fn parse_xml_attr_style_tool_call(body: &str) -> Option<(String, String)> {
         let raw = &after_p[val_start..val_end];
         // Function-tag format puts every value on its own line(s); strip a
         // single leading and trailing newline that's there purely for layout.
-        // Don't `.trim()` — `old_string` for edit_file may legitimately need
+        // Don't `.trim()` 鈥?`old_string` for edit_file may legitimately need
         // its internal whitespace preserved for the file-match to land.
         let value = raw.strip_prefix('\n').unwrap_or(raw);
         let value = value.strip_suffix('\n').unwrap_or(value);
@@ -1934,7 +1941,7 @@ fn coerce_xml_value(raw: &str) -> serde_json::Value {
             return v;
         }
     }
-    // Preserve raw (including leading/trailing whitespace) — the model may have
+    // Preserve raw (including leading/trailing whitespace) 鈥?the model may have
     // intended exact-match strings (e.g. old_string for edit_file).
     serde_json::Value::String(raw.to_string())
 }
@@ -1942,7 +1949,7 @@ fn coerce_xml_value(raw: &str) -> serde_json::Value {
 /// Patch `tool_calls_buf` entries with missing keys borrowed from `xml_pool`
 /// (parsed by `rescue_text_tool_calls` on the same turn's raw text). Used when
 /// the model split intent across the function-calling JSON channel and the
-/// `<tool_call>` XML in the text — the JSON path may arrive with only a subset
+/// `<tool_call>` XML in the text 鈥?the JSON path may arrive with only a subset
 /// of the arguments, while the XML carries the full set. JSON wins on
 /// conflicts; XML only fills gaps. Multiple calls of the same name are matched
 /// to XML blocks of the same name in order of appearance.
@@ -1985,7 +1992,7 @@ fn repair_tool_call_args(calls: &mut [ToolCall], xml_pool: &[ToolCall]) {
                     None
                 }
             }
-            // JSON args unparseable / non-object → take XML wholesale.
+            // JSON args unparseable / non-object 鈫?take XML wholesale.
             _ => Some(serde_json::Value::Object(xml_obj)),
         };
         if let Some(v) = merged {
@@ -2209,14 +2216,14 @@ mod is_only_placeholder_filler_tests {
     #[test]
     fn real_reasoning_is_not_filler() {
         assert!(!is_only_placeholder_filler(
-            "Let me think about this — first, the user wants..."
+            "Let me think about this 鈥?first, the user wants..."
         ));
     }
 
     #[test]
     fn placeholder_plus_real_content_is_not_filler() {
         // If the model emits the placeholder AND some substantive
-        // text, we still want promotion — the substantive text is
+        // text, we still want promotion 鈥?the substantive text is
         // the real reasoning we'd want to keep.
         let mixed = format!("{} but actually I see now that...", REASONING_PLACEHOLDER);
         assert!(!is_only_placeholder_filler(&mixed));
@@ -2241,7 +2248,7 @@ mod normalize_tool_args_tests {
     #[test]
     fn whitespace_variants_collapse() {
         // The deepseek-v4-flash screenshot symptom: same call, different
-        // whitespace → must dedup.
+        // whitespace 鈫?must dedup.
         let a = r#"{"pattern":"**/*.rs"}"#;
         let b = r#"{"pattern": "**/*.rs"}"#;
         let c = r#"{ "pattern":"**/*.rs" }"#;
@@ -2272,7 +2279,7 @@ mod normalize_tool_args_tests {
 
     #[test]
     fn semantically_different_args_stay_different() {
-        // Don't over-collapse — different values must remain distinct so a
+        // Don't over-collapse 鈥?different values must remain distinct so a
         // legitimate batch of `Glob(**/*.rs)` + `Glob(**/*.toml)` doesn't
         // dedup.
         let a = r#"{"pattern":"**/*.rs"}"#;
@@ -2320,14 +2327,14 @@ mod tool_call_text_rescue_tests {
         let v: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
         assert_eq!(v["file_path"], "src/main.rs");
         assert_eq!(v["replace_all"], false);
-        // Whitespace-sensitive — old_string must round-trip exactly so edit_file
+        // Whitespace-sensitive 鈥?old_string must round-trip exactly so edit_file
         // can find the match in the file.
         assert_eq!(v["old_string"], "        attrs\n      }\n  }");
     }
 
     #[test]
     fn xml_without_tool_name_is_skipped() {
-        // No <tool_name> means we have no idea what to dispatch — better to
+        // No <tool_name> means we have no idea what to dispatch 鈥?better to
         // skip than guess. An XML block with only <arg_key> tags is treated as
         // a malformed legacy emit (no `(` either, so the paren branch also
         // skips), yielding zero calls.
@@ -2419,7 +2426,7 @@ mod tool_call_text_rescue_tests {
         assert_eq!(v0["limit"], 30);
         assert_eq!(v0["offset"], 147);
         // File path must NOT carry the layout newlines that wrapped the value
-        // inside the `<parameter>` element — file dispatch on a `"\n/tmp/...\n"`
+        // inside the `<parameter>` element 鈥?file dispatch on a `"\n/tmp/...\n"`
         // arg would 404.
         assert_eq!(
             v0["file_path"],
@@ -2474,7 +2481,7 @@ src/main.rs
 
     #[test]
     fn function_tag_without_close_function_tag_skips() {
-        // Missing `</function>` close — better to drop the rescue than guess
+        // Missing `</function>` close 鈥?better to drop the rescue than guess
         // where the call body ended. Matches the existing safety posture in
         // `parse_xml_tool_call` (returns None on missing tags rather than
         // making things up).
@@ -2489,14 +2496,14 @@ src/main.rs
     #[test]
     fn function_tag_without_any_parameter_skips() {
         // A `<function=...>` with no `<parameter=...>` children means we'd
-        // dispatch with empty args — usually broken intent. Skip rather than
+        // dispatch with empty args 鈥?usually broken intent. Skip rather than
         // guess (mirrors `xml_without_tool_name_is_skipped`).
         let text = r#"<tool_call>
 <function=list_files>
 </function>
 </tool_call>"#;
         let calls = rescue_text_tool_calls(text);
-        assert!(calls.is_empty(), "no <parameter> children → no rescue");
+        assert!(calls.is_empty(), "no <parameter> children 鈫?no rescue");
     }
 
     #[test]
@@ -2511,10 +2518,10 @@ src/main.rs
 
     /// Regression for 5-7 atomgr datalog (build dd425fd, 20-14-23 Turn 5):
     /// GLM-5.1 emitted prose then mid-sentence switched to XML tool_call:
-    /// `### 3. 传输层安全<tool_call>grep<arg_key>pattern</arg_key>...
+    /// `### 3. 浼犺緭灞傚畨鍏?tool_call>grep<arg_key>pattern</arg_key>...
     /// </tool_call>`. The stream_filter caught it for streamed deltas /
     /// conversation history, but `TurnResult::Responded.text` used raw
-    /// `text_buf` → `datalog::log_text` printed the XML in `**Response:**`.
+    /// `text_buf` 鈫?`datalog::log_text` printed the XML in `**Response:**`.
     ///
     /// Fix: parallel `visible_text_buf` mirrors what the filter actually
     /// emitted; `Responded.text` and `UsedTools.text` use it instead of
@@ -2527,9 +2534,9 @@ src/main.rs
 
         // Replay the actual Turn 5 chunking shape: prose, then XML
         // tool_call split across multiple deltas (provider chunks at
-        // arbitrary boundaries — the filter must hold back across them).
+        // arbitrary boundaries 鈥?the filter must hold back across them).
         for chunk in [
-            "### 3. 传输层安全",
+            "### 3. 浼犺緭灞傚畨鍏?,
             "<tool_call>grep",
             "<arg_key>pattern</arg_key>",
             "<arg_value>http://</arg_value>",
@@ -2557,7 +2564,7 @@ src/main.rs
             visible
         );
         assert_eq!(
-            visible, "### 3. 传输层安全",
+            visible, "### 3. 浼犺緭灞傚畨鍏?,
             "only the pre-tool prose should reach Responded.text"
         );
     }
@@ -2643,7 +2650,7 @@ src/main.rs
         // Reproduces the user-reported bug: the function-calling JSON channel
         // delivered `{file_path, new_string, replace_all}` (passes
         // validate_args because new_string is present) but missing
-        // `old_string` — execute() then fails with "old_string is required".
+        // `old_string` 鈥?execute() then fails with "old_string is required".
         // The full args were carried as XML in the text stream. After repair,
         // the call has all four keys.
         let mut calls = vec![tc(
@@ -2687,7 +2694,7 @@ src/main.rs
 
     #[test]
     fn repair_skips_when_names_dont_match() {
-        // Repair must never cross tool boundaries — patching read_file with
+        // Repair must never cross tool boundaries 鈥?patching read_file with
         // edit_file's args would dispatch a malformed call.
         let original = r#"{"file_path":"x.rs"}"#;
         let mut calls = vec![tc("c1", "read_file", original)];
@@ -2718,7 +2725,7 @@ src/main.rs
 
     #[test]
     fn repair_matches_multiple_same_name_calls_in_order() {
-        // Two edit_file calls in the same turn, two XML blocks — match by
+        // Two edit_file calls in the same turn, two XML blocks 鈥?match by
         // order so the second JSON call gets the second XML's args, not the
         // first one's reused.
         let mut calls = vec![
@@ -2746,7 +2753,7 @@ src/main.rs
 
     #[test]
     fn repair_no_op_when_json_already_complete() {
-        // If the JSON channel got everything right, repair is silent —
+        // If the JSON channel got everything right, repair is silent 鈥?
         // serialization-level identity isn't guaranteed (key order may
         // change), but semantic equality holds.
         let mut calls = vec![tc(
@@ -2780,18 +2787,18 @@ src/main.rs
     #[test]
     fn stream_filter_handles_utf8_at_holdback_boundary() {
         // UTF-8 multi-byte chars must not get split across the holdback
-        // boundary — the trail snap rounds up to a char boundary.
+        // boundary 鈥?the trail snap rounds up to a char boundary.
         let mut f = ToolCallStreamFilter::default();
         let mut visible = String::new();
-        visible.push_str(&f.feed("中文 hello "));
-        visible.push_str(&f.feed("世界"));
+        visible.push_str(&f.feed("涓枃 hello "));
+        visible.push_str(&f.feed("涓栫晫"));
         visible.push_str(&f.flush());
-        assert_eq!(visible, "中文 hello 世界");
+        assert_eq!(visible, "涓枃 hello 涓栫晫");
     }
 }
 
 /// Build a structured `error_data` JSON for LLM errors, following the
-/// telemetry design doc (section 3.5 — `llm_chat` event).
+/// telemetry design doc (section 3.5 鈥?`llm_chat` event).
 ///
 /// Extracts `status_code` from the raw error string (patterns like "401",
 /// "403", "429", "500", "502", "503") and scrubs the message via
@@ -2812,10 +2819,10 @@ pub(crate) fn build_llm_error_data(
 ) -> Option<String> {
     use atomcode_telemetry::scrub;
 
-    // ── Extract status code from the raw error string ──────────────
+    // 鈹€鈹€ Extract status code from the raw error string 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
     let status_code: Option<u16> = extract_status_code(reason);
 
-    // ── Build a concise, scrubbed error message ───────────────────
+    // 鈹€鈹€ Build a concise, scrubbed error message 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
     // Strip the raw JSON body that some providers append after a colon.
     let home = std::env::var("HOME").ok().map(|h| std::path::PathBuf::from(h));
     let cwd = std::env::var("PWD").ok().map(|c| std::path::PathBuf::from(c));
@@ -2884,7 +2891,7 @@ pub(crate) fn build_llm_error_data(
             let mut m = base();
             let obj = m.as_object_mut().unwrap();
             obj.insert("timeout_secs".into(), serde_json::json!(duration_ms / 1000));
-            // Phase heuristic: if no tokens were received → "first_token",
+            // Phase heuristic: if no tokens were received 鈫?"first_token",
             // otherwise "subsequent". We don't have per-event token counts
             // at this layer, so default to "first_token".
             obj.insert("phase".into(), serde_json::json!("first_token"));
