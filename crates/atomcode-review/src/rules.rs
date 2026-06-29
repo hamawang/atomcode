@@ -159,7 +159,7 @@ const RULE_DOCS: &[(&str, &str)] = &[
 /// Rule name for a changed file path, or `None` when no rule applies.
 /// Matches the lowercased base name against the ordered table — first hit wins.
 pub fn match_rule(path: &str) -> Option<&'static str> {
-    let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let base = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_ascii_lowercase();
     MATCHERS.iter().find(|(pat, _)| wildcard_match(pat, &base)).map(|(_, name)| *name)
 }
 
