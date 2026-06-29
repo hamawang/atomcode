@@ -204,25 +204,6 @@
       display: block;
     }
 
-    .conn-add {
-      width: 22px;
-      height: 22px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border: none;
-      background: transparent;
-      color: #606060;
-      cursor: pointer;
-      border-radius: 4px;
-      opacity: 0;
-      transition: all 0.15s;
-      flex-shrink: 0;
-    }
-
-    .conn-item:hover .conn-add { opacity: 1; }
-    .conn-add:hover { background: rgba(88, 166, 255, 0.1); color: #58a6ff; }
-
     /* 底部用户信息 */
     .sidebar-footer {
       display: flex;
@@ -557,7 +538,7 @@
       text-align: center;
     }
 
-    /* 终端区域（隐藏状态演示） */
+    /* 终端区域 */
     .terminal-area {
       flex: 1;
       background: #1e1e1e;
@@ -581,32 +562,14 @@
       color: #58a6ff;
     }
 
-    /* 交互演示按钮区域 */
-    .demo-controls {
-      position: fixed;
-      bottom: 20px;
-      right: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      z-index: 100;
-    }
-
-    .demo-btn {
-      padding: 8px 16px;
-      background: #1c2128;
-      border: 1px solid #30363d;
+    .terminal-hint {
+      margin-top: 20px;
+      padding: 12px;
+      background: #252526;
       border-radius: 6px;
-      color: #c9d1d9;
       font-size: 12px;
-      cursor: pointer;
-      font-family: inherit;
-      transition: all 0.15s;
-    }
-
-    .demo-btn:hover {
-      background: #21262d;
-      border-color: #58a6ff;
+      color: #8b949e;
+      line-height: 1.8;
     }
   </style>
 </head>
@@ -638,28 +601,36 @@
     <div class="sidebar" id="sidebar">
       <!-- 导航按钮 -->
       <div class="nav-section">
-        <button class="nav-btn active" onclick="goHome()">
+        <button class="nav-btn active" id="homeNavBtn" onclick="goHome()">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
             <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
             <polyline points="9 22 9 12 15 12 15 22"/>
           </svg>
           <span>首页</span>
         </button>
-        <button class="nav-btn" onclick="openTerminal()">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-            <polyline points="4 17 10 11 4 5"/>
-            <line x1="12" y1="19" x2="20" y2="19"/>
-          </svg>
-          <span>新建终端</span>
-        </button>
-        <button class="nav-btn">
+        <button class="nav-btn" id="newRemoteNavBtn" onclick="openTerminal()">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
             <rect x="2" y="2" width="20" height="8" rx="2"/>
             <rect x="2" y="14" width="20" height="8" rx="2"/>
             <line x1="6" y1="6" x2="6.01" y2="6"/>
             <line x1="6" y1="18" x2="6.01" y2="18"/>
           </svg>
-          <span>连接管理</span>
+          <span>新建远程</span>
+        </button>
+        <button class="nav-btn" onclick="goHome()">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+            <circle cx="9" cy="7" r="4"/>
+            <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+            <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+          </svg>
+          <span>远程管理</span>
+        </button>
+        <button class="nav-btn" onclick="openTerminal()">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+          </svg>
+          <span>本地终端</span>
         </button>
         <button class="nav-btn">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -685,7 +656,6 @@
               <span class="conn-name">4090服务器</span>
               <span class="conn-host">192.168.150.100</span>
             </div>
-            <button class="conn-add">+</button>
           </div>
           <div class="conn-item" onclick="openTerminal()">
             <svg class="conn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -698,7 +668,6 @@
               <span class="conn-name">开发机</span>
               <span class="conn-host">192.168.150.20</span>
             </div>
-            <button class="conn-add">+</button>
           </div>
           <div class="conn-item" onclick="openTerminal()">
             <svg class="conn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -711,7 +680,6 @@
               <span class="conn-name">测试服务器</span>
               <span class="conn-host">192.168.150.30</span>
             </div>
-            <button class="conn-add">+</button>
           </div>
         </div>
       </div>
@@ -731,7 +699,7 @@
     <div class="main-area">
       <!-- 标签栏 -->
       <div class="term-tabs">
-        <div class="tabs-scroll">
+        <div class="tabs-scroll" id="tabsScroll">
           <!-- Home标签（固定） -->
           <button class="home-tab active" id="homeTab" onclick="goHome()">
             <svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -741,21 +709,19 @@
             Home
           </button>
 
-          <!-- 加号按钮 -->
-          <button class="tab-add-btn" onclick="goHome()" title="新建标签">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
-              <line x1="12" y1="5" x2="12" y2="19"/>
-              <line x1="5" y1="12" x2="19" y2="12"/>
-            </svg>
-          </button>
-
           <!-- 终端标签示例（默认隐藏） -->
           <button class="term-tab" id="cmdTab" style="display: none;" onclick="activateTab('cmd')">
-            <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <svg class="tab-icon local-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="4 17 10 11 4 5"/>
               <line x1="12" y1="19" x2="20" y2="19"/>
             </svg>
-            CMD
+            <svg class="tab-icon remote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display: none;">
+              <rect x="2" y="2" width="20" height="8" rx="2"/>
+              <rect x="2" y="14" width="20" height="8" rx="2"/>
+              <line x1="6" y1="6" x2="6.01" y2="6"/>
+              <line x1="6" y1="18" x2="6.01" y2="18"/>
+            </svg>
+            <span class="tab-label">CMD</span>
             <button class="tab-close" onclick="closeTab(event, 'cmd')">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="10" height="10">
                 <line x1="18" y1="6" x2="6" y2="18"/>
@@ -763,10 +729,18 @@
               </svg>
             </button>
           </button>
+
+          <!-- 加号按钮（在终端标签后面） -->
+          <button class="tab-add-btn" id="addBtn" onclick="openNewTab()" title="新建标签">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+          </button>
         </div>
 
         <div class="tabs-actions">
-          <button class="sidebar-toggle" id="sidebarToggle" onclick="toggleSidebar()" title="切换侧栏" style="display: none;">
+          <button class="sidebar-toggle" id="sidebarToggle" onclick="toggleSidebar()" title="切换侧栏">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
               <rect x="3" y="3" width="18" height="18" rx="2"/>
               <line x1="9" y1="3" x2="9" y2="21"/>
@@ -796,7 +770,7 @@
         <div class="qs-section">
           <div class="qs-section-title">本地终端</div>
           <div class="qs-grid">
-            <div class="qs-card" onclick="openTerminal()">
+            <div class="qs-card" onclick="openTerminal('PowerShell')">
               <div class="qs-card-icon local">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20">
                   <polyline points="4 17 10 11 4 5"/>
@@ -805,7 +779,7 @@
               </div>
               <span class="qs-card-label">PowerShell</span>
             </div>
-            <div class="qs-card" onclick="openTerminal()">
+            <div class="qs-card" onclick="openTerminal('Git Bash')">
               <div class="qs-card-icon local">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20">
                   <polyline points="4 17 10 11 4 5"/>
@@ -814,7 +788,7 @@
               </div>
               <span class="qs-card-label">Git Bash</span>
             </div>
-            <div class="qs-card" onclick="openTerminal()">
+            <div class="qs-card" onclick="openTerminal('CMD')">
               <div class="qs-card-icon local">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20">
                   <polyline points="4 17 10 11 4 5"/>
@@ -823,7 +797,7 @@
               </div>
               <span class="qs-card-label">CMD</span>
             </div>
-            <div class="qs-card" onclick="openTerminal()">
+            <div class="qs-card" onclick="openTerminal('WSL')">
               <div class="qs-card-icon local">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20">
                   <polyline points="4 17 10 11 4 5"/>
@@ -839,16 +813,7 @@
         <div class="qs-section">
           <div class="qs-section-title">远程连接</div>
           <div class="qs-grid">
-            <div class="qs-card">
-              <div class="qs-card-icon add">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20">
-                  <line x1="12" y1="5" x2="12" y2="19"/>
-                  <line x1="5" y1="12" x2="19" y2="12"/>
-                </svg>
-              </div>
-              <span class="qs-card-label">添加连接</span>
-            </div>
-            <div class="qs-card" onclick="openTerminal()">
+            <div class="qs-card" onclick="openTerminal('4090服务器')">
               <div class="qs-card-icon remote">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20">
                   <rect x="2" y="2" width="20" height="8" rx="2"/>
@@ -860,7 +825,7 @@
               <span class="qs-card-label">4090服务器</span>
               <span class="qs-card-meta">192.168.150.100</span>
             </div>
-            <div class="qs-card" onclick="openTerminal()">
+            <div class="qs-card" onclick="openTerminal('开发机')">
               <div class="qs-card-icon remote">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20">
                   <rect x="2" y="2" width="20" height="8" rx="2"/>
@@ -872,7 +837,7 @@
               <span class="qs-card-label">开发机</span>
               <span class="qs-card-meta">192.168.150.20</span>
             </div>
-            <div class="qs-card" onclick="openTerminal()">
+            <div class="qs-card" onclick="openTerminal('测试服务器')">
               <div class="qs-card-icon remote">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20">
                   <rect x="2" y="2" width="20" height="8" rx="2"/>
@@ -892,41 +857,68 @@
       <div class="terminal-area" id="terminalArea">
         <span class="terminal-prompt">Microsoft Windows [版本 10.0.19045.3803]</span><br>
         (c) Microsoft Corporation。保留所有权利。<br><br>
-        <span class="terminal-path">C:\Users\ckun></span> 点击"回到首页"按钮查看侧栏显示效果<br>
+        <span class="terminal-path" id="termPath">C:\Users\ckun></span>
+        <div class="terminal-hint">
+          💡 交互提示：<br>
+          • 点击顶部的 <strong>Home</strong> 标签回到首页（左侧栏自动显示）<br>
+          • 点击标签栏右侧的 <strong>⊞</strong> 按钮可以手动切换左侧栏显示/隐藏<br>
+          • 点击本地终端/远程连接卡片打开新的终端标签（左侧栏自动隐藏）<br>
+          • 关闭所有终端标签后自动回到首页
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- 演示控制按钮 -->
-  <div class="demo-controls">
-    <button class="demo-btn" onclick="goHome()">🏠 回到首页（显示侧栏）</button>
-    <button class="demo-btn" onclick="openTerminal()">💻 打开CMD终端（隐藏侧栏）</button>
-  </div>
-
   <script>
+    let terminalCount = 0;
+
     function goHome() {
       document.getElementById('sidebar').classList.remove('hidden');
       document.getElementById('quickStart').style.display = 'flex';
       document.getElementById('terminalArea').classList.remove('visible');
       document.getElementById('homeTab').classList.add('active');
-      document.getElementById('cmdTab').classList.remove('active');
-      document.getElementById('sidebarToggle').style.display = 'none';
+      document.querySelectorAll('.term-tab').forEach(tab => tab.classList.remove('active'));
       
       document.querySelectorAll('.nav-btn').forEach(btn => btn.classList.remove('active'));
-      document.querySelectorAll('.nav-btn')[0].classList.add('active');
+      document.getElementById('homeNavBtn').classList.add('active');
     }
 
-    function openTerminal() {
+    function openTerminal(name) {
+      const tabName = name || 'CMD';
+      const cmdTab = document.getElementById('cmdTab');
+      const isRemote = name && name.includes('服务器');
+      
+      cmdTab.style.display = 'flex';
+      cmdTab.querySelector('.tab-label').textContent = tabName;
+      
+      const localIcon = cmdTab.querySelector('.local-icon');
+      const remoteIcon = cmdTab.querySelector('.remote-icon');
+      if (isRemote) {
+        localIcon.style.display = 'none';
+        remoteIcon.style.display = 'block';
+      } else {
+        localIcon.style.display = 'block';
+        remoteIcon.style.display = 'none';
+      }
+      
       document.getElementById('sidebar').classList.add('hidden');
       document.getElementById('quickStart').style.display = 'none';
       document.getElementById('terminalArea').classList.add('visible');
-      document.getElementById('cmdTab').style.display = 'flex';
       document.getElementById('homeTab').classList.remove('active');
-      document.getElementById('cmdTab').classList.add('active');
-      document.getElementById('sidebarToggle').style.display = 'flex';
+      cmdTab.classList.add('active');
+      
+      document.getElementById('termPath').textContent = isRemote ? `user@${tabName}:~$` : 'C:\\Users\\ckun>';
       
       document.querySelectorAll('.nav-btn').forEach(btn => btn.classList.remove('active'));
-      document.querySelectorAll('.nav-btn')[1].classList.add('active');
+      if (isRemote) {
+        document.getElementById('newRemoteNavBtn').classList.add('active');
+      } else {
+        document.querySelectorAll('.nav-btn')[2].classList.add('active');
+      }
+    }
+
+    function openNewTab() {
+      goHome();
     }
 
     function activateTab(tab) {
@@ -936,7 +928,6 @@
         document.getElementById('terminalArea').classList.add('visible');
         document.getElementById('homeTab').classList.remove('active');
         document.getElementById('cmdTab').classList.add('active');
-        document.getElementById('sidebarToggle').style.display = 'flex';
       }
     }
 

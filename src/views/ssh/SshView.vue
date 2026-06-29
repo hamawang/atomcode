@@ -1,33 +1,68 @@
 <template>
   <div class="ssh-view">
+    <!-- 左侧栏 -->
+    <SshSidebar
+      class="ssh-sidebar-comp"
+      :class="{ hidden: !sidebarVisible }"
+      :active-page="activeNavPage"
+      :connections="store.connections"
+      :active-conn-id="store.activeSession?.connectionId"
+      @navigate="handleNavigate"
+      @connect-remote="handleSidebarConnect"
+      @edit-connection="editConnection"
+    />
+
     <!-- 主终端区域 -->
     <div class="ssh-main">
-      <!-- 标签栏 (tabs + 新建 + 目录) -->
+      <!-- 标签栏 -->
       <div class="term-tabs">
         <div class="tabs-scroll">
+          <!-- Home标签 (固定不可关闭) -->
+          <button
+            class="home-tab"
+            :class="{ active: showHome }"
+            @click="goHome"
+          >
+            <svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+              <polyline points="9 22 9 12 15 12 15 22"/>
+            </svg>
+            Home
+          </button>
+
+          <!-- 终端标签 -->
           <button
             v-for="s in store.sessions"
             :key="s.id"
             class="term-tab"
             :class="{ active: s.id === store.activeSessionId && !showHome }"
-            @click="showHome = false; store.switchSession(s.id)"
+            @click="activateTerminal(s.id)"
             @contextmenu.prevent="showTabContextMenu($event, s.id)"
           >
             <svg v-if="s.type === 'local'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
             <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
-            {{ s.name }}
+            <span class="tab-label">{{ s.name }}</span>
             <button class="tab-close" @click.stop="store.closeSession(s.id)">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
           </button>
 
-          <!-- 加号按钮 (跟随标签移动) -->
-          <button class="tab-add-btn" :class="{ active: showHome }" title="首页" @click="showHome = !showHome">
+          <!-- 加号按钮 (在终端标签后面, 随标签自适应) -->
+          <button class="tab-add-btn" title="新建标签" @click="goHome">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </button>
         </div>
 
         <div class="tabs-actions">
+          <!-- 侧栏切换按钮 -->
+          <button
+            class="tab-action-btn"
+            :class="{ active: sidebarVisible }"
+            title="切换侧栏"
+            @click="toggleSidebar"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+          </button>
           <!-- 目录面板开关 -->
           <button
             class="tab-action-btn"
@@ -94,29 +129,19 @@
         <div class="qs-section">
           <div class="qs-section-title">远程连接</div>
           <div class="qs-grid">
-            <!-- 添加远程连接卡片 -->
-            <div class="qs-card" @click="editConnection(null as any)">
-              <div class="qs-card-icon add">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <div
+              v-for="conn in filteredConnections"
+              :key="conn.id"
+              class="qs-card"
+              @click="connectRemote(conn)"
+              @contextmenu.prevent="editConnection(conn)"
+            >
+              <div class="qs-card-icon remote">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
               </div>
-              <span class="qs-card-label">添加连接</span>
+              <span class="qs-card-label">{{ conn.name }}</span>
+              <span class="qs-card-meta">{{ conn.host }}</span>
             </div>
-            <!-- 已有连接 -->
-            <template v-if="filteredConnections.length > 0">
-              <div
-                v-for="conn in filteredConnections"
-                :key="conn.id"
-                class="qs-card"
-                @click="connectRemote(conn)"
-                @contextmenu.prevent="editConnection(conn)"
-              >
-                <div class="qs-card-icon remote">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
-                </div>
-                <span class="qs-card-label">{{ conn.name }}</span>
-                <span class="qs-card-meta">{{ conn.host }}</span>
-              </div>
-            </template>
           </div>
         </div>
 
@@ -171,21 +196,76 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import LocalTerminal from '@/components/ssh/LocalTerminal.vue'
 import RemoteTerminal from '@/components/ssh/RemoteTerminal.vue'
 import ConnectionModal from '@/components/ssh/ConnectionModal.vue'
 import DirectoryPanel from '@/components/ssh/DirectoryPanel.vue'
+import SshSidebar from '@/components/ssh/SshSidebar.vue'
 import { useSSHStore, type SSHConnection } from '@/stores/ssh'
 
 const store = useSSHStore()
 
+// ─── 布局状态 ──────────────────────────────────
 const showDirPanel = ref(false)
 const showHome = ref(true)
+const sidebarVisible = ref(true)
+const activeNavPage = ref('home')
 const showModal = ref(false)
 const editingConnection = ref<any>(undefined)
 
 const localShells = ['PowerShell', 'Git Bash', 'CMD', 'WSL']
+
+// ─── 侧栏导航 ──────────────────────────────────
+function handleNavigate(page: string) {
+  switch (page) {
+    case 'home':
+      goHome()
+      break
+    case 'new-remote':
+      // 打开新建远程连接弹窗
+      editConnection(null)
+      break
+    case 'remote-mgr':
+      // 远程管理 → 回到首页显示连接列表
+      goHome()
+      activeNavPage.value = 'remote-mgr'
+      break
+    case 'local':
+      // 本地终端 → 回到首页显示本地终端
+      goHome()
+      activeNavPage.value = 'local'
+      break
+    case 'settings':
+      goHome()
+      activeNavPage.value = 'settings'
+      break
+  }
+}
+
+function handleSidebarConnect(connId: string) {
+  const conn = store.connections.find(c => c.id === connId)
+  if (conn) {
+    connectRemote(conn)
+  }
+}
+
+// ─── 页面切换 ──────────────────────────────────
+function goHome() {
+  showHome.value = true
+  sidebarVisible.value = true
+  activeNavPage.value = 'home'
+}
+
+function activateTerminal(sessionId: string) {
+  showHome.value = false
+  sidebarVisible.value = false
+  store.switchSession(sessionId)
+}
+
+function toggleSidebar() {
+  sidebarVisible.value = !sidebarVisible.value
+}
 
 // ─── Quick Start 搜索过滤 ──────────────────────
 const qsSearch = ref('')
@@ -211,6 +291,7 @@ async function openLocalShell(shellName: string) {
   try {
     await store.createLocalTerminal(shellName)
     showHome.value = false
+    sidebarVisible.value = false
   } catch (err: any) {
     console.error('[openLocalShell] Failed:', shellName, err)
   }
@@ -225,6 +306,7 @@ async function connectRemote(conn: SSHConnection) {
   try {
     await store.connectRemote(conn.id, 80, 24)
     showHome.value = false
+    sidebarVisible.value = false
   } catch (err: any) {
     console.error('SSH connection failed:', err)
   }
@@ -238,10 +320,6 @@ function handleRemoteClose(id: string) {
 function editConnection(conn: SSHConnection | null) {
   editingConnection.value = conn ? { ...conn } : undefined
   showModal.value = true
-}
-
-function deleteConnection(id: string) {
-  store.removeConnection(id)
 }
 
 function closeModal() {
@@ -275,6 +353,14 @@ function dismissTabCtxMenu() {
   tabCtxMenu.value.visible = false
 }
 
+// ─── 自动回到首页 ──────────────────────────────
+// 当所有会话关闭时, 自动回到 Home
+watch(() => store.sessions.length, (len) => {
+  if (len === 0) {
+    goHome()
+  }
+})
+
 onMounted(() => {
   document.addEventListener('click', dismissTabCtxMenu)
 })
@@ -291,6 +377,17 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+/* ─── Sidebar ─── */
+.ssh-sidebar-comp {
+  transition: margin-left 0.2s ease, width 0.2s ease;
+}
+
+.ssh-sidebar-comp.hidden {
+  margin-left: -240px;
+  width: 0;
+  border-right: none;
+}
+
 /* ─── Terminal Area ─── */
 .ssh-main {
   flex: 1;
@@ -299,9 +396,10 @@ onUnmounted(() => {
   overflow: hidden;
   background: var(--bg-base);
   position: relative;
+  min-width: 0;
 }
 
-/* ─── Combined Tab Bar ─── */
+/* ─── Tab Bar ─── */
 .term-tabs {
   height: 34px;
   display: flex;
@@ -334,6 +432,46 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
+/* Home标签 - 固定不可关闭 */
+.home-tab {
+  height: 30px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 12px;
+  font-family: var(--font-sans);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all var(--transition-fast);
+}
+
+.home-tab:hover {
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+}
+
+.home-tab.active {
+  color: var(--text-primary);
+  background: var(--bg-base);
+  border-color: var(--border-default);
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+}
+
+.home-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--accent-blue);
+}
+
+/* 加号按钮 */
 .tab-add-btn {
   width: 26px;
   height: 26px;
@@ -354,11 +492,6 @@ onUnmounted(() => {
 .tab-add-btn:hover {
   background: var(--bg-hover);
   color: var(--text-secondary);
-}
-
-.tab-add-btn.active {
-  background: var(--bg-elevated);
-  color: var(--accent-blue);
 }
 
 .tab-action-btn {
@@ -416,6 +549,13 @@ onUnmounted(() => {
   padding-bottom: 1px;
 }
 
+.tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 120px;
+}
+
 .tab-close {
   width: 16px;
   height: 16px;
@@ -451,26 +591,6 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
-.term-empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-tertiary);
-  gap: 8px;
-}
-
-.term-empty p {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.term-empty span {
-  font-size: 12px;
-}
-
 /* ─── Directory Panel ─── */
 .dir-panel-wrapper {
   width: 280px;
@@ -480,7 +600,7 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
-/* ─── Quick Start (覆盖在终端上方) ─── */
+/* ─── Quick Start ─── */
 .quick-start {
   position: absolute;
   top: 34px;
@@ -540,26 +660,6 @@ onUnmounted(() => {
   color: var(--text-tertiary);
 }
 
-.qs-add-btn {
-  width: 26px;
-  height: 26px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  background: transparent;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  border-radius: var(--radius-sm);
-  transition: all var(--transition-fast);
-  flex-shrink: 0;
-}
-
-.qs-add-btn:hover {
-  background: var(--bg-hover);
-  color: var(--accent-green);
-}
-
 .qs-section {
   width: 100%;
   max-width: 520px;
@@ -616,12 +716,6 @@ onUnmounted(() => {
 .qs-card-icon.remote {
   background: rgba(63, 185, 80, 0.08);
   color: var(--accent-green);
-}
-
-.qs-card-icon.add {
-  background: rgba(139, 148, 158, 0.08);
-  color: var(--text-tertiary);
-  border-style: dashed;
 }
 
 .qs-card-label {
