@@ -31,14 +31,17 @@ tokens per file), CRG builds a local code graph and exposes:
 ### Phase 1: Setup CRG
 
 ```bash
-# Install (one-time)
-uv tool install code-review-graph
+# Install (one-time, pin version for reproducibility)
+uv tool install code-review-graph==2.3.6
 
 # Build graph for current project (run once after clone)
 code-review-graph build
 
-# Start MCP server
-code-review-graph serve &
+# Start MCP server (agent: use bash/terminal, NOT background &)
+# Background processes (&) may outlive the agent session.
+# Run serve in a separate terminal or configure as a system service.
+# The MCP config below (Phase 4) is the recommended approach.
+code-review-graph serve
 ```
 
 ### Phase 2: Review with CRG
