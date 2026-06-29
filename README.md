@@ -636,5 +636,5 @@ MIT License. See [LICENSE](LICENSE) for details.
 ---
 
 <p align="center">
-  Built with Rust, ratatui, and a lot of late nights.
+  Built with Rust, crossterm, and a lot of late nights.
 </p>

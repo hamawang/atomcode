@@ -632,5 +632,5 @@ MIT License。详见 [LICENSE](LICENSE)。
 ---
 
 <p align="center">
-  用 Rust、ratatui 以及无数个深夜构建而成。
+  用 Rust、crossterm 以及无数个深夜构建而成。
 </p>
