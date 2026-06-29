@@ -532,6 +532,12 @@ fn try_attach_image_from_path(text: &str) -> Option<(ImagePart, u64)> {
             Some("webp") => Some("image/webp"),
             _ => None,
         };
+        // Non-macOS: unrecognised extension means almost certainly not
+        // an image — bail before stat/read.
+        #[cfg(not(target_os = "macos"))]
+        if ext_media_type.is_none() {
+            return None;
+        }
         let meta = std::fs::metadata(path).ok()?;
         if !meta.is_file() || meta.len() > MAX_PATH_IMAGE_BYTES {
             return None;
@@ -540,10 +546,10 @@ fn try_attach_image_from_path(text: &str) -> Option<(ImagePart, u64)> {
         media_type = if let Some(mt) = ext_media_type {
             mt
         } else {
-            // Extension not recognised — fall back to magic-byte
-            // detection.  Handles files resolved from macOS
-            // file-reference URLs whose canonical path has no
-            // extension (e.g. /private/var/.../TemporaryItems/…).
+            // macOS: extension not recognised — fall back to magic-byte
+            // detection.  Handles files resolved from file-reference
+            // URLs whose canonical path has no extension (e.g.
+            // /private/var/.../TemporaryItems/…).
             detect_image_type_from_bytes(&bytes)?
         };
     };
