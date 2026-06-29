@@ -1,16 +1,16 @@
 <template>
   <div class="ssh-view">
-    <!-- 左侧栏 -->
-    <SshSidebar
-      class="ssh-sidebar-comp"
-      :class="{ hidden: !sidebarVisible }"
-      :active-page="activeNavPage"
-      :connections="store.connections"
-      :active-conn-id="store.activeSession?.connectionId"
-      @navigate="handleNavigate"
-      @connect-remote="handleSidebarConnect"
-      @edit-connection="editConnection"
-    />
+    <!-- 左侧栏容器 (控制宽度动画) -->
+    <div class="sidebar-wrapper" :class="{ collapsed: !sidebarVisible }">
+      <SshSidebar
+        :active-page="activeNavPage"
+        :connections="store.connections"
+        :active-conn-id="store.activeSession?.connectionId"
+        @navigate="handleNavigate"
+        @connect-remote="handleSidebarConnect"
+        @edit-connection="editConnection"
+      />
+    </div>
 
     <!-- 主终端区域 -->
     <div class="ssh-main">
@@ -31,7 +31,7 @@
           </button>
 
           <!-- 终端标签 -->
-          <button
+          <div
             v-for="s in store.sessions"
             :key="s.id"
             class="term-tab"
@@ -45,7 +45,7 @@
             <button class="tab-close" @click.stop="store.closeSession(s.id)">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
-          </button>
+          </div>
 
           <!-- 加号按钮 (在终端标签后面, 随标签自适应) -->
           <button class="tab-add-btn" title="新建标签" @click="goHome">
@@ -75,78 +75,81 @@
         </div>
       </div>
 
-      <!-- 终端内容区 (v-show 保持终端组件不被销毁) -->
-      <div class="term-content" v-show="store.sessions.length > 0 && !showHome">
-        <template v-for="s in store.sessions" :key="s.id">
-          <LocalTerminal
-            v-if="s.type === 'local'"
-            :pty-id="s.id"
-            :visible="s.id === store.activeSessionId"
-            v-show="s.id === store.activeSessionId"
-            @exit="handleLocalExit(s.id, $event)"
-          />
-          <RemoteTerminal
-            v-if="s.type === 'remote'"
-            :ssh-id="s.id"
-            :visible="s.id === store.activeSessionId"
-            v-show="s.id === store.activeSessionId"
-            @close="handleRemoteClose(s.id)"
-          />
-        </template>
-      </div>
-
-      <!-- Quick Start 页面 (绝对定位覆盖在终端上方) -->
-      <div v-if="showHome || store.sessions.length === 0" class="quick-start">
-        <div class="qs-header">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-          <span>Quick Start</span>
+      <!-- 内容区包装器: flex:1 + position:relative 为内部绝对定位提供参照 -->
+      <div class="content-area">
+        <!-- 终端内容区 (始终渲染以保持终端实例, 被quick-start覆盖或隐藏) -->
+        <div class="term-content" v-if="store.sessions.length > 0" v-show="!showHome">
+          <template v-for="s in store.sessions" :key="s.id">
+            <LocalTerminal
+              v-if="s.type === 'local'"
+              :pty-id="s.id"
+              :visible="s.id === store.activeSessionId && !showHome"
+              v-show="s.id === store.activeSessionId"
+              @exit="handleLocalExit(s.id, $event)"
+            />
+            <RemoteTerminal
+              v-if="s.type === 'remote'"
+              :ssh-id="s.id"
+              :visible="s.id === store.activeSessionId && !showHome"
+              v-show="s.id === store.activeSessionId"
+              @close="handleRemoteClose(s.id)"
+            />
+          </template>
         </div>
 
-        <div class="qs-search">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input v-model="qsSearch" placeholder="搜索终端或连接..." class="qs-input" />
-        </div>
+        <!-- Quick Start 页面 -->
+        <div v-if="showHome || store.sessions.length === 0" class="quick-start">
+          <div class="qs-header">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span>Quick Start</span>
+          </div>
 
-        <!-- 本地终端 -->
-        <div class="qs-section">
-          <div class="qs-section-title">本地终端</div>
-          <div class="qs-grid">
-            <div
-              v-for="shell in filteredShells"
-              :key="shell"
-              class="qs-card"
-              @click="openLocalShell(shell)"
-            >
-              <div class="qs-card-icon local">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <div class="qs-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input v-model="qsSearch" placeholder="搜索终端或连接..." class="qs-input" />
+          </div>
+
+          <!-- 本地终端 -->
+          <div class="qs-section">
+            <div class="qs-section-title">本地终端</div>
+            <div class="qs-grid">
+              <div
+                v-for="shell in filteredShells"
+                :key="shell"
+                class="qs-card"
+                @click="openLocalShell(shell)"
+              >
+                <div class="qs-card-icon local">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                </div>
+                <span class="qs-card-label">{{ shell }}</span>
               </div>
-              <span class="qs-card-label">{{ shell }}</span>
             </div>
           </div>
-        </div>
 
-        <!-- 远程连接 -->
-        <div class="qs-section">
-          <div class="qs-section-title">远程连接</div>
-          <div class="qs-grid">
-            <div
-              v-for="conn in filteredConnections"
-              :key="conn.id"
-              class="qs-card"
-              @click="connectRemote(conn)"
-              @contextmenu.prevent="editConnection(conn)"
-            >
-              <div class="qs-card-icon remote">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+          <!-- 远程连接 -->
+          <div class="qs-section">
+            <div class="qs-section-title">远程连接</div>
+            <div class="qs-grid">
+              <div
+                v-for="conn in filteredConnections"
+                :key="conn.id"
+                class="qs-card"
+                @click="connectRemote(conn)"
+                @contextmenu.prevent="editConnection(conn)"
+              >
+                <div class="qs-card-icon remote">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+                </div>
+                <span class="qs-card-label">{{ conn.name }}</span>
+                <span class="qs-card-meta">{{ conn.host }}</span>
               </div>
-              <span class="qs-card-label">{{ conn.name }}</span>
-              <span class="qs-card-meta">{{ conn.host }}</span>
             </div>
           </div>
-        </div>
 
-        <div v-if="filteredShells.length === 0 && filteredConnections.length === 0" class="qs-empty">
-          没有匹配的结果
+          <div v-if="filteredShells.length === 0 && filteredConnections.length === 0" class="qs-empty">
+            没有匹配的结果
+          </div>
         </div>
       </div>
     </div>
@@ -375,17 +378,23 @@ onUnmounted(() => {
   display: flex;
   flex: 1;
   overflow: hidden;
+  background: #111111;
+  position: relative;
+  min-height: 0;
 }
 
-/* ─── Sidebar ─── */
-.ssh-sidebar-comp {
-  transition: margin-left 0.2s ease, width 0.2s ease;
+/* ─── Sidebar Wrapper (控制显示/隐藏动画) ─── */
+.sidebar-wrapper {
+  width: 240px;
+  flex-shrink: 0;
+  overflow: hidden;
+  transition: width 0.2s ease;
+  position: relative;
+  background: #000000;
 }
 
-.ssh-sidebar-comp.hidden {
-  margin-left: -240px;
+.sidebar-wrapper.collapsed {
   width: 0;
-  border-right: none;
 }
 
 /* ─── Terminal Area ─── */
@@ -394,9 +403,18 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--bg-base);
+  background: #111111;
   position: relative;
   min-width: 0;
+  min-height: 0;
+}
+
+/* ─── Content Area (终端和Quick Start的容器) ─── */
+.content-area {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  min-height: 0;
 }
 
 /* ─── Tab Bar ─── */
@@ -408,6 +426,8 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border-default);
   flex-shrink: 0;
   overflow: hidden;
+  position: relative;
+  z-index: 20;
 }
 
 .tabs-scroll {
@@ -459,7 +479,7 @@ onUnmounted(() => {
 
 .home-tab.active {
   color: var(--text-primary);
-  background: var(--bg-base);
+  background: #111111;
   border-color: var(--border-default);
   margin-bottom: -1px;
   padding-bottom: 1px;
@@ -543,7 +563,7 @@ onUnmounted(() => {
 
 .term-tab.active {
   color: var(--text-primary);
-  background: var(--bg-base);
+  background: #111111;
   border-color: var(--border-default);
   margin-bottom: -1px;
   padding-bottom: 1px;
@@ -587,7 +607,11 @@ onUnmounted(() => {
 }
 
 .term-content {
-  flex: 1;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
   overflow: hidden;
 }
 
@@ -603,7 +627,7 @@ onUnmounted(() => {
 /* ─── Quick Start ─── */
 .quick-start {
   position: absolute;
-  top: 34px;
+  top: 0;
   left: 0;
   right: 0;
   bottom: 0;
@@ -612,7 +636,7 @@ onUnmounted(() => {
   align-items: center;
   padding: 40px 24px;
   overflow-y: auto;
-  background: var(--bg-base);
+  background: #111111;
   z-index: 10;
 }
 

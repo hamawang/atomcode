@@ -29,6 +29,11 @@ interface ElectronAPI {
   fsMkdir: (dirPath: string) => Promise<void>
   fsRename: (oldPath: string, newPath: string) => Promise<void>
   fsTrash: (filePath: string) => Promise<void>
+  fsWriteBinaryFile: (filePath: string, base64Data: string) => Promise<void>
+  fsPathJoin: (...segments: string[]) => Promise<string>
+  fsGetSkillsDir: () => Promise<string>
+  fsRmRF: (targetPath: string) => Promise<void>
+  fsListFilesRecursive: (dirPath: string) => Promise<string[]>
   ptyCreate: (opts?: { shell?: string; cwd?: string; cols?: number; rows?: number }) => Promise<{ id: string; shell: string }>
   ptyWrite: (id: string, data: string) => Promise<void>
   ptyResize: (id: string, cols: number, rows: number) => Promise<void>

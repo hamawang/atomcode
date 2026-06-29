@@ -92,16 +92,6 @@
         <div v-if="connections.length === 0" class="conn-empty">暂无远程连接</div>
       </div>
     </div>
-
-    <!-- 底部用户信息 -->
-    <div class="sidebar-footer">
-      <div class="user-info">
-        <div class="user-avatar">
-          <img src="https://api.dicebear.com/7.x/avataaars/svg?seed=Miku" alt="avatar" />
-        </div>
-        <span class="user-name">Miku</span>
-      </div>
-    </div>
   </div>
 </template>
 
@@ -123,7 +113,8 @@ defineEmits<{
 
 <style scoped>
 .ssh-sidebar {
-  width: 240px;
+  width: 100%;
+  min-width: 240px;
   background: #000000;
   display: flex;
   flex-direction: column;
@@ -236,29 +227,4 @@ defineEmits<{
   color: #505050;
   text-align: center;
 }
-
-/* Footer */
-.sidebar-footer {
-  display: flex;
-  align-items: center;
-  padding: 10px 12px;
-  border-top: 1px solid #1a1a1a;
-  flex-shrink: 0;
-}
-
-.user-info { display: flex; align-items: center; gap: 8px; }
-
-.user-avatar {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  overflow: hidden;
-  background: var(--accent-gradient);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.user-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.user-name { font-size: 12px; color: #cccccc; font-weight: 400; }
 </style>

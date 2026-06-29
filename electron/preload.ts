@@ -30,6 +30,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fsMkdir: (dirPath: string) => ipcRenderer.invoke('fs:mkdir', dirPath),
   fsRename: (oldPath: string, newPath: string) => ipcRenderer.invoke('fs:rename', oldPath, newPath),
   fsTrash: (filePath: string) => ipcRenderer.invoke('fs:trash', filePath),
+  fsWriteBinaryFile: (filePath: string, base64Data: string) => ipcRenderer.invoke('fs:writeBinaryFile', filePath, base64Data),
+  fsPathJoin: (...segments: string[]) => ipcRenderer.invoke('fs:pathJoin', ...segments),
+  fsGetSkillsDir: () => ipcRenderer.invoke('fs:getSkillsDir'),
+  fsRmRF: (targetPath: string) => ipcRenderer.invoke('fs:rmRF', targetPath),
+  fsListFilesRecursive: (dirPath: string) => ipcRenderer.invoke('fs:listFilesRecursive', dirPath),
 
   // PTY 终端
   ptyCreate: (opts?: { shell?: string; cwd?: string; cols?: number; rows?: number }) => ipcRenderer.invoke('pty:create', opts),
@@ -84,6 +89,11 @@ export interface ElectronAPI {
   fsMkdir: (dirPath: string) => Promise<void>
   fsRename: (oldPath: string, newPath: string) => Promise<void>
   fsTrash: (filePath: string) => Promise<void>
+  fsWriteBinaryFile: (filePath: string, base64Data: string) => Promise<void>
+  fsPathJoin: (...segments: string[]) => Promise<string>
+  fsGetSkillsDir: () => Promise<string>
+  fsRmRF: (targetPath: string) => Promise<void>
+  fsListFilesRecursive: (dirPath: string) => Promise<string[]>
   ptyCreate: (opts?: { shell?: string; cwd?: string; cols?: number; rows?: number }) => Promise<{ id: string; shell: string }>
   ptyWrite: (id: string, data: string) => Promise<void>
   ptyResize: (id: string, cols: number, rows: number) => Promise<void>

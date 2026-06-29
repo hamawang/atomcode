@@ -2,18 +2,29 @@
   <div class="skills-page">
     <div class="page-header">
       <div>
-        <h1 class="page-title">技能</h1>
-        <p class="page-desc">安装和管理技能，扩展 AI 助手的能力。</p>
+        <h1 class="page-title">技能中心</h1>
+        <p class="page-desc">发现并管理您的 AI 技能</p>
       </div>
-      <button class="btn-primary" @click="openCreateDialog">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        新建技能
-      </button>
+      <div class="header-actions">
+        <button class="btn-secondary" @click="openInstallDialog">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          上传技能包
+        </button>
+        <button class="btn-primary" @click="openCreateDialog">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          新建技能
+        </button>
+      </div>
     </div>
 
     <div class="page-tabs">
       <button class="tab-btn" :class="{ active: activeTab === 'market' }" @click="activeTab = 'market'">
         技能市场
+      </button>
+      <button class="tab-btn" :class="{ active: activeTab === 'mine' }" @click="activeTab = 'mine'">
+        我的技能 <span class="count-badge">{{ skillStore.marketSkills.length }}</span>
       </button>
       <button class="tab-btn" :class="{ active: activeTab === 'custom' }" @click="activeTab = 'custom'">
         自定义 <span class="count-badge">{{ skillStore.customSkills.length }}</span>
@@ -56,10 +67,13 @@
         <div class="skill-desc">{{ skill.description }}</div>
         <div class="skill-tags">
           <span class="skill-tag">{{ skill.category }}</span>
+          <span class="skill-tag version">v{{ skill.version }}</span>
           <span v-for="w in skill.triggerWords.slice(0, 3)" :key="w" class="skill-tag trigger">{{ w }}</span>
         </div>
         <div class="skill-actions">
+          <button class="skill-action-btn" @click="openDetailDialog(skill)">详情</button>
           <button class="skill-action-btn" @click="openEditDialog(skill)">编辑</button>
+          <button class="skill-action-btn export" @click="handleExport(skill.id)">导出</button>
           <button class="skill-action-btn danger" @click="confirmDelete(skill.id)">删除</button>
         </div>
       </div>
@@ -119,19 +133,61 @@
         </div>
       </div>
     </Teleport>
+
+    <!-- 安装技能包对话框 -->
+    <InstallSkillDialog
+      :visible="showInstallDialog"
+      @close="showInstallDialog = false"
+      @installed="onInstalled"
+    />
+
+    <!-- 技能详情弹窗 -->
+    <Teleport to="body">
+      <div v-if="showDetailDialog" class="modal-overlay" @click.self="showDetailDialog = false">
+        <div class="modal-dialog detail-dialog">
+          <div class="modal-header">
+            <h3>{{ detailSkill?.icon }} {{ detailSkill?.name }}</h3>
+            <button class="modal-close" @click="showDetailDialog = false">&times;</button>
+          </div>
+          <div class="modal-body">
+            <div class="detail-meta">
+              <div class="detail-row"><span class="detail-label">Slug</span><span class="detail-value">{{ detailSkill?.slug }}</span></div>
+              <div class="detail-row"><span class="detail-label">版本</span><span class="detail-value">v{{ detailSkill?.version }}</span></div>
+              <div class="detail-row"><span class="detail-label">分类</span><span class="detail-value">{{ detailSkill?.category }}</span></div>
+              <div class="detail-row"><span class="detail-label">来源</span><span class="detail-value">{{ detailSkill?.source === 'custom' ? '自定义' : '安装' }}</span></div>
+              <div class="detail-row"><span class="detail-label">状态</span><span class="detail-value">{{ detailSkill?.enabled ? '已启用' : '已禁用' }}</span></div>
+              <div v-if="detailSkill?.triggerWords.length" class="detail-row"><span class="detail-label">触发词</span><span class="detail-value">{{ detailSkill?.triggerWords.join(', ') }}</span></div>
+            </div>
+            <div class="detail-desc">{{ detailSkill?.description }}</div>
+            <div class="detail-content-title">技能内容</div>
+            <pre class="detail-content">{{ detailSkill?.content || '（空）' }}</pre>
+          </div>
+          <div class="modal-footer">
+            <button class="btn-secondary" @click="showDetailDialog = false">关闭</button>
+            <button class="btn-primary" @click="handleExport(detailSkill!.id)">导出 ZIP</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useSkillStore, type Skill } from '@/stores/skills'
+import { useToastStore } from '@/stores/toast'
+import InstallSkillDialog from '../modals/InstallSkillDialog.vue'
 
 const skillStore = useSkillStore()
+const toast = useToastStore()
 
-const activeTab = ref<'market' | 'custom'>('market')
+const activeTab = ref<'market' | 'mine' | 'custom'>('market')
 const searchQuery = ref('')
 const selectedCategory = ref('全部')
 const showDialog = ref(false)
+const showInstallDialog = ref(false)
+const showDetailDialog = ref(false)
+const detailSkill = ref<Skill | null>(null)
 const editingSkill = ref<Skill | null>(null)
 
 const form = ref({
@@ -144,7 +200,15 @@ const form = ref({
 })
 
 const filteredSkills = computed(() => {
-  let list = activeTab.value === 'market' ? skillStore.marketSkills : skillStore.customSkills
+  let list: Skill[]
+  if (activeTab.value === 'market') {
+    // 技能市场：展示全部（含 upload 来源）
+    list = skillStore.skills
+  } else if (activeTab.value === 'mine') {
+    list = skillStore.marketSkills
+  } else {
+    list = skillStore.customSkills
+  }
 
   if (selectedCategory.value !== '全部') {
     list = list.filter(s => s.category === selectedCategory.value)
@@ -164,8 +228,8 @@ const filteredSkills = computed(() => {
 
 function iconColor(icon: string): string {
   const colors: Record<string, string> = {
-    '🐱': '#24292f', '': '#7C3AED', '🔍': '#0EA5E9', '📚': '#F59E0B',
-    '⚡': '#6366F1', '': '#10B981', '📊': '#3B82F6', '✍': '#EC4899',
+    '🐱': '#24292f', '🚀': '#7C3AED', '🔍': '#0EA5E9', '📚': '#F59E0B',
+    '⚡': '#6366F1', '🛠️': '#10B981', '📊': '#3B82F6', '✍': '#EC4899',
   }
   return colors[icon] || '#374151'
 }
@@ -174,6 +238,30 @@ function openCreateDialog() {
   editingSkill.value = null
   form.value = { name: '', icon: '⚡', description: '', category: '开发工具', triggerWordsStr: '', content: '' }
   showDialog.value = true
+}
+
+function openInstallDialog() {
+  showInstallDialog.value = true
+}
+
+function openDetailDialog(skill: Skill) {
+  detailSkill.value = skill
+  showDetailDialog.value = true
+}
+
+async function handleExport(id: string) {
+  const result = await skillStore.exportSkill(id)
+  if (result.success) {
+    toast.success('技能已导出为 ZIP')
+  } else {
+    toast.error(result.error || '导出失败')
+  }
+}
+
+function onInstalled(_skillId: string, overwritten: boolean) {
+  // 安装成功后跳到「我的技能」Tab，让用户立即看到刚装的技能
+  activeTab.value = 'mine'
+  toast.success(overwritten ? '技能已更新（覆盖旧版本）' : '技能安装成功')
 }
 
 function openEditDialog(skill: Skill) {
@@ -198,13 +286,15 @@ function saveSkill() {
   const data = {
     name: form.value.name.trim(),
     slug: form.value.name.trim().toLowerCase().replace(/\s+/g, '-'),
-    icon: form.value.icon || '⚡',
+    version: '1.0.0',
     description: form.value.description.trim(),
     category: form.value.category,
     triggerWords: form.value.triggerWordsStr.split(/[,，]/).map(w => w.trim()).filter(Boolean),
     content: form.value.content.trim(),
+    icon: form.value.icon || '⚡',
     enabled: true,
     source: 'custom' as const,
+    metadata: {},
   }
 
   if (editingSkill.value) {
@@ -215,9 +305,10 @@ function saveSkill() {
   closeDialog()
 }
 
-function confirmDelete(id: string) {
+async function confirmDelete(id: string) {
   if (confirm('确定要删除这个技能吗？')) {
-    skillStore.deleteSkill(id)
+    await skillStore.deleteSkill(id)
+    toast.success('技能已删除')
   }
 }
 </script>
@@ -239,6 +330,11 @@ function confirmDelete(id: string) {
   align-items: flex-start;
   justify-content: space-between;
   margin-bottom: 28px;
+}
+
+.header-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .page-title {
@@ -504,6 +600,12 @@ function confirmDelete(id: string) {
 
 .skill-action-btn:hover { background: #2d2d2d; color: #fff; }
 .skill-action-btn.danger:hover { background: rgba(248, 81, 73, 0.15); color: #f85149; border-color: rgba(248, 81, 73, 0.3); }
+.skill-action-btn.export:hover { background: rgba(59, 130, 246, 0.15); color: #3B82F6; border-color: rgba(59, 130, 246, 0.3); }
+
+.skill-tag.version {
+  background: rgba(59, 130, 246, 0.15);
+  color: #3B82F6;
+}
 
 .empty-state {
   grid-column: 1 / -1;
@@ -619,6 +721,62 @@ function confirmDelete(id: string) {
 }
 
 .form-textarea:focus { border-color: #5d5d5d; }
+
+/* Detail Dialog */
+.detail-dialog {
+  width: 640px;
+}
+
+.detail-meta {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 16px;
+  margin-bottom: 16px;
+}
+
+.detail-label {
+  font-size: 12px;
+  color: #808080;
+  font-weight: 500;
+}
+
+.detail-value {
+  font-size: 12px;
+  color: #c0c0c0;
+}
+
+.detail-desc {
+  font-size: 13px;
+  color: #c0c0c0;
+  line-height: 1.5;
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  background: #2d2d2d;
+  border-radius: 6px;
+}
+
+.detail-content-title {
+  font-size: 12px;
+  color: #808080;
+  font-weight: 500;
+  margin-bottom: 6px;
+}
+
+.detail-content {
+  margin: 0;
+  padding: 12px;
+  background: #161616;
+  border: 1px solid #2d2d2d;
+  border-radius: 6px;
+  color: #c0c0c0;
+  font-size: 12px;
+  line-height: 1.6;
+  font-family: 'Consolas', 'Monaco', monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 300px;
+  overflow-y: auto;
+}
 
 .modal-footer {
   display: flex;

@@ -6,6 +6,7 @@
         <component :is="currentView" />
       </keep-alive>
     </div>
+    <ToastContainer />
   </div>
 </template>
 
@@ -13,6 +14,7 @@
 import { computed, type Component } from 'vue'
 import { useAppStore } from './stores/app'
 import TitleBar from './layouts/TitleBar.vue'
+import ToastContainer from './components/common/ToastContainer.vue'
 import WorkView from './views/work/WorkView.vue'
 import IdeView from './views/ide/IdeView.vue'
 import SshView from './views/ssh/SshView.vue'

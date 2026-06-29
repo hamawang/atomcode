@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, shell, dialog } from 'electron'
-import { join } from 'path'
+import { join, normalize } from 'path'
 import { is } from '@electron-toolkit/utils'
-import { readdir, readFile, writeFile, stat, mkdir, rename } from 'fs/promises'
+import { readdir, readFile, writeFile, stat, mkdir, rename, rm } from 'fs/promises'
 import { homedir } from 'os'
 import { BackendManager } from './backend-manager'
 import { PtyManager } from './pty-manager'
@@ -144,6 +144,67 @@ function setupFSIPC(): void {
   // 移到回收站
   ipcMain.handle('fs:trash', async (_event, filePath: string) => {
     await shell.trashItem(filePath)
+  })
+
+  // 写入二进制文件（用于技能包资源文件解压）
+  // data 为 base64 编码的字节数据，避免 IPC 序列化丢失字节
+  ipcMain.handle('fs:writeBinaryFile', async (_event, filePath: string, data: string) => {
+    try {
+      const buf = Buffer.from(data, 'base64')
+      await writeFile(filePath, buf)
+    } catch (err: any) {
+      throw new Error(`Failed to write binary file: ${err.message}`)
+    }
+  })
+
+  // 路径拼接（主进程使用 Node path，避免渲染进程引入 polyfill）
+  ipcMain.handle('fs:pathJoin', async (_event, ...segments: string[]) => {
+    return join(...segments)
+  })
+
+  // 技能目录根路径：{userData}/skills
+  ipcMain.handle('fs:getSkillsDir', async () => {
+    const dir = join(app.getPath('userData'), 'skills')
+    await mkdir(dir, { recursive: true })
+    return dir
+  })
+
+  // 递归删除目录（用于卸载技能时清理资源）
+  ipcMain.handle('fs:rmRF', async (_event, targetPath: string) => {
+    try {
+      // 安全：只允许删除技能目录下的路径，避免误删
+      const skillsRoot = join(app.getPath('userData'), 'skills')
+      const resolved = normalize(targetPath)
+      if (!resolved.startsWith(normalize(skillsRoot))) {
+        throw new Error('只允许删除技能目录下的文件')
+      }
+      await rm(resolved, { recursive: true, force: true })
+    } catch (err: any) {
+      throw new Error(`Failed to remove: ${err.message}`)
+    }
+  })
+
+  // 列出目录下所有文件（递归），返回相对路径列表，用于导出时收集资源文件
+  ipcMain.handle('fs:listFilesRecursive', async (_event, dirPath: string): Promise<string[]> => {
+    try {
+      const result: string[] = []
+      async function walk(dir: string, base: string): Promise<void> {
+        const entries = await readdir(dir, { withFileTypes: true })
+        for (const entry of entries) {
+          const fullPath = join(dir, entry.name)
+          const relPath = join(base, entry.name)
+          if (entry.isDirectory()) {
+            await walk(fullPath, relPath)
+          } else {
+            result.push(relPath)
+          }
+        }
+      }
+      await walk(dirPath, '')
+      return result
+    } catch (err: any) {
+      throw new Error(`Failed to list files: ${err.message}`)
+    }
   })
 }
 

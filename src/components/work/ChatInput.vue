@@ -9,16 +9,38 @@
     </div>
 
     <div class="input-card">
-      <textarea
-        ref="textareaRef"
-        v-model="inputText"
-        class="chat-textarea"
-        rows="1"
-        placeholder="帮你整理论文综述、编写 PPT、分析 Excel 等日常工作，输出专业级工作成果。"
-        :disabled="streaming"
-        @keydown="handleKeydown"
-        @input="autoResize"
-      ></textarea>
+      <div class="textarea-wrap">
+        <textarea
+          ref="textareaRef"
+          v-model="inputText"
+          class="chat-textarea"
+          rows="1"
+          placeholder="帮你整理论文综述、编写 PPT、分析 Excel 等日常工作，输出专业级工作成果。输入 @ 可快速指定技能。"
+          :disabled="streaming"
+          @keydown="handleKeydown"
+          @input="onInput"
+        ></textarea>
+
+        <!-- @ 技能触发菜单 -->
+        <div v-if="showAtMenu" class="at-skill-menu">
+          <div v-if="atFilteredSkills.length === 0" class="at-skill-empty">无匹配技能</div>
+          <div
+            v-for="(skill, idx) in atFilteredSkills"
+            :key="skill.id"
+            class="at-skill-item"
+            :class="{ active: idx === atActiveIdx }"
+            @mouseenter="atActiveIdx = idx"
+            @mousedown.prevent="pickAtSkill(skill)"
+          >
+            <span class="at-skill-icon">{{ skill.icon }}</span>
+            <div class="at-skill-meta">
+              <div class="at-skill-name">{{ skill.name }}</div>
+              <div class="at-skill-desc">{{ skill.description }}</div>
+            </div>
+            <span v-if="selectedSkillIds.includes(skill.id)" class="at-skill-tagged">已选</span>
+          </div>
+        </div>
+      </div>
       <div class="input-toolbar">
         <div class="toolbar-left">
           <button class="toolbar-btn" title="附件">
@@ -56,8 +78,8 @@
         </div>
         <div class="toolbar-right">
           <div class="model-selector-wrap" @click.stop="showModelMenu = !showModelMenu">
-            <button class="toolbar-btn model-btn">
-              {{ selectedModel?.name || '选择模型' }}
+            <button class="toolbar-btn model-btn" :class="{ empty: !selectedModel }">
+              <span class="model-name">{{ selectedModel?.name || '选择模型' }}</span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
             <div v-if="showModelMenu" class="model-menu">
@@ -68,7 +90,11 @@
                 :class="{ active: model.id === selectedModelId }"
                 @click="selectModel(model.id)"
               >
-                {{ model.name }}
+                <div class="model-info">
+                  <div class="model-info-name">{{ model.name }}</div>
+                  <div class="model-info-id">{{ model.id }}</div>
+                </div>
+                <span v-if="model.supports_thinking" class="model-tag thinking">Thinking</span>
               </div>
             </div>
           </div>
@@ -143,6 +169,90 @@ const showModelMenu = ref(false)
 const showSkillMenu = ref(false)
 const selectedSkillIds = ref<string[]>([])
 
+// ── @ 技能触发 ──
+const showAtMenu = ref(false)
+const atActiveIdx = ref(0)
+const atQuery = ref('')
+/** @ 在 inputText 中的起始位置（含 @） */
+let atStartPos = -1
+
+const atFilteredSkills = computed(() => {
+  const q = atQuery.value.toLowerCase().trim()
+  const list = skillStore.enabledSkills
+  if (!q) return list.slice(0, 8)
+  return list.filter(s =>
+    s.name.toLowerCase().includes(q) ||
+    s.slug.toLowerCase().includes(q) ||
+    s.triggerWords.some(w => w.toLowerCase().includes(q))
+  ).slice(0, 8)
+})
+
+function onInput(e: Event) {
+  autoResize()
+  detectAtTrigger()
+}
+
+/** 检测光标位置是否在未闭合的 @ 触发上下文中 */
+function detectAtTrigger() {
+  const el = textareaRef.value
+  if (!el) return
+  const pos = el.selectionStart
+  const text = inputText.value.slice(0, pos)
+  // 从光标往前找最近的 @
+  const lastAt = text.lastIndexOf('@')
+  if (lastAt === -1) {
+    closeAtMenu()
+    return
+  }
+  // @ 前必须是空白或行首，避免匹配邮箱
+  const charBefore = text[lastAt - 1]
+  if (lastAt > 0 && !/\s/.test(charBefore)) {
+    closeAtMenu()
+    return
+  }
+  // @ 后到光标之间不能有空白（否则视为已结束输入）
+  const segment = text.slice(lastAt + 1, pos)
+  if (/\s/.test(segment)) {
+    closeAtMenu()
+    return
+  }
+  atStartPos = lastAt
+  atQuery.value = segment
+  atActiveIdx.value = 0
+  showAtMenu.value = true
+}
+
+function closeAtMenu() {
+  showAtMenu.value = false
+  atStartPos = -1
+  atQuery.value = ''
+  atActiveIdx.value = 0
+}
+
+function pickAtSkill(skill: { id: string; name: string }) {
+  // 替换 inputText 中 [atStartPos, 当前光标] 区段为技能名
+  const el = textareaRef.value
+  const pos = el?.selectionStart ?? inputText.value.length
+  const before = inputText.value.slice(0, atStartPos)
+  const after = inputText.value.slice(pos)
+  const insert = `@${skill.name} `
+  inputText.value = before + insert + after
+  // 加入已选技能
+  if (!selectedSkillIds.value.includes(skill.id)) {
+    selectedSkillIds.value.push(skill.id)
+  }
+  closeAtMenu()
+  // 光标移到插入末尾
+  requestAnimationFrame(() => {
+    const newPos = (before + insert).length
+    if (el) {
+      el.focus()
+      el.setSelectionRange(newPos, newPos)
+    }
+    autoResize()
+  })
+}
+
 const enabledSkills = computed(() => skillStore.enabledSkills)
 
 function getSkillName(id: string): string {
@@ -163,6 +273,29 @@ function removeSkill(id: string) {
 }
 
 function handleKeydown(e: KeyboardEvent) {
+  // @ 菜单键盘导航
+  if (showAtMenu.value) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      atActiveIdx.value = (atActiveIdx.value + 1) % atFilteredSkills.value.length
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      atActiveIdx.value = (atActiveIdx.value - 1 + atFilteredSkills.value.length) % atFilteredSkills.value.length
+      return
+    }
+    if (e.key === 'Enter' && atFilteredSkills.value.length > 0) {
+      e.preventDefault()
+      pickAtSkill(atFilteredSkills.value[atActiveIdx.value])
+      return
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      closeAtMenu()
+      return
+    }
+  }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     handleSend()
@@ -248,6 +381,84 @@ onUnmounted(() => {
   opacity: 0.6;
 }
 
+/* Textarea wrapper for @ menu positioning */
+.textarea-wrap {
+  position: relative;
+}
+
+/* @ Skill Trigger Menu */
+.at-skill-menu {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  margin-bottom: 4px;
+  background: #1a1a1a;
+  border: 1px solid #2a2a2a;
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  min-width: 260px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+  z-index: 100;
+}
+
+.at-skill-empty {
+  padding: 12px;
+  text-align: center;
+  color: #606060;
+  font-size: 12px;
+}
+
+.at-skill-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.at-skill-item:hover,
+.at-skill-item.active {
+  background: rgba(99, 102, 241, 0.1);
+}
+
+.at-skill-icon {
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+.at-skill-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.at-skill-name {
+  font-size: 13px;
+  color: var(--text-primary);
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.at-skill-desc {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.at-skill-tagged {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(99, 102, 241, 0.15);
+  color: #818CF8;
+  flex-shrink: 0;
+}
+
 .input-toolbar {
   display: flex;
   align-items: center;
@@ -320,9 +531,26 @@ onUnmounted(() => {
   position: relative;
 }
 
+.model-btn {
+  max-width: 180px;
+}
+
+.model-btn .model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
+  display: inline-block;
+}
+
+.model-btn.empty .model-name {
+  color: var(--text-tertiary);
+}
+
 .model-btn svg:last-child {
   width: 11px;
   height: 11px;
+  flex-shrink: 0;
 }
 
 .model-menu {
@@ -334,16 +562,19 @@ onUnmounted(() => {
   border: 1px solid #2a2a2a;
   border-radius: var(--radius-md);
   box-shadow: 0 8px 24px rgba(0,0,0,0.6);
-  min-width: 160px;
+  min-width: 240px;
+  max-width: 320px;
   padding: 4px;
   z-index: 100;
 }
 
 .model-menu-item {
-  height: 28px;
-  padding: 0 10px;
+  min-height: 32px;
+  padding: 6px 10px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   font-size: 13px;
@@ -359,6 +590,52 @@ onUnmounted(() => {
 .model-menu-item.active {
   color: #ffffff;
   background: var(--bg-active);
+}
+
+.model-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.model-info-name {
+  font-size: 13px;
+  color: inherit;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-info-id {
+  font-size: 10px;
+  color: var(--text-tertiary);
+  line-height: 1.2;
+  margin-top: 1px;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-menu-item.active .model-info-id {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.model-tag {
+  font-size: 9px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+
+.model-tag.thinking {
+  background: rgba(139, 92, 246, 0.15);
+  color: #A78BFA;
 }
 
 .send-btn {
