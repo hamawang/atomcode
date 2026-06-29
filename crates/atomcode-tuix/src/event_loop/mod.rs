@@ -4952,10 +4952,6 @@ fn attach_typed_image_paths(
         };
         let n = app.state.session_image_count + 1;
         let marker = format!("[Image #{}]", n);
-        // Save a copy so we can detect whether replacement actually
-        // changed the text — avoids false positives when the marker
-        // already existed in the input (e.g. user typed [Image #1]).
-        let old_text = text.clone();
         // Try quoted forms first: macOS iTerm2 wraps paths with spaces /
         // parens / CJK characters in single quotes.  Replacen of the bare
         // token would match the substring inside the quotes, leaving e.g.
@@ -4970,15 +4966,17 @@ fn attach_typed_image_paths(
                 break;
             }
         }
-        if !replaced {
+        if !replaced && text.contains(&tok) {
             *text = text.replacen(&tok, &marker, 1);
+            replaced = true;
         }
         // Only commit the counter increment and collect the image +
         // marker when the replacement actually changed the text.
-        // Comparing against the pre-replacement snapshot avoids
-        // falsely incrementing session_image_count when the marker
-        // already appears in the input for an unrelated reason.
-        if *text != old_text {
+        // `replaced` being true guarantees the text changed because
+        // a file-path token (e.g. /tmp/img.png) can never equal the
+        // marker (e.g. [Image #1]), and contains() proves the token
+        // was present before replacen consumed it.
+        if replaced {
             app.state.session_image_count += 1;
             images.push(img);
             kept_markers.push(n);
