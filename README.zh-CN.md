@@ -52,7 +52,7 @@ AtomCode 是一款住在你终端里的 AI 编码助手。用自然语言给它�
 
 - **自主多步执行** —— 读文件、改代码、跑测试、修错误，循环直到完成
 - **验证回路** —— 每次编辑后自动跑语法检查确认无误，才算任务完成
-- **动态步数预算** —— 根据编辑文件数动态放宽步数上限，同时封顶以控成本
+- **动态步数预算** —— 根据编辑文件数动态放宽步数上限，同时设置上限以控制成本
 - **循环检测** —— 识别并打破重复调用同一工具的死循环
 - **三层 JSON 修复** —— 修复畸形工具调用参数
 - **Turn 级 datalog** —— 结构化记录每一轮工具调用，便于回放、调试和评测
@@ -103,7 +103,7 @@ AtomCode 是一款住在你终端里的 AI 编码助手。用自然语言给它�
 - **持久化会话** —— 每次对话都会保存；命令行可用 `atomcode --continue` 或 `-c` 继续上一次会话，在 TUI 内可用 `/resume` 恢复或切换
 - **AtomGit OAuth 登录** —— `/login`（或 `atomcode login`）将 CLI 与你的 AtomGit 账号绑定
 - **SSO 登录** —— `/login-with-sso`，GitCode 内部用户使用
-- **Headless 模式** —— `atomcode -p "..."` 非交互式跑一条 prompt，结果直接输出到 stdout（类似 Claude Code 的 `-p`）；需要确认的 `bash` 会自动批准，其他需要确认的工具会被拒绝
+- **Headless 模式** —— `atomcode -p "..."` 非交互式执行一条 prompt，结果直接输出到 stdout（类似 Claude Code 的 `-p`）；需要确认的 `bash` 会自动批准，其他需要确认的工具会被拒绝
 - **Daemon 模式** —— `atomcode-daemon` 提供 HTTP API，用于查询会话历史和 SSE 流式对话
 
 ### 终端 UI
@@ -150,8 +150,8 @@ cd atomcode
 cargo install --path crates/atomcode-cli --locked
 ```
 
-编译产物位于 `target/release/atomcode`。在 macOS / Linux / HarmonyOS PC 其被安装到 `~/.cargo/bin/atomcode`，
-在 Windows 系统上其被安装到 `$env:USERPROFILE/.cargo/bin/atomcode.exe`。请确保 `~/.cargo/bin`
+编译产物位于 `target/release/atomcode`。在 macOS / Linux / HarmonyOS PC 上安装到 `~/.cargo/bin/atomcode`，
+在 Windows 系统上安装到 `$env:USERPROFILE/.cargo/bin/atomcode.exe`。请确保 `~/.cargo/bin`
 （或 `%USERPROFILE%\.cargo\bin`）已经被添加到 `PATH` 环境变量中。
 
 如果只想要编译，不要安装，运行：
@@ -238,7 +238,7 @@ context_window = 64000
 可以配置多个 provider，用 `/model` 或 `/provider` 切换。完整示例
 （涵盖 Claude / OpenAI / OpenAI-兼容 endpoint 如 DeepSeek / GLM /
 SiliconFlow / OpenRouter / Ollama，以及 `[datalog]` 段）见
-[`docs/config.example.toml`](docs/config.example.toml)——拷出来按需改。
+[`docs/config.example.toml`](docs/config.example.toml)——复制后按需修改。
 
 手动改完 `config.toml` 后，在 atomcode 里执行 `/reload` 重新加载配置，
 不用重启。
@@ -298,7 +298,7 @@ atomcode --prompt-file task.md
 | `Ctrl+V` | 从剪贴板粘贴图片（Windows 下请改用 `/paste`，见下方说明） |
 
 > **换行快捷键的终端兼容性：**
-> - `Shift+Enter`、`Ctrl+Enter`、`Ctrl+J` 都需要终端支持 Kitty 键盘协议 — kitty、WezTerm、Alacritty、iTerm2 ≥3.5、Windows Terminal ≥1.21。不支持的终端会把它们都退化成普通 `Enter`（直接发送消息）。
+> - `Shift+Enter`、`Ctrl+Enter`、`Ctrl+J` 都需要终端支持 Kitty 键盘协议 — kitty、WezTerm、Alacritty、iTerm2 ≥3.5、Windows Terminal ≥1.21。不支持的终端会把它们都回退为普通 `Enter`（直接发送消息）。
 > - `Alt+Enter` 在多数终端的字节层面就能工作，但 **Windows Terminal 默认把它绑给"切换全屏"** — 在 设置 → 操作 中删掉那条绑定即可释放。
 > - Xshell 不支持 Kitty 协议；可在键盘映射设置中把某个空闲组合映射为发送 `ESC, Enter`（`\x1b\r`）达到同样效果，或直接从剪贴板粘贴多行文本（已启用 bracketed paste）。
 
