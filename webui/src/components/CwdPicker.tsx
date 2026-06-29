@@ -60,18 +60,24 @@ export function CwdPicker({ current, onPick, onClose }: CwdPickerProps) {
 
   // Load directory listing when browsePath changes
   useEffect(() => {
+    let cancelled = false;
     setDirLoading(true);
     setDirError(null);
     listDir(browsePath)
       .then((result) => {
+        if (cancelled) return;
         setBrowsePath(result.path); // server may normalize the path
         setDirs(result.dirs);
       })
       .catch((e: unknown) => {
+        if (cancelled) return;
         setDirError(e instanceof Error ? e.message : String(e));
         setDirs([]);
       })
-      .finally(() => setDirLoading(false));
+      .finally(() => {
+        if (!cancelled) setDirLoading(false);
+      });
+    return () => { cancelled = true; };
   }, [browsePath]);
 
   // Load recent projects once
