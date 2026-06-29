@@ -187,10 +187,14 @@ fn unescape_shell_escapes(raw: &str) -> String {
     // filesystem path `/path/with(paren)`.  Backslash + alphanumeric
     // (e.g. \a) is NOT a shell escape on macOS — we keep both chars
     // intact to avoid corrupting legitimate paths.
-    // Note: is_alphanumeric() covers both ASCII alphanumeric and CJK
-    // characters; both are never shell-escaped on macOS, so the check
-    // works correctly even though the comment originally only mentioned
-    // "alphanumeric".
+    //
+    // Why is_alphanumeric() is correct for CJK: Rust's char::is_alphanumeric()
+    // delegates to the Unicode Alphabetic property (not limited to ASCII).
+    // CJK unified ideographs (U+4E00–U+9FFF), Hiragana, Katakana, Hangul,
+    // and other scripts all have Alphabetic=true in Unicode, so
+    // is_alphanumeric() returns true for them — exactly matching macOS
+    // behaviour where only ASCII punctuation is shell-escaped, never CJK.
+    //
     // Fast path: most paths have no backslashes at all.
     if !raw.contains('\\') {
         return raw.to_string();
