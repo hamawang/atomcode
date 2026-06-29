@@ -417,12 +417,14 @@ Type `/` in the TUI to browse the full list with live completion; `/help` shows 
 
 ## Architecture
 
-AtomCode is a Rust workspace with the following crates (12+,
-covering the agent loop, terminal UI, CLI, daemon, and more):
+AtomCode is a Rust workspace. The **production crates** ship with every
+release; the **new-stack crates** (v0.0.0, in active development) form the
+next-generation agent engine and are gradually replacing the old stack.
 
 ```
 atomcode/
   crates/
+    ── Production ──
     atomcode-core/     # Headless library — no TUI dependency
       agent/           # AgentLoop: autonomous tool-use loop
       turn/            # TurnRunner, datalog, permission decider
@@ -444,29 +446,30 @@ atomcode/
 
     atomcode-daemon/   # HTTP/SSE API server over atomcode-core
 
-    atomcode-clix/     # Standalone new-stack CLI — `atomcodex`
-      code.rs          # Coding agent driver
-      review/          # Code-review agent driver
+    atomcode-telemetry/ # Anonymous telemetry collection & reporting
 
-    atomcode-bridge/   # Engine bridge — adapts old-stack drivers to new stack
-
-    atomcode-kernel/   # L0 neutral agent kernel
+    ── New stack (v0.0.0, in development) ──
+    atomcode-kernel/   # L0 neutral agent kernel (spike / design validation)
       agent.rs         # Generic agent loop
       middleware/      # Middleware pipeline
       provider/        # LlmProvider trait
       tool/            # Tool trait
       message.rs       # Message types
 
-    atomcode-capabilities/  # L1 capabilities
+    atomcode-capabilities/  # L1 capabilities layered on kernel
       tools/           # Built-in tool implementations
       mcp/             # MCP support
       skills/          # User-defined skills
 
-    atomcode-coding/   # L2 coding specialization
+    atomcode-coding/   # L2 coding specialization (kernel + capabilities)
 
-    atomcode-review/   # L2 code-review specialization
+    atomcode-review/   # L2 code-review specialization (kernel + capabilities)
 
-    atomcode-telemetry/ # Anonymous telemetry
+    atomcode-bridge/   # Adapter: presents old-stack driver protocol over new stack
+
+    atomcode-clix/     # Standalone new-stack CLI — `atomcodex`
+      code.rs          # Coding agent driver
+      review/          # Code-review agent driver
 ```
 
 ### Design Principles

@@ -414,12 +414,13 @@ atomcode --prompt-file task.md
 
 ## 架构
 
-AtomCode 是一个 Rust workspace，包含以下 crate（12+ 个，
-覆盖 agent 循环、终端 UI、CLI、daemon 等）：
+AtomCode 是一个 Rust workspace。**生产 crate** 随每次发布一起发布；
+**新栈 crate**（v0.0.0，积极开发中）构成下一代 agent 引擎，正在逐步取代旧栈。
 
 ```
 atomcode/
   crates/
+    ── 生产 crate ──
     atomcode-core/     # 无头核心库，不依赖 TUI
       agent/           # AgentLoop：自主工具调用循环
       turn/            # TurnRunner、datalog、权限决策器
@@ -441,29 +442,30 @@ atomcode/
 
     atomcode-daemon/   # 基于 atomcode-core 的 HTTP/SSE API 服务
 
-    atomcode-clix/     # 独立新栈 CLI — `atomcodex`
-      code.rs          # Coding agent 驱动
-      review/          # 代码审查 agent 驱动
+    atomcode-telemetry/ # 匿名遥测收集与上报
 
-    atomcode-bridge/   # 引擎桥接 — 旧栈 driver 适配到新栈
-
-    atomcode-kernel/   # L0 中立 agent 内核
+    ── 新栈 crate（v0.0.0，开发中）──
+    atomcode-kernel/   # L0 中立 agent 内核（spike / 设计验证）
       agent.rs         # 通用 agent 循环
       middleware/      # 中间件流水线
       provider/        # LlmProvider trait
       tool/            # Tool trait
       message.rs       # 消息类型
 
-    atomcode-capabilities/  # L1 能力层
+    atomcode-capabilities/  # L1 能力层（基于 kernel）
       tools/           # 内置工具实现
       mcp/             # MCP 支持
       skills/          # 用户自定义 skill
 
-    atomcode-coding/   # L2 编码特化
+    atomcode-coding/   # L2 编码特化（kernel + capabilities）
 
-    atomcode-review/   # L2 代码审查特化
+    atomcode-review/   # L2 代码审查特化（kernel + capabilities）
 
-    atomcode-telemetry/ # 匿名遥测
+    atomcode-bridge/   # 桥接：旧栈 driver 协议适配到新栈
+
+    atomcode-clix/     # 独立新栈 CLI — `atomcodex`
+      code.rs          # Coding agent 驱动
+      review/          # 代码审查 agent 驱动
 ```
 
 ### 设计原则
