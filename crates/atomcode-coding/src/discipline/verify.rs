@@ -286,4 +286,25 @@ mod tests {
             "verified edits in previous turn must not leak into new turn"
         );
     }
+
+    #[tokio::test]
+    async fn mixed_meta_previous_turn_skipped() {
+        // Production scenario: some messages carry meta.turn_id, others don't.
+        // Turn 1 has an unverified edit WITH meta.turn_id = 1.
+        // Turn 2 has a message WITHOUT meta (legacy) and one WITH meta.turn_id = 2.
+        // The turn 1 edit must NOT trigger a nudge — all turn 2 messages
+        // (with or without meta) are still processed (not incorrectly filtered).
+        let msgs = vec![
+            assistant_in_turn("e1", "edit_file", 1),      // has meta.turn_id=1
+            result_in_turn("e1", false, 1),                // has meta.turn_id=1
+            assistant_call("r1", "read_file"),             // NO meta — legacy
+            tool_result("r1", false),                      // NO meta — legacy
+            assistant_in_turn("r2", "read_file", 2),       // has meta.turn_id=2
+            result_in_turn("r2", false, 2),                // has meta.turn_id=2
+        ];
+        assert!(
+            nudge_of(msgs).await.1.is_none(),
+            "mixed meta: previous turn edit must not nudge when current turn has no edits"
+        );
+    }
 }
