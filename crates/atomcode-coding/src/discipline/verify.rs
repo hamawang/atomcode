@@ -131,7 +131,7 @@ impl LifecycleHooks for VerifyCadenceHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atomcode_kernel::message::Message;
+    use atomcode_kernel::message::{Message, MessageMeta};
     use atomcode_kernel::tool::ToolCall;
 
     fn assistant_call(id: &str, name: &str) -> Message {
@@ -139,6 +139,19 @@ mod tests {
     }
     fn tool_result(id: &str, is_error: bool) -> Message {
         Message::tool_result(id, "ok", is_error)
+    }
+
+    /// Like `assistant_call` but attaches a `MessageMeta` with the given `turn_id`.
+    fn assistant_in_turn(id: &str, name: &str, turn_id: u64) -> Message {
+        let mut msg = assistant_call(id, name);
+        msg.meta = Some(MessageMeta { turn_id, ..Default::default() });
+        msg
+    }
+    /// Like `tool_result` but attaches a `MessageMeta` with the given `turn_id`.
+    fn result_in_turn(id: &str, is_error: bool, turn_id: u64) -> Message {
+        let mut msg = tool_result(id, is_error);
+        msg.meta = Some(MessageMeta { turn_id, ..Default::default() });
+        msg
     }
 
     async fn nudge_of(msgs: Vec<Message>) -> (VerifyCadenceHook, Option<String>) {
@@ -218,5 +231,59 @@ mod tests {
         convo.messages.push(assistant_call("e2", "edit_file"));
         convo.messages.push(tool_result("e2", false));
         assert!(hook.offer_continuation(&convo).await.is_some(), "a fresh unverified edit re-triggers");
+    }
+
+    // ── Multi-turn (turn_id) tests ──────────────────────────────────────
+    // GH issue #8: edits from a completed task (previous turn) must NOT
+    // trigger a verification reminder when the user starts a new task.
+
+    #[tokio::test]
+    async fn previous_turn_edits_do_not_nudge_in_new_turn() {
+        // Turn 1 has an unverified code edit.
+        // Turn 2 (current turn) has only read_file — NO verification needed.
+        let msgs = vec![
+            assistant_in_turn("e1", "edit_file", 1),
+            result_in_turn("e1", false, 1),
+            assistant_in_turn("r1", "read_file", 2),
+            result_in_turn("r1", false, 2),
+        ];
+        assert!(
+            nudge_of(msgs).await.1.is_none(),
+            "previous turn edits must NOT nudge when current turn has no edits"
+        );
+    }
+
+    #[tokio::test]
+    async fn current_turn_edits_still_nudge_across_turns() {
+        // Turn 1 has only read_file (no edits).
+        // Turn 2 (current turn) has an unverified code edit — SHOULD nudge.
+        let msgs = vec![
+            assistant_in_turn("r1", "read_file", 1),
+            result_in_turn("r1", false, 1),
+            assistant_in_turn("e1", "edit_file", 2),
+            result_in_turn("e1", false, 2),
+        ];
+        assert!(
+            nudge_of(msgs).await.1.is_some(),
+            "current turn unverified edits must STILL nudge"
+        );
+    }
+
+    #[tokio::test]
+    async fn verified_previous_turn_does_not_leak() {
+        // Turn 1 has edits that were verified by a bash.
+        // Turn 2 (current turn) has no edits — no nudge expected.
+        let msgs = vec![
+            assistant_in_turn("e1", "edit_file", 1),
+            result_in_turn("e1", false, 1),
+            assistant_in_turn("b1", "bash", 1),
+            result_in_turn("b1", false, 1),
+            assistant_in_turn("r1", "read_file", 2),
+            result_in_turn("r1", false, 2),
+        ];
+        assert!(
+            nudge_of(msgs).await.1.is_none(),
+            "verified edits in previous turn must not leak into new turn"
+        );
     }
 }
