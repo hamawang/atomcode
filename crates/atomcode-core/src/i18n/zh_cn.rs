@@ -290,9 +290,9 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
         Msg::SessionResumedLabel { name } =>
             format!("已恢复：{name}").into(),
         Msg::SessionTimeJustNow => "刚刚".into(),
-        Msg::SessionTimeMinAgo { n } => format!("{n}分钟前").into(),
-        Msg::SessionTimeHourAgo { n } => format!("{n}小时前").into(),
-        Msg::SessionTimeDayAgo { n } => format!("{n}天前").into(),
+        Msg::SessionTimeMinAgo { n } => format!("{n} 分钟前").into(),
+        Msg::SessionTimeHourAgo { n } => format!("{n} 小时前").into(),
+        Msg::SessionTimeDayAgo { n } => format!("{n} 天前").into(),
         Msg::SessionMsgCount { count } =>
             format!("{count} 条消息").into(),
         Msg::SessionNameEmpty =>
@@ -316,7 +316,7 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
         Msg::SessionDeleteFailed { error } =>
             format!("删除会话失败：{error}").into(),
         Msg::SessionRenameEditing { buffer } =>
-            format!("> {buffer}_  [Enter: 确认, Esc: 取消]").into(),
+            format!("> {buffer}_  [Enter：确认，Esc：取消]").into(),
 
         // ── 目录选择器 ──
         Msg::DirCurrent => "当前".into(),
@@ -451,7 +451,7 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
                 current, latest
             ).into(),
         Msg::UpgradeFailed { error } =>
-            format!("升级失败: {}", error).into(),
+            format!("升级失败：{}", error).into(),
         Msg::UpgradeRolledBack { exe, backup } =>
             format!("\n✓ 已回滚。当前二进制: {}；另一版本保存在 {}\n  正在重启回滚版本...\n", exe, backup).into(),
 
@@ -640,13 +640,13 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
 
         // ── /setup ──
         Msg::SetupHeader { installed, skipped, failed, duration_ms } =>
-            format!("\n✅ Setup 完成 — {} 装好, {} 跳过, {} 失败  · 耗时 {}ms\n\n", installed, skipped, failed, duration_ms).into(),
+            format!("\n✅ Setup 完成 — {} 装好，{} 跳过，{} 失败  · 耗时 {}ms\n\n", installed, skipped, failed, duration_ms).into(),
         Msg::SetupInstalledLabel =>
-            "已安装:\n".into(),
+            "已安装：\n".into(),
         Msg::SetupSkippedLabel =>
-            "\n跳过:\n".into(),
+            "\n跳过：\n".into(),
         Msg::SetupFailedLabel =>
-            "\n失败:\n".into(),
+            "\n失败：\n".into(),
         Msg::SetupInstalledRow { kind, slug, path } =>
             format!("  ✓ {}:{} → {}\n", kind, slug, path).into(),
         Msg::SetupSkippedRow { kind, slug, reason } =>
@@ -715,26 +715,26 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
         Msg::PluginMgrRemove => "移除市场…".into(),
         Msg::PluginMgrInstalled { count } => format!("已安装 ({count})").into(),
         Msg::PluginMgrInstalledMark => "✓ 已安装".into(),
-        Msg::PluginMgrHintNav => "↑/↓ 选择 · ⏎ 进入 · esc 返回".into(),
-        Msg::PluginMgrHintToggle => "⏎ 安装/卸载 · esc 返回".into(),
-        Msg::PluginMgrHintRemove => "⏎ 移除 · esc 返回".into(),
-        Msg::PluginMgrHintUninstall => "⏎ 卸载 · esc 返回".into(),
-        Msg::PluginMgrHintUrl => "输入/粘贴 git URL · ⏎ 添加 · esc 取消".into(),
-Msg::PluginMgrHintPending => "安装中，请稍候… · esc 返回".into(),
-Msg::PluginMgrInstallingLabel => "安装中…".into(),
-        Msg::PluginMgrEmptyMarketplaces => "暂无市场，请选「添加市场…」 · esc 返回".into(),
-        Msg::PluginMgrEmptyPlugins => "该市场暂无插件 · esc 返回".into(),
-        Msg::PluginMgrEmptyInstalled => "暂无已安装插件 · esc 返回".into(),
+        Msg::PluginMgrHintNav => "↑/↓ 选择 · ⏎ 进入 · Esc 返回".into(),
+        Msg::PluginMgrHintToggle => "⏎ 安装/卸载 · Esc 返回".into(),
+        Msg::PluginMgrHintRemove => "⏎ 移除 · Esc 返回".into(),
+        Msg::PluginMgrHintUninstall => "⏎ 卸载 · Esc 返回".into(),
+        Msg::PluginMgrHintUrl => "输入/粘贴 git URL · ⏎ 添加 · Esc 取消".into(),
+        Msg::PluginMgrHintPending => "安装中，请稍候… · Esc 返回".into(),
+        Msg::PluginMgrInstallingLabel => "安装中…".into(),
+        Msg::PluginMgrEmptyMarketplaces => "暂无市场，请选「添加市场…」 · Esc 返回".into(),
+        Msg::PluginMgrEmptyPlugins => "该市场暂无插件 · Esc 返回".into(),
+        Msg::PluginMgrEmptyInstalled => "暂无已安装插件 · Esc 返回".into(),
         Msg::PluginMgrCloning => "正在克隆市场…".into(),
         Msg::PluginMgrInstalling { plugin } => format!("正在安装 {plugin}…").into(),
-Msg::PluginMgrEscToCancel => "Esc 取消".into(),
-Msg::PluginScopeUser => "为你安装（用户级）".into(),
-Msg::PluginScopeUserDesc => "~/.atomcode/plugins — 所有项目可见".into(),
-Msg::PluginScopeProject => "为所有协作者安装（项目级）".into(),
-Msg::PluginScopeProjectDesc => ".atomcode/plugins — 通过 git 共享".into(),
-Msg::PluginScopeLocal => "仅在本仓库为你安装（本地级）".into(),
-Msg::PluginScopeLocalDesc => ".atomcode/plugins/local — 不提交到 git".into(),
-Msg::PluginScopeHint => "↑↓ 选择范围 · Enter 确认 · Esc 返回".into(),
+        Msg::PluginMgrEscToCancel => "Esc 取消".into(),
+        Msg::PluginScopeUser => "为你安装（用户级）".into(),
+        Msg::PluginScopeUserDesc => "~/.atomcode/plugins — 所有项目可见".into(),
+        Msg::PluginScopeProject => "为所有协作者安装（项目级）".into(),
+        Msg::PluginScopeProjectDesc => ".atomcode/plugins — 通过 git 共享".into(),
+        Msg::PluginScopeLocal => "仅在本仓库为你安装（本地级）".into(),
+        Msg::PluginScopeLocalDesc => ".atomcode/plugins/local — 不提交到 git".into(),
+        Msg::PluginScopeHint => "↑↓ 选择范围 · Enter 确认 · Esc 返回".into(),
         Msg::PluginUninstalled { plugin, marketplace } =>
             format!("已卸载 `{plugin}@{marketplace}`").into(),
         Msg::PluginUninstallFailed { error } =>
@@ -758,8 +758,8 @@ Msg::PluginScopeHint => "↑↓ 选择范围 · Enter 确认 · Esc 返回".into
 
         // ── 命令描述 ──
         Msg::CmdDescWebui => "启动浏览器 webui（子命令：stop / lan / --host <地址>）".into(),
-Msg::CmdDescSetup =>
-"扫描项目、安装种子文件并运行 setup skill [hooks|mcp|skills|all]".into(),
+        Msg::CmdDescSetup =>
+            "扫描项目、安装种子文件并运行 setup skill [hooks|mcp|skills|all]".into(),
         Msg::CmdDescResume => "恢复上次会话".into(),
         Msg::CmdDescRename => "重命名当前会话".into(),
         Msg::CmdDescLogin => "使用 AtomGit OAuth 登录并领取 CodingPlan 模型".into(),
@@ -771,9 +771,9 @@ Msg::CmdDescSetup =>
         Msg::CmdDescConfig => "显示配置文件路径".into(),
         Msg::CmdDescReload => "从磁盘重新加载 $ATOMCODE_HOME/config.toml".into(),
         Msg::CmdDescCd => "切换工作目录".into(),
-Msg::CmdDescInit => "从工作目录生成 .atomcode.md 项目指令".into(),
-Msg::CmdDescBg => "后台会话：/bg、/bg list、/bg <N>、/bg drop <N>".into(),
-Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务（只读工具子集）".into(),
+        Msg::CmdDescInit => "从工作目录生成 .atomcode.md 项目指令".into(),
+        Msg::CmdDescBg => "后台会话：/bg、/bg list、/bg <N>、/bg drop <N>".into(),
+        Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务（只读工具子集）".into(),
         Msg::CmdDescDiff => "显示 git diff".into(),
         Msg::CmdDescClear => "清屏".into(),
         Msg::CmdDescSession => "开始新会话（清除对话）".into(),
@@ -827,11 +827,11 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
         Msg::CmdGuideInstalling => "正在安装 ask skill，请稍候...".into(),
         Msg::CmdGuideAutoInstall => "ask skill 未安装，正在自动安装 atomcode@atomcode-skills...".into(),
         Msg::CmdGuideAutoInvoke { topic } =>
-            format!("ask skill 安装完成，正在回答: {}", topic).into(),
+            format!("ask skill 安装完成，正在回答：{}", topic).into(),
         Msg::CmdGuideSkillNotFound =>
             "安装完成但未找到 ask skill，请运行 /plugin reload 后重试".into(),
         Msg::CmdGuideInstallFailed { error } =>
-            format!("安装 ask skill 失败: {}. 请手动运行 /plugin install atomcode@atomcode-skills", error).into(),
+            format!("安装 ask skill 失败：{}。请手动运行 /plugin install atomcode@atomcode-skills", error).into(),
         Msg::CmdPasteNoImage => "剪贴板中没有图片。".into(),
 
         // ── reasoning effort ──
@@ -1074,7 +1074,7 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
                 "provider base_url「{base_url}」是 AtomGit 网关，当前构建无法对其鉴权。请使用官方版本，\
                  或将该 provider 指向带 api_key 的标准 OpenAI 兼容端点。"
             ).into(),
-        Msg::StreamStalled => "响应较慢 · esc 取消".into(),
+        Msg::StreamStalled => "响应较慢 · Esc 取消".into(),
     }
 }
 
