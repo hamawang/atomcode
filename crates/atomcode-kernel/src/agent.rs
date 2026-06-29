@@ -48,7 +48,13 @@ const MAX_PROVIDER_RETRIES: u32 = 3;
 /// broken or the rate-limit window never reopens. This is a LAST-RESORT backstop,
 /// not the normal path — a real window recovery will cause the next OPEN to succeed,
 /// resetting this counter to 0 before it is ever reached in practice.
-const MAX_RATE_LIMIT_WAITS: u32 = 20;
+///
+/// Worst-case in-turn blocking = `MAX_RATE_LIMIT_WAITS` × the host's per-wait cap
+/// (`atomcode_kernel::hook::RATE_LIMIT_AUTO_WAIT_SECS`, 120s) = 5 × 120s = 10 min.
+/// Kept on the scale of the other per-turn fuses (`MAX_PROVIDER_RETRIES` = 3,
+/// `EMPTY_RESPONSE_MAX_RETRIES` = 5) rather than the old 20 (which permitted a
+/// 40-minute hang from a broken hook, far past the 300s `stream_timeout`).
+const MAX_RATE_LIMIT_WAITS: u32 = 5;
 
 /// How many times the agent loop re-issues a round after the provider returns a
 /// COMPLETELY EMPTY but otherwise-successful completion (a 200 with no text, no
@@ -337,6 +343,10 @@ pub struct Agent {
     /// TIME-determinism seam (default [`SystemClock`]; a `FixedClock` makes a run's
     /// snapshots byte-reproducible for eval/replay). See [`crate::clock`].
     clock: Arc<dyn Clock>,
+    /// When `true`, a cancelled turn PRESERVES its partial assistant/tool work in
+    /// history (backfilled to stay API-valid) instead of rolling back. Default
+    /// `false` = CANCEL = UNDO. See `AgentBuilder::keep_interrupted_context`.
+    keep_interrupted_context: bool,
 }
 
 impl Agent {
@@ -388,6 +398,7 @@ impl Agent {
             turn_counter: AtomicU64::new(turn_seed),
             request_counter: AtomicU64::new(request_seed),
             clock: self.clock,
+            keep_interrupted_context: self.keep_interrupted_context,
         };
         let task = tokio::spawn(running.session_loop(cmd_rx));
         AgentHandle { commands: cmd_tx, events: ev_rx, task }
@@ -477,6 +488,8 @@ struct RunningAgent {
     request_counter: AtomicU64,
     /// Injectable monotonic clock for `elapsed_ms` (see [`crate::clock`]).
     clock: Arc<dyn Clock>,
+    /// See `Agent::keep_interrupted_context`.
+    keep_interrupted_context: bool,
 }
 
 impl RunningAgent {
@@ -836,8 +849,39 @@ impl RunningAgent {
     /// than risk cutting compacted history at a stale index. Funnels through
     /// `finish_turn` so the `turn_complete` hook + `TurnComplete` event still fire
     /// (on the now-clean conversation).
+    /// Cancel funnel: called by all 7 cancel sites. Two modes:
+    /// - `keep_interrupted_context = false` (default): CANCEL = UNDO — roll back to before
+    ///   the user message so the cancelled prompt + partial work leaves NO trace.
+    /// - `keep_interrupted_context = true`: PRESERVE — keep this turn's partial
+    ///   assistant/tool work; backfill a `(cancelled)` result for every dangling
+    ///   tool_call so the wire stays API-valid. APPEND-ONLY — prefix-cache safe.
     async fn finish_cancelled(&self, convo: &mut Conversation, rollback_len: usize, ctx: &TurnCtx) {
-        convo.messages.truncate(rollback_len);
+        if self.keep_interrupted_context {
+            // PRESERVE: keep this turn's partial assistant/tool work; backfill a
+            // `(cancelled)` result for every dangling tool_call so the wire stays
+            // API-valid. APPEND-ONLY — prefix-cache safe. Mirrors v1's
+            // `Conversation::cancel_current_turn`.
+            convo.backfill_cancelled_tool_results();
+            // Inject a SYNTHETIC user-role interruption marker — wire-safe on all
+            // adapters. A system message placed mid-conversation is rejected or silently
+            // dropped by many openai-compat gateways (non-leading system), and the
+            // Anthropic adapter lifts ALL system messages to the top-level `system`
+            // field, detaching this marker from its position. A user-role message merges
+            // cleanly into the next user prompt on Anthropic and is valid consecutive-user
+            // on openai-compat.
+            // `synthetic_user` (not `user`) so the marker is excluded from prompt
+            // counting: `compute_undo` in the bridge skips `synthetic = true` messages
+            // when locating the /undo target, and compaction's `active_turn_start`
+            // skip synthetic messages when computing keep-recent-turns boundaries.
+            convo.push(Message::synthetic_user(
+                "[The previous response was interrupted by the user before completing. \
+                 Reconsider the approach in light of this interruption before continuing.]",
+            ));
+        } else {
+            // CANCEL = UNDO (default): roll back to before the user message so the
+            // cancelled prompt + partial work leaves NO trace.
+            convo.messages.truncate(rollback_len);
+        }
         self.rt.emit(AgentEvent::Cancelled);
         self.finish_turn(convo, StopReason::Cancelled, ctx).await;
     }
@@ -1045,7 +1089,7 @@ impl RunningAgent {
                                     reset_at_display: String::new(),
                                     reset_label: String::new(),
                                     secs_until_reset: None,
-                                    auto_resuming: false, // livelock fuse → forced Pause
+                                    auto_resuming: false,
                                 });
                                 self.finish_turn(convo, StopReason::RateLimited, &turn_ctx).await;
                                 return;
@@ -1054,7 +1098,7 @@ impl RunningAgent {
                                 reset_at_display: String::new(),
                                 reset_label: String::new(),
                                 secs_until_reset: Some(secs),
-                                auto_resuming: true, // WaitAndRetry: kernel will sleep then retry
+                                auto_resuming: true,
                             });
                             tokio::select! {
                                 biased;
@@ -1077,7 +1121,7 @@ impl RunningAgent {
                                 reset_at_display,
                                 reset_label,
                                 secs_until_reset,
-                                auto_resuming: false, // Pause: kernel stops, user must act
+                                auto_resuming: false,
                             });
                             self.finish_turn(convo, StopReason::RateLimited, &turn_ctx).await;
                             return;
@@ -1285,7 +1329,7 @@ impl RunningAgent {
                                         reset_at_display: String::new(),
                                         reset_label: String::new(),
                                         secs_until_reset: None,
-                                        auto_resuming: false, // livelock fuse → forced Pause
+                                        auto_resuming: false,
                                     });
                                     self.finish_turn(convo, StopReason::RateLimited, &turn_ctx).await;
                                     return;
@@ -1294,7 +1338,7 @@ impl RunningAgent {
                                     reset_at_display: String::new(),
                                     reset_label: String::new(),
                                     secs_until_reset: Some(secs),
-                                    auto_resuming: true, // WaitAndRetry mid-stream: kernel will retry
+                                    auto_resuming: true,
                                 });
                                 tokio::select! {
                                     biased;
@@ -1343,7 +1387,7 @@ impl RunningAgent {
                                     reset_at_display,
                                     reset_label,
                                     secs_until_reset,
-                                    auto_resuming: false, // Pause mid-stream: kernel stops, user must act
+                                    auto_resuming: false,
                                 });
                                 self.finish_turn(convo, StopReason::RateLimited, &turn_ctx).await;
                                 return;
@@ -1605,6 +1649,10 @@ impl RunningAgent {
             let mut result_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut seen_calls: std::collections::HashSet<(String, String)> =
                 std::collections::HashSet::new();
+            // VISION: images a tool produced this batch (e.g. read_file on a picture),
+            // collected to attach to ONE follow-up user message AFTER every tool_result
+            // is in — see the injection at the loop's end for why this is deferred.
+            let mut turn_images: Vec<crate::message::ImageContent> = vec![];
             for mut call in pending_calls {
                 // BETWEEN-TOOLS cancel checkpoint: do not dispatch any remaining
                 // tool_call once cancelled. Under "cancel = undo" the whole turn is
@@ -1659,6 +1707,7 @@ impl RunningAgent {
                                   call this turn; result already returned above]"
                             .to_string(),
                         is_error: false,
+                        images: vec![],
                     };
                     result_ids.insert(call.id.clone());
                     self.rt.emit(AgentEvent::ToolResult { result: result.clone() });
@@ -1675,6 +1724,7 @@ impl RunningAgent {
                         call_id: call.id.clone(),
                         content: format!("unknown or unmounted tool: {}", call.name),
                         is_error: true,
+                        images: vec![],
                     },
                     Some(tool) => {
                         // ToolMiddleware before-chain: may rewrite the call (&mut),
@@ -1706,6 +1756,7 @@ impl RunningAgent {
                                 call_id: call.id.clone(),
                                 content: format!("blocked: {reason}"),
                                 is_error: true,
+                                images: vec![],
                             }
                         } else {
                             executed = true;
@@ -1756,6 +1807,7 @@ impl RunningAgent {
                                     call_id: call.id.clone(),
                                     content: "(cancelled — side effects unknown)".into(),
                                     is_error: true,
+                                    images: vec![],
                                 },
                             };
                             r.call_id = call.id.clone();
@@ -1787,6 +1839,15 @@ impl RunningAgent {
                 }
                 self.rt.emit(AgentEvent::ToolResult { result: result.clone() });
                 convo.push(Message::tool_result(&result.call_id, &result.content, result.is_error));
+                // VISION: a tool may return inline images (read_file on a picture). The
+                // tool-result message itself stays TEXT — a provider rejects images in a
+                // tool message — so harvest them here and attach to a single follow-up
+                // user message once ALL of this assistant's tool_results are pushed
+                // (interleaving a user message between tool_results would be an
+                // API-invalid payload). Not size-capped: matches user-pasted images.
+                if !result.images.is_empty() {
+                    turn_images.append(&mut result.images);
+                }
                 // CC PostToolUse `decision: "block"`: feed the reason back to the
                 // model so it can course-correct. Hard turn-termination (stop before
                 // the next model call) needs a dedicated StopReason and lands with the
@@ -1820,6 +1881,18 @@ impl RunningAgent {
                     elapsed_ms: started_at.elapsed().as_millis() as u64,
                 });
             }
+            // VISION: surface any images this batch's tools produced to the model via a
+            // SINGLE follow-up user message (collected above). Pushed AFTER all
+            // tool_results so the assistant's tool_calls stay contiguous (API-valid),
+            // and BEFORE the next round's model call so the model sees the pictures.
+            // `synthetic_user_with_images` marks it synthetic so `sacred_floor` never
+            // mistakes it for the real task prompt.
+            if !turn_images.is_empty() {
+                convo.push(Message::synthetic_user_with_images(
+                    "[Images returned by the tool calls above are attached for you to view.]",
+                    std::mem::take(&mut turn_images),
+                ));
+            }
         }
     }
 }
@@ -1852,6 +1925,8 @@ pub struct AgentBuilder {
     session_id: Option<Arc<str>>,
     /// Injectable monotonic clock (see [`crate::clock`]). Default [`SystemClock`].
     clock: Arc<dyn Clock>,
+    /// See `Agent::keep_interrupted_context`. Default `false`.
+    keep_interrupted_context: bool,
 }
 
 impl Default for AgentBuilder {
@@ -1896,6 +1971,8 @@ impl Default for AgentBuilder {
             // NEUTRAL default: the real monotonic clock. An eval/replay swaps in a
             // FixedClock so the elapsed_ms sidecar (and thus snapshots) is reproducible.
             clock: Arc::new(SystemClock::new()),
+            // NEUTRAL default: preserve OFF → CANCEL = UNDO (current behavior).
+            keep_interrupted_context: false,
         }
     }
 }
@@ -2111,6 +2188,11 @@ impl AgentBuilder {
         self.clock = clock;
         self
     }
+    /// Opt into preserving a cancelled turn's partial work in history (default off).
+    pub fn keep_interrupted_context(mut self, yes: bool) -> Self {
+        self.keep_interrupted_context = yes;
+        self
+    }
     pub fn build(self) -> Agent {
         Agent {
             provider: self.provider.expect("provider is required"),
@@ -2135,6 +2217,7 @@ impl AgentBuilder {
             cancel_token: self.cancel_token,
             session_id: self.session_id,
             clock: self.clock,
+            keep_interrupted_context: self.keep_interrupted_context,
         }
     }
 }
@@ -2222,7 +2305,7 @@ mod cap_tests {
     use crate::tool::ToolResult;
 
     fn res(content: &str) -> ToolResult {
-        ToolResult { call_id: "c1".into(), content: content.into(), is_error: false }
+        ToolResult { call_id: "c1".into(), content: content.into(), is_error: false, images: vec![] }
     }
 
     #[test]
