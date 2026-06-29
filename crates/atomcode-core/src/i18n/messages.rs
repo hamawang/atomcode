@@ -965,4 +965,8 @@ pub enum Msg<'a> {
     /// dropped connection), so the text does NOT blame the network — it just notes
     /// the slow response and that esc cancels. Reassures the user it isn't frozen.
     StreamStalled,
+    /// Spinner hint shown when the stream is stalled AND the model has produced
+    /// reasoning deltas this turn (e.g. DeepSeek-R1 extended thinking). This
+    /// variant reassures the user the model is still working, not frozen.
+    StreamStalledReasoning,
 }
