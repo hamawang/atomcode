@@ -1,13 +1,9 @@
 ---
 name: crg-review
-description: >
-  Use code-review-graph (CRG) for context-aware code review.
-  CRG builds a local code graph via Tree-sitter, then exposes MCP
-  tools like get_minimal_context (~100 tokens vs full file read).
-  Typical on a 3.8k-file project: 85k nodes, 700k edges, <10s build.
-user_invocable: true
-argument_hint: "[file or directory to review]"
-allowed_tools: Read, Glob, Grep, Bash, MCP
+description: "Use code-review-graph (CRG) for context-aware code review. CRG builds a local code graph via Tree-sitter, then exposes MCP tools like get_minimal_context (~100 tokens vs full file read). Typical on a 3.8k-file project: 85k nodes, 700k edges, <10s build."
+user-invocable: true
+argument-hint: "[file or directory to review]"
+allowed-tools: Read, Glob, Grep, Bash
 ---
 
 # CRG Review — code-review-graph Powered Code Review
