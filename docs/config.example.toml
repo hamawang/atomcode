@@ -39,3 +39,18 @@ terminal = true
 system = true
 bell = true
 background_only = true
+
+# AtomGit CodingPlan provider 示例（通过 /login 自动生成）
+# 以下配置会在执行 atomcode login 后自动写入，不需手动编辑
+
+# [providers.AtomGit-deepseek-v4-flash]
+# type = "openai"
+# model = "deepseek-v4-flash"
+# base_url = "https://llm-api.atomgit.com/v1"
+# context_window = 1000000
+
+# [providers.AtomGit-Qwen-Qwen3-VL-8B-Instruct]
+# type = "openai"
+# model = "Qwen/Qwen3-VL-8B-Instruct"
+# base_url = "https://llm-api.atomgit.com/v1"
+# context_window = 64000
