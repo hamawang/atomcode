@@ -39,21 +39,27 @@ export function FilePicker({ current, onPick, onClose }: FilePickerProps) {
   const resolvedPath = useRef(current || '');
 
   useEffect(() => {
+    let cancelled = false;
     setLoading(true);
     setError(null);
     listDir(browsePath)
       .then((result) => {
+        if (cancelled) return;
         resolvedPath.current = result.path;
         if (result.path !== browsePath) setBrowsePath(result.path);
         setDirs(result.dirs);
         setFiles(result.files ?? []);
       })
       .catch((e: unknown) => {
+        if (cancelled) return;
         setError(e instanceof Error ? e.message : String(e));
         setDirs([]);
         setFiles([]);
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
   }, [browsePath]);
 
   function enterDir(name: string) {
