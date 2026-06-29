@@ -1,0 +1,295 @@
+/**
+ * 聊天 Pinia Store — 消息、会话、模型选择
+ */
+import { ref, computed, watch } from 'vue'
+import { defineStore } from 'pinia'
+import {
+  api,
+  streamChat,
+  type Conversation,
+  type Message,
+  type ModelConfig,
+  type Workspace,
+} from '@/api/client'
+import { useAppStore } from './app'
+import { useSkillStore } from './skills'
+
+export interface ChatMessage extends Message {
+  /** 流式输出时实时累积的内容 */
+  streamingContent?: string
+  /** 流式输出时的推理内容 */
+  streamingReasoning?: string
+}
+
+export const useChatStore = defineStore('chat', () => {
+  // ── State ──
+  const conversations = ref<Conversation[]>([])
+  const currentConversationId = ref<string | null>(null)
+  const messages = ref<ChatMessage[]>([])
+  const streaming = ref(false)
+  const models = ref<ModelConfig[]>([])
+  const selectedModelId = ref('instruct')
+  const workspaces = ref<Workspace[]>([])
+  const currentWorkspace = ref<Workspace | null>(null)
+
+  // ── Computed ──
+  const currentConversation = computed(() =>
+    conversations.value.find((c) => c.id === currentConversationId.value) ?? null
+  )
+
+  const selectedModel = computed(() =>
+    models.value.find((m) => m.id === selectedModelId.value) ?? models.value[0]
+  )
+
+  let abortFn: (() => void) | null = null
+
+  // ── Actions ──
+
+  async function fetchModels() {
+    try {
+      const result = await api.getModels()
+      console.log('[chatStore] fetchModels success:', result)
+      models.value = result
+    } catch (e) {
+      console.error('[chatStore] fetchModels failed:', e)
+      models.value = []
+    }
+  }
+
+  // 后端就绪后自动重试加载（解决 onMounted 时端口未就绪的 race condition）
+  // 使用 immediate: true 确保即使 status 已经是 'ready' 也能触发
+  const appStore = useAppStore()
+  let backendReadyRetried = false
+  async function retryOnBackendReady() {
+    console.log('[chatStore] retryOnBackendReady, status:', appStore.backendStatus, 'port:', appStore.backendPort, 'alreadyRetried:', backendReadyRetried)
+    if (backendReadyRetried) return
+    if (appStore.backendStatus !== 'ready') return
+    backendReadyRetried = true
+    if (models.value.length === 0) await fetchModels()
+    if (conversations.value.length === 0) await fetchConversations()
+    if (workspaces.value.length === 0) await fetchWorkspaces()
+  }
+  watch(() => appStore.backendStatus, retryOnBackendReady, { immediate: true })
+
+  async function fetchConversations() {
+    try {
+      conversations.value = await api.listConversations()
+    } catch {
+      conversations.value = []
+    }
+  }
+
+  async function createConversation(title?: string): Promise<Conversation> {
+    const conv = await api.createConversation(title)
+    conversations.value.unshift(conv)
+    return conv
+  }
+
+  async function switchConversation(id: string) {
+    currentConversationId.value = id
+    await loadMessages(id)
+  }
+
+  async function loadMessages(conversationId: string) {
+    try {
+      messages.value = await api.getMessages(conversationId)
+    } catch {
+      messages.value = []
+    }
+  }
+
+  async function deleteConversation(id: string) {
+    await api.deleteConversation(id)
+    conversations.value = conversations.value.filter((c) => c.id !== id)
+    if (currentConversationId.value === id) {
+      currentConversationId.value = null
+      messages.value = []
+    }
+  }
+
+  async function updateConversationTitle(id: string, title: string) {
+    const updated = await api.updateConversationTitle(id, title)
+    const idx = conversations.value.findIndex((c) => c.id === id)
+    if (idx !== -1) {
+      conversations.value[idx] = { ...conversations.value[idx], ...updated }
+    }
+  }
+
+  /** 发送消息 (完整的流式对话流程) */
+  async function sendMessage(content: string, skillIds: string[] = []) {
+    if (streaming.value || !content.trim()) return
+
+    const appStore = useAppStore()
+    if (!appStore.backendPort) return
+
+    // 获取技能上下文
+    const skillStore = useSkillStore()
+    const autoMatched = skillStore.matchSkills(content)
+    const allSkillIds = [...new Set([...skillIds, ...autoMatched.map(s => s.id)])]
+    const skillContext = skillStore.getSkillContext(allSkillIds)
+
+    // 1. 如果没有当前会话，先创建
+    if (!currentConversationId.value) {
+      const title = content.slice(0, 30) + (content.length > 30 ? '...' : '')
+      const conv = await createConversation(title)
+      currentConversationId.value = conv.id
+    }
+
+    // 2. 添加用户消息到本地 (乐观更新)
+    const userMsg: ChatMessage = {
+      id: `temp-${Date.now()}`,
+      conversation_id: currentConversationId.value!,
+      role: 'user',
+      content,
+      tokens_used: 0,
+      created_at: new Date().toISOString(),
+    }
+    messages.value.push(userMsg)
+
+    // 3. 添加助手占位消息
+    const assistantMsg: ChatMessage = {
+      id: `temp-assistant-${Date.now()}`,
+      conversation_id: currentConversationId.value!,
+      role: 'assistant',
+      content: '',
+      streamingContent: '',
+      streamingReasoning: '',
+      tokens_used: 0,
+      created_at: new Date().toISOString(),
+    }
+    messages.value.push(assistantMsg)
+
+    // 4. 发起流式请求
+    streaming.value = true
+    const modelId = selectedModelId.value
+    const enableThinking = selectedModel.value?.supports_thinking ?? false
+
+    abortFn = streamChat({
+      message: skillContext ? `${skillContext}\n\n${content}` : content,
+      conversationId: currentConversationId.value!,
+      modelId,
+      enableThinking,
+      onContent: (token) => {
+        const last = messages.value[messages.value.length - 1]
+        if (last && last.role === 'assistant') {
+          last.streamingContent = (last.streamingContent || '') + token
+        }
+      },
+      onReasoning: (token) => {
+        const last = messages.value[messages.value.length - 1]
+        if (last && last.role === 'assistant') {
+          last.streamingReasoning = (last.streamingReasoning || '') + token
+        }
+      },
+      onError: (err) => {
+        streaming.value = false
+        abortFn = null
+        const last = messages.value[messages.value.length - 1]
+        if (last && last.role === 'assistant') {
+          last.content = last.streamingContent || ''
+          last.streamingContent = undefined
+          last.streamingReasoning = undefined
+          if (!last.content) {
+            last.content = `错误: ${err}`
+          }
+        }
+      },
+      onDone: async () => {
+        streaming.value = false
+        abortFn = null
+        // 重新加载消息以获取持久化后的真实数据（包含真实ID、reasoning等）
+        await loadMessages(currentConversationId.value!)
+        // 刷新会话列表 (当前会话的 updated_at 已更新)
+        fetchConversations()
+      },
+    })
+  }
+
+  /** 创建新会话并发送消息（用于定时任务调度器） */
+  async function sendMessageToNewConversation(content: string, title?: string) {
+    currentConversationId.value = null
+    messages.value = []
+    const convTitle = title || content.slice(0, 30) + (content.length > 30 ? '...' : '')
+    const conv = await createConversation(convTitle)
+    currentConversationId.value = conv.id
+    await sendMessage(content)
+  }
+
+  function abortStream() {
+    if (abortFn) {
+      abortFn()
+      abortFn = null
+      streaming.value = false
+      const last = messages.value[messages.value.length - 1]
+      if (last && last.role === 'assistant') {
+        last.content = last.streamingContent || '(已中止)'
+        last.streamingContent = undefined
+        last.streamingReasoning = undefined
+      }
+    }
+  }
+
+  // ── 工作区 Actions ──
+
+  async function fetchWorkspaces() {
+    try {
+      workspaces.value = await api.listWorkspaces()
+      currentWorkspace.value = workspaces.value.find(w => w.is_active) ?? null
+    } catch {
+      workspaces.value = []
+      currentWorkspace.value = null
+    }
+  }
+
+  async function addWorkspace(path: string, name?: string) {
+    const ws = await api.createWorkspace(path, name)
+    workspaces.value.push(ws)
+    if (ws.is_active) {
+      currentWorkspace.value = ws
+    }
+    return ws
+  }
+
+  async function selectWorkspace(id: string) {
+    const ws = await api.activateWorkspace(id)
+    workspaces.value = workspaces.value.map(w => ({
+      ...w,
+      is_active: w.id === id ? 1 : 0
+    }))
+    currentWorkspace.value = ws
+  }
+
+  async function removeWorkspace(id: string) {
+    await api.deleteWorkspace(id)
+    workspaces.value = workspaces.value.filter(w => w.id !== id)
+    if (currentWorkspace.value?.id === id) {
+      currentWorkspace.value = workspaces.value.find(w => w.is_active) ?? null
+    }
+  }
+
+  return {
+    conversations,
+    currentConversationId,
+    currentConversation,
+    messages,
+    streaming,
+    models,
+    selectedModelId,
+    selectedModel,
+    workspaces,
+    currentWorkspace,
+    fetchModels,
+    fetchConversations,
+    createConversation,
+    switchConversation,
+    deleteConversation,
+    updateConversationTitle,
+    sendMessage,
+    sendMessageToNewConversation,
+    abortStream,
+    fetchWorkspaces,
+    addWorkspace,
+    selectWorkspace,
+    removeWorkspace,
+  }
+})
