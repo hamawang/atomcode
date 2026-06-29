@@ -1268,33 +1268,93 @@ fn try_fuzzy_replace(
 }
 
 /// Build a compact diff showing removed/added lines (max 8 lines total).
+///
+/// 行级 diff: 用 LCS 对齐 `old`/`new`, 只输出真正变化的行 (删除标 `-`, 新增标
+/// `+`, 相同行跳过). 这样当 `old_string`/`new_string` 共享大段相同前缀/后缀时
+/// (edit_file 的常态 — 模型只改中间几行, 但把整段函数体都填进 old/new), 相同行
+/// 不再被双倍渲染成一红一绿, 避免用户看到"绿色新增被当成红色删除"的视觉错乱.
+/// 截断仍保留 max_show=4 每侧的上限, 真正的改动优先保留.
 fn build_compact_diff(old: &str, new: &str) -> String {
-    let mut diff = String::new();
     let old_lines: Vec<&str> = old.lines().collect();
     let new_lines: Vec<&str> = new.lines().collect();
 
-    let max_show = 4; // max lines per side
-
-    // Show removed lines (prefixed with -)
-    for (i, line) in old_lines.iter().take(max_show).enumerate() {
-        diff.push_str(&format!("- {}\n", line));
-        if i == max_show - 1 && old_lines.len() > max_show {
-            diff.push_str(&format!(
-                "  ... ({} more removed)\n",
-                old_lines.len() - max_show
-            ));
+    // LCS 表 (行字符串相等即匹配). 对 edit_file 的常见规模 (几十行) 完全够用,
+    // 无需压缩; 真正的大文件改写走 write_file 不经过这里.
+    let mut dp = vec![vec![0usize; new_lines.len() + 1]; old_lines.len() + 1];
+    for (i, oi) in old_lines.iter().enumerate() {
+        for (j, nj) in new_lines.iter().enumerate() {
+            dp[i + 1][j + 1] = if oi == nj {
+                dp[i][j] + 1
+            } else {
+                dp[i][j + 1].max(dp[i + 1][j])
+            };
         }
     }
 
-    // Show added lines (prefixed with +)
-    for (i, line) in new_lines.iter().take(max_show).enumerate() {
-        diff.push_str(&format!("+ {}\n", line));
-        if i == max_show - 1 && new_lines.len() > max_show {
-            diff.push_str(&format!(
-                "  ... ({} more added)\n",
-                new_lines.len() - max_show
-            ));
+    // 回溯出编辑序列: 删除 (`-`) / 新增 (`+`) / 保持 (跳过).
+    // 从尾回溯得到的是逆序, 翻转后再截断.
+    let mut ops: Vec<(char, &str)> = Vec::new();
+    let mut i = old_lines.len();
+    let mut j = new_lines.len();
+    while i > 0 || j > 0 {
+        if i > 0 && j > 0 && old_lines[i - 1] == new_lines[j - 1] {
+            // 相同行 — 跳过, 不渲染. 这是修复的关键: 旧实现把整段 old/new 都
+            // 输出, 相同行被双倍渲染成一红一绿.
+            ops.push((' ', old_lines[i - 1]));
+            i -= 1;
+            j -= 1;
+        } else if j > 0 && (i == 0 || dp[i][j - 1] >= dp[i - 1][j]) {
+            ops.push(('+', new_lines[j - 1]));
+            j -= 1;
+        } else {
+            ops.push(('-', old_lines[i - 1]));
+            i -= 1;
         }
+    }
+    ops.reverse();
+
+    // 截断: max_show 每侧 (删除/新增), 真正的改动优先. 保持行 (` `) 不计入上限
+    // 也不渲染. 各侧独立截断 — 一侧满 max_show 后跳过该侧后续行, 另一侧继续
+    // 输出 (用 continue 而非 break), 否则当 ops 顺序是先所有 `-` 后所有 `+`
+    // (两侧完全不同时) 会让新增侧一行都看不见.
+    let max_show = 4;
+    let mut diff = String::new();
+    let mut removed = 0usize;
+    let mut added = 0usize;
+    let mut total_removed = 0usize;
+    let mut total_added = 0usize;
+    for (sign, _line) in &ops {
+        match sign {
+            '-' => total_removed += 1,
+            '+' => total_added += 1,
+            _ => {}
+        }
+    }
+    for (sign, line) in &ops {
+        match sign {
+            '-' => {
+                if removed >= max_show {
+                    continue;
+                }
+                diff.push_str(&format!("- {}\n", line));
+                removed += 1;
+            }
+            '+' => {
+                if added >= max_show {
+                    continue;
+                }
+                diff.push_str(&format!("+ {}\n", line));
+                added += 1;
+            }
+            _ => {} // 相同行跳过
+        }
+    }
+    // 截断摘要: 只在该侧还有未输出的真正改动时才提示.
+    if total_removed > removed {
+        diff.push_str(&format!("  ... ({} more removed)\n", total_removed - removed));
+    }
+    if total_added > added {
+        diff.push_str(&format!("  ... ({} more added)\n", total_added - added));
     }
 
     diff.trim_end().to_string()
