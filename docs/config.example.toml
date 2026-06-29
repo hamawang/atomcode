@@ -1,5 +1,5 @@
 default_provider = "deepseek"
- 
+
 [providers.deepseek]
 type = "openai"
 api_key = "sk-..."
