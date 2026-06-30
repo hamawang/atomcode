@@ -222,7 +222,6 @@ function handleSave() {
 .modal-dialog {
   width: 440px;
   max-height: 80vh;
-  background: var(--bg-elevated);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
@@ -356,7 +355,6 @@ function handleSave() {
 }
 
 .auth-tab.active {
-  background: var(--bg-elevated);
   color: var(--text-primary);
   box-shadow: var(--shadow-sm);
 }
@@ -388,7 +386,6 @@ function handleSave() {
   padding: 0 12px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
-  background: var(--bg-surface);
   color: var(--text-secondary);
   cursor: pointer;
   font-size: 12px;

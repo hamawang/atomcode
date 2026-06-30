@@ -378,7 +378,6 @@ onUnmounted(() => {
   display: flex;
   flex: 1;
   overflow: hidden;
-  background: #111111;
   position: relative;
   min-height: 0;
 }
@@ -390,7 +389,6 @@ onUnmounted(() => {
   overflow: hidden;
   transition: width 0.2s ease;
   position: relative;
-  background: #000000;
 }
 
 .sidebar-wrapper.collapsed {
@@ -403,7 +401,6 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: #111111;
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -422,7 +419,6 @@ onUnmounted(() => {
   height: 34px;
   display: flex;
   align-items: center;
-  background: var(--bg-surface);
   border-bottom: 1px solid var(--border-default);
   flex-shrink: 0;
   overflow: hidden;
@@ -479,7 +475,6 @@ onUnmounted(() => {
 
 .home-tab.active {
   color: var(--text-primary);
-  background: #111111;
   border-color: var(--border-default);
   margin-bottom: -1px;
   padding-bottom: 1px;
@@ -563,7 +558,6 @@ onUnmounted(() => {
 
 .term-tab.active {
   color: var(--text-primary);
-  background: #111111;
   border-color: var(--border-default);
   margin-bottom: -1px;
   padding-bottom: 1px;
@@ -618,7 +612,6 @@ onUnmounted(() => {
 /* ─── Directory Panel ─── */
 .dir-panel-wrapper {
   width: 280px;
-  background: var(--bg-surface);
   border-left: 1px solid var(--border-default);
   flex-shrink: 0;
   overflow: hidden;
@@ -636,7 +629,6 @@ onUnmounted(() => {
   align-items: center;
   padding: 40px 24px;
   overflow-y: auto;
-  background: #111111;
   z-index: 10;
 }
 
@@ -660,7 +652,6 @@ onUnmounted(() => {
   padding: 0 12px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  background: var(--bg-surface);
   color: var(--text-tertiary);
   margin-bottom: 32px;
   transition: border-color var(--transition-fast);

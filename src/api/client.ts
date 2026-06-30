@@ -12,14 +12,19 @@ function getBaseUrl(): string {
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const url = `${getBaseUrl()}${path}`
+  const { headers: customHeaders, ...restOptions } = options || {}
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
+    ...restOptions,
+    headers: {
+      ...(restOptions.method && restOptions.method !== 'GET' ? { 'Content-Type': 'application/json' } : {}),
+      ...(customHeaders as Record<string, string>),
+    },
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }))
     throw new Error(err.detail || res.statusText)
   }
+  if (res.status === 204) return undefined as T
   return res.json()
 }
 
@@ -49,6 +54,8 @@ export interface Message {
 export interface ModelConfig {
   id: string
   name: string
+  full_id?: string
+  provider?: string
   supports_thinking: boolean
 }
 
@@ -164,7 +171,12 @@ export function streamChat(options: StreamChatOptions): () => void {
         return
       }
 
-      const reader = res.body!.getReader()
+      if (!res.body) {
+        options.onError('Response body is empty')
+        return
+      }
+
+      const reader = res.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ''
 
@@ -185,7 +197,10 @@ export function streamChat(options: StreamChatOptions): () => void {
             }
             try {
               const parsed = JSON.parse(data)
-              if (parsed.error) options.onError(parsed.error)
+              if (parsed.error) {
+                options.onError(parsed.error)
+                // 不 return，继续读取让后续 [DONE] 触发 onDone 完成状态机
+              }
               if (parsed.content) options.onContent(parsed.content)
               if (parsed.reasoning) options.onReasoning(parsed.reasoning)
             } catch {

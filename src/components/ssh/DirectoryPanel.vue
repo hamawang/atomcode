@@ -489,7 +489,6 @@ onUnmounted(() => {
 /* ─── Context Menu ─── */
 .ctx-menu {
   position: fixed;
-  background: var(--bg-elevated);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
@@ -539,7 +538,6 @@ onUnmounted(() => {
 }
 
 .dialog-box {
-  background: var(--bg-elevated);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
   padding: 20px;

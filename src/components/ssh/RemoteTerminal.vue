@@ -24,6 +24,7 @@ let fitAddon: FitAddon | null = null
 let unsubData: (() => void) | null = null
 let unsubClose: (() => void) | null = null
 let resizeObserver: ResizeObserver | null = null
+let contextMenuHandler: ((e: Event) => void) | null = null
 
 onMounted(() => {
   if (!containerRef.value || !window.electronAPI) return
@@ -92,7 +93,7 @@ onMounted(() => {
   })
 
   // 右键复制/粘贴: 有选中文本则复制，无选中则粘贴
-  terminal.element?.addEventListener('contextmenu', (e: Event) => {
+  contextMenuHandler = (e: Event) => {
     e.preventDefault()
     const sel = terminal?.getSelection()
     if (sel) {
@@ -107,19 +108,22 @@ onMounted(() => {
         }
       }).catch(() => {})
     }
-  })
+  }
+  terminal.element?.addEventListener('contextmenu', contextMenuHandler)
 
   // 监听容器大小变化
   resizeObserver = new ResizeObserver(() => {
-    if (fitAddon && props.visible) {
-      fitAddon.fit()
-      api.sshResize(props.sshId, terminal!.cols, terminal!.rows)
-    }
+    if (!terminal || !fitAddon || !props.visible) return
+    fitAddon.fit()
+    api.sshResize(props.sshId, terminal.cols, terminal.rows)
   })
   resizeObserver.observe(containerRef.value)
 })
 
 onUnmounted(() => {
+  if (contextMenuHandler && terminal?.element) {
+    terminal.element.removeEventListener('contextmenu', contextMenuHandler)
+  }
   resizeObserver?.disconnect()
   unsubData?.()
   unsubClose?.()
@@ -153,7 +157,6 @@ defineExpose({
 .remote-terminal {
   width: 100%;
   height: 100%;
-  background: #0d1117;
   padding: 4px;
 }
 

@@ -333,7 +333,7 @@ function formatTime(iso: string) {
   font-weight: 500;
   transition: all 0.15s;
 }
-.btn-secondary:hover { background: #2d2d2d; }
+.btn-secondary:hover { background: var(--bg-hover); }
 
 /* Stats */
 .stats-row {
@@ -345,7 +345,6 @@ function formatTime(iso: string) {
 
 .stat-card {
   padding: 16px;
-  background: #1a1a1a;
   border: 1px solid #2d2d2d;
   border-radius: 8px;
 }
@@ -396,7 +395,7 @@ function formatTime(iso: string) {
 .count-badge {
   font-size: 12px;
   color: #808080;
-  background: #2d2d2d;
+  background: var(--bg-hover);
   padding: 1px 6px;
   border-radius: 8px;
 }
@@ -406,7 +405,6 @@ function formatTime(iso: string) {
 
 .task-card {
   padding: 16px;
-  background: #1a1a1a;
   border: 1px solid #2d2d2d;
   border-radius: 8px;
   transition: all 0.15s;
@@ -455,7 +453,7 @@ function formatTime(iso: string) {
   font-family: var(--font-sans);
   transition: all 0.15s;
 }
-.action-btn:hover { background: #2d2d2d; color: #fff; }
+.action-btn:hover { background: var(--bg-hover); color: #fff; }
 .action-btn.danger:hover { background: rgba(248, 81, 73, 0.15); color: #f85149; border-color: rgba(248, 81, 73, 0.3); }
 
 /* Toggle */
@@ -464,7 +462,7 @@ function formatTime(iso: string) {
   height: 20px;
   border-radius: 10px;
   border: none;
-  background: #3d3d3d;
+  background: var(--bg-hover);
   cursor: pointer;
   position: relative;
   transition: background 0.2s;
@@ -494,7 +492,7 @@ function formatTime(iso: string) {
   border-radius: 8px;
   transition: background 0.15s;
 }
-.history-item:hover { background: #252525; }
+.history-item:hover { background: var(--bg-hover); }
 
 .history-status {
   width: 20px;
@@ -541,11 +539,10 @@ function formatTime(iso: string) {
   padding: 20px;
   border: 1px solid #2d2d2d;
   border-radius: 8px;
-  background: #1a1a1a;
   transition: all 0.15s;
   cursor: pointer;
 }
-.template-card:hover { border-color: #3d3d3d; background: #202020; }
+.template-card:hover { border-color: #3d3d3d; background: var(--bg-hover); }
 
 .template-icon {
   width: 56px;
@@ -593,7 +590,7 @@ function formatTime(iso: string) {
   font-family: var(--font-sans);
   transition: all 0.15s;
 }
-.preset-btn:hover { background: #2d2d2d; color: #fff; }
+.preset-btn:hover { background: var(--bg-hover); color: #fff; }
 
 .cron-preview {
   margin-top: 6px;
@@ -618,7 +615,6 @@ function formatTime(iso: string) {
 .modal-dialog {
   width: 560px;
   max-height: 80vh;
-  background: #1e1e1e;
   border: 1px solid #3d3d3d;
   border-radius: 12px;
   display: flex;
@@ -645,7 +641,7 @@ function formatTime(iso: string) {
 .form-input {
   width: 100%;
   padding: 8px 12px;
-  background: #2d2d2d;
+  background: var(--bg-hover);
   border: 1px solid #3d3d3d;
   border-radius: 6px;
   color: #fff;
@@ -660,7 +656,7 @@ function formatTime(iso: string) {
 .form-textarea {
   width: 100%;
   padding: 8px 12px;
-  background: #2d2d2d;
+  background: var(--bg-hover);
   border: 1px solid #3d3d3d;
   border-radius: 6px;
   color: #fff;

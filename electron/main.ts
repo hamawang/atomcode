@@ -259,6 +259,11 @@ function setupSSHIPC(): void {
   ipcMain.handle('ssh:list', () => {
     return sshManager!.list()
   })
+
+  // 后端端口查询（渲染进程启动时兜底获取，防止 backend:status 事件丢失）
+  ipcMain.handle('backend:getPort', () => {
+    return backendManager?.getPort() ?? 0
+  })
 }
 
 // ─── App Lifecycle ──────────────────────────────────

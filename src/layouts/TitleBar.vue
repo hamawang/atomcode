@@ -76,7 +76,6 @@ const tabs = [
 <style scoped>
 .titlebar {
   height: 32px;
-  background: #000000;
   border-bottom: 1px solid #1a1a1a;
   display: flex;
   align-items: center;
@@ -93,7 +92,6 @@ const tabs = [
   gap: 0;
   -webkit-app-region: no-drag;
   height: 100%;
-  background: #000000;
   flex-shrink: 0;
 }
 
@@ -118,12 +116,10 @@ const tabs = [
 
 .mode-tab:hover {
   color: #cccccc;
-  background: #1a1a1a;
 }
 
 .mode-tab.active {
   color: #ffffff;
-  background: #111111;
 }
 
 .mode-tab.active::after {
@@ -142,7 +138,6 @@ const tabs = [
 .titlebar-drag {
   flex: 1;
   height: 100%;
-  background: #111111;
 }
 
 .titlebar-right {
@@ -150,7 +145,6 @@ const tabs = [
   align-items: center;
   gap: 0;
   height: 100%;
-  background: #111111;
   -webkit-app-region: no-drag;
 }
 
@@ -168,7 +162,7 @@ const tabs = [
 }
 
 .win-btn:hover {
-  background: #3e3e42;
+  background: var(--bg-hover);
   color: #ffffff;
 }
 

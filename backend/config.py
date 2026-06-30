@@ -32,14 +32,18 @@ class Settings:
         return [
             {
                 "id": "instruct",
-                "name": self.default_model,
+                "name": "Qwen3-VL",
+                "full_id": "Qwen/Qwen3-VL-8B-Instruct",
+                "provider": "qwen",
                 "base_url": self.vllm_base_url,
                 "api_key": self.vllm_api_key,
                 "supports_thinking": False,
             },
             {
                 "id": "thinking",
-                "name": self.thinking_model,
+                "name": "Qwen3-VL-Thinking",
+                "full_id": "Qwen/Qwen3-VL-8B-Thinking",
+                "provider": "qwen",
                 "base_url": self.vllm_thinking_url,
                 "api_key": self.vllm_api_key,
                 "supports_thinking": True,

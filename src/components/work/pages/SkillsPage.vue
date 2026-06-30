@@ -382,7 +382,7 @@ async function confirmDelete(id: string) {
   transition: all 0.15s;
 }
 
-.btn-secondary:hover { background: #2d2d2d; }
+.btn-secondary:hover { background: var(--bg-hover); }
 
 .page-tabs {
   display: flex;
@@ -423,7 +423,7 @@ async function confirmDelete(id: string) {
 .count-badge {
   font-size: 12px;
   color: #808080;
-  background: #2d2d2d;
+  background: var(--bg-hover);
   padding: 1px 6px;
   border-radius: 8px;
 }
@@ -478,7 +478,7 @@ async function confirmDelete(id: string) {
 }
 
 .category-btn:hover { border-color: #5d5d5d; color: #e0e0e0; }
-.category-btn.active { background: #2d2d2d; border-color: #4d4d4d; color: #fff; }
+.category-btn.active { background: var(--bg-hover); border-color: #4d4d4d; color: #fff; }
 
 .skills-grid {
   display: grid;
@@ -490,11 +490,10 @@ async function confirmDelete(id: string) {
   padding: 16px;
   border: 1px solid #2d2d2d;
   border-radius: 8px;
-  background: #1a1a1a;
   transition: all 0.15s;
 }
 
-.skill-card:hover { border-color: #3d3d3d; background: #202020; }
+.skill-card:hover { border-color: #3d3d3d; background: var(--bg-hover); }
 
 .skill-header {
   display: flex;
@@ -521,7 +520,7 @@ async function confirmDelete(id: string) {
   height: 20px;
   border-radius: 10px;
   border: none;
-  background: #3d3d3d;
+  background: var(--bg-hover);
   cursor: pointer;
   position: relative;
   transition: background 0.2s;
@@ -572,7 +571,7 @@ async function confirmDelete(id: string) {
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 3px;
-  background: #2d2d2d;
+  background: var(--bg-hover);
   color: #a0a0a0;
 }
 
@@ -598,7 +597,7 @@ async function confirmDelete(id: string) {
   transition: all 0.15s;
 }
 
-.skill-action-btn:hover { background: #2d2d2d; color: #fff; }
+.skill-action-btn:hover { background: var(--bg-hover); color: #fff; }
 .skill-action-btn.danger:hover { background: rgba(248, 81, 73, 0.15); color: #f85149; border-color: rgba(248, 81, 73, 0.3); }
 .skill-action-btn.export:hover { background: rgba(59, 130, 246, 0.15); color: #3B82F6; border-color: rgba(59, 130, 246, 0.3); }
 
@@ -632,7 +631,6 @@ async function confirmDelete(id: string) {
 .modal-dialog {
   width: 560px;
   max-height: 80vh;
-  background: #1e1e1e;
   border: 1px solid #3d3d3d;
   border-radius: 12px;
   display: flex;
@@ -692,7 +690,7 @@ async function confirmDelete(id: string) {
 .form-input {
   width: 100%;
   padding: 8px 12px;
-  background: #2d2d2d;
+  background: var(--bg-hover);
   border: 1px solid #3d3d3d;
   border-radius: 6px;
   color: #fff;
@@ -708,7 +706,7 @@ async function confirmDelete(id: string) {
 .form-textarea {
   width: 100%;
   padding: 8px 12px;
-  background: #2d2d2d;
+  background: var(--bg-hover);
   border: 1px solid #3d3d3d;
   border-radius: 6px;
   color: #fff;
@@ -751,7 +749,7 @@ async function confirmDelete(id: string) {
   line-height: 1.5;
   margin-bottom: 16px;
   padding: 10px 12px;
-  background: #2d2d2d;
+  background: var(--bg-hover);
   border-radius: 6px;
 }
 
@@ -765,7 +763,6 @@ async function confirmDelete(id: string) {
 .detail-content {
   margin: 0;
   padding: 12px;
-  background: #161616;
   border: 1px solid #2d2d2d;
   border-radius: 6px;
   color: #c0c0c0;

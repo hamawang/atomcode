@@ -27,6 +27,7 @@ export interface IdeMessage {
   reasoning?: string
   streamingContent?: string
   streamingReasoning?: string
+  duration?: number
   context?: IdeContext
   created_at: string
 }
@@ -71,6 +72,11 @@ export const useIdeStore = defineStore('ide', () => {
   const conversations = ref<IdeConversation[]>(loadConversations())
   const currentConvId = ref<string | null>(null)
   const streaming = ref(false)
+  const showAiPanel = ref(false)
+
+  function toggleAiPanel() {
+    showAiPanel.value = !showAiPanel.value
+  }
 
   // ── Computed ──
   const currentConversation = computed(() =>
@@ -115,7 +121,9 @@ export const useIdeStore = defineStore('ide', () => {
       prompt += '。请根据该文件的上下文回答问题。'
     }
     if (ctx?.selection?.content) {
-      prompt += `\n\n用户选中了第 ${ctx.selection.startLine}-${ctx.selection.endLine} 行的代码。请优先针对选中代码进行操作。`
+      prompt += `\n\n用户选中了第 ${ctx.selection.startLine}-${ctx.selection.endLine} 行的代码，请针对以下选中代码进行操作：\n\`\`\`${ctx.fileLanguage || ''}\n${ctx.selection.content}\n\`\`\``
+    } else if (ctx?.fileContent) {
+      prompt += `\n\n当前文件内容：\n\`\`\`${ctx.fileLanguage || ''}\n${ctx.fileContent}\n\`\`\``
     }
     return prompt
   }
@@ -221,6 +229,7 @@ export const useIdeStore = defineStore('ide', () => {
     // 发起流式请求
     streaming.value = true
     const modelId = chatStore.selectedModelId
+    const streamStartTime = Date.now()
 
     abortFn = streamChat({
       message: content,
@@ -245,7 +254,9 @@ export const useIdeStore = defineStore('ide', () => {
         abortFn = null
         const last = conv.messages[conv.messages.length - 1]
         if (last && last.role === 'assistant') {
+          last.duration = Math.round(((Date.now() - streamStartTime) / 1000) * 10) / 10
           last.content = last.streamingContent || ''
+          last.reasoning = last.streamingReasoning || undefined
           last.streamingContent = undefined
           last.streamingReasoning = undefined
           if (!last.content) {
@@ -259,7 +270,9 @@ export const useIdeStore = defineStore('ide', () => {
         abortFn = null
         const last = conv.messages[conv.messages.length - 1]
         if (last && last.role === 'assistant') {
+          last.duration = Math.round(((Date.now() - streamStartTime) / 1000) * 10) / 10
           last.content = last.streamingContent || ''
+          last.reasoning = last.streamingReasoning || undefined
           last.streamingContent = undefined
           last.streamingReasoning = undefined
         }
@@ -291,6 +304,7 @@ export const useIdeStore = defineStore('ide', () => {
         const last = conv.messages[conv.messages.length - 1]
         if (last && last.role === 'assistant') {
           last.content = last.streamingContent || '(已中止)'
+          last.reasoning = last.streamingReasoning || undefined
           last.streamingContent = undefined
           last.streamingReasoning = undefined
         }
@@ -319,6 +333,8 @@ export const useIdeStore = defineStore('ide', () => {
     currentConversation,
     messages,
     streaming,
+    showAiPanel,
+    toggleAiPanel,
     setCodeEditor,
     createConversation,
     switchConversation,

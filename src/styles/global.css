@@ -10,13 +10,27 @@ html, body {
   height: 100%;
   width: 100%;
   font-family: var(--font-sans);
-  background: var(--bg-base);
+  background: var(--bg-panel);
   color: var(--text-primary);
   overflow: hidden;
   font-size: 13px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-default); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-tertiary); }
+
+button { font-family: var(--font-sans); }
+a { color: var(--accent-blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+#app {
+  height: 100%;
+  width: 100%;
 }
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }

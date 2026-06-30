@@ -218,11 +218,11 @@ function formatTime(iso: string) {
 }
 
 .task-item:hover {
-  background: #252525;
+  background: var(--bg-hover);
 }
 
 .task-item.active {
-  background: #2a2a2a;
+  background: var(--bg-hover);
 }
 
 .task-status {

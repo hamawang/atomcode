@@ -1,16 +1,19 @@
 /**
  * 定时任务调度器 Composable
  * 使用 setInterval 每 30 秒检查一次，到时间后触发执行
+ * 使用引用计数避免多个组件实例互相干扰
  */
 import { onMounted, onUnmounted } from 'vue'
 import { useAutomationStore, computeNextRun } from '@/stores/automation'
 import { useChatStore } from '@/stores/chat'
 
 let timer: ReturnType<typeof setInterval> | null = null
+let refCount = 0
 
 export function useScheduler() {
   const automationStore = useAutomationStore()
   const chatStore = useChatStore()
+  const runningTasks = new Set<string>()
 
   function checkAndRun() {
     const now = new Date()
@@ -18,6 +21,7 @@ export function useScheduler() {
 
     for (const task of tasks) {
       if (!task.nextRun) continue
+      if (runningTasks.has(task.id)) continue
 
       const nextRun = new Date(task.nextRun)
       if (now >= nextRun) {
@@ -27,8 +31,14 @@ export function useScheduler() {
   }
 
   async function executeTask(taskId: string) {
+    if (runningTasks.has(taskId)) return
+    runningTasks.add(taskId)
+
     const task = automationStore.tasks.find(t => t.id === taskId)
-    if (!task) return
+    if (!task) {
+      runningTasks.delete(taskId)
+      return
+    }
 
     const startTime = Date.now()
 
@@ -57,14 +67,16 @@ export function useScheduler() {
         duration,
         error: err.message || String(err),
       })
+    } finally {
+      // 更新下次执行时间
+      const nextRun = computeNextRun(task.cron)
+      automationStore.updateTask(taskId, { nextRun: nextRun || undefined })
+      runningTasks.delete(taskId)
     }
-
-    // 更新下次执行时间
-    const nextRun = computeNextRun(task.cron)
-    automationStore.updateTask(taskId, { nextRun: nextRun || undefined })
   }
 
   function start() {
+    refCount++
     if (timer) return
     // 立即检查一次
     checkAndRun()
@@ -73,7 +85,8 @@ export function useScheduler() {
   }
 
   function stop() {
-    if (timer) {
+    refCount = Math.max(0, refCount - 1)
+    if (refCount === 0 && timer) {
       clearInterval(timer)
       timer = null
     }

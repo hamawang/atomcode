@@ -86,7 +86,7 @@
           </svg>
           <div class="conn-info">
             <span class="conn-name">{{ conn.name }}</span>
-            <span class="conn-host">{{ conn.host }}</span>
+            <span class="conn-host">{{ conn.username }}@{{ conn.host }}<template v-if="conn.port !== 22">:{{ conn.port }}</template></span>
           </div>
         </div>
         <div v-if="connections.length === 0" class="conn-empty">暂无远程连接</div>
@@ -115,7 +115,6 @@ defineEmits<{
 .ssh-sidebar {
   width: 100%;
   min-width: 240px;
-  background: #000000;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
@@ -147,8 +146,8 @@ defineEmits<{
   font-weight: 400;
 }
 
-.nav-btn:hover { background: #1a1a1a; color: #ffffff; }
-.nav-btn.active { background: #1a1a1a; color: #ffffff; }
+.nav-btn:hover { background: var(--bg-hover); color: #ffffff; }
+.nav-btn.active { color: #ffffff; }
 
 .nav-icon { width: 16px; height: 16px; flex-shrink: 0; }
 
@@ -186,8 +185,8 @@ defineEmits<{
   transition: background 0.15s;
 }
 
-.conn-item:hover { background: #1a1a1a; }
-.conn-item.active { background: #252525; }
+.conn-item:hover { background: var(--bg-hover); }
+.conn-item.active { background: var(--bg-hover); }
 
 .conn-icon {
   width: 16px;

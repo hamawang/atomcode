@@ -262,7 +262,6 @@ function formatSize(bytes: number): string {
 .install-dialog {
   width: 560px;
   max-height: 85vh;
-  background: #1e1e1e;
   border: 1px solid #3d3d3d;
   border-radius: 12px;
   display: flex;
@@ -426,7 +425,6 @@ function formatSize(bytes: number): string {
 .example-code {
   margin: 0;
   padding: 12px;
-  background: #161616;
   border: 1px solid #2d2d2d;
   border-radius: 6px;
   color: #c0c0c0;
@@ -458,7 +456,7 @@ function formatSize(bytes: number): string {
   transition: all 0.15s;
 }
 
-.btn-secondary:hover { background: #2d2d2d; color: #fff; }
+.btn-secondary:hover { background: var(--bg-hover); color: #fff; }
 
 .btn-primary {
   padding: 7px 16px;

@@ -35,35 +35,76 @@
       <!-- 消息列表 -->
       <div v-else class="messages-list">
         <div
-          v-for="msg in displayMessages"
+          v-for="(msg, idx) in displayMessages"
           :key="msg.id"
-          class="message-row"
+          class="message-block"
           :class="msg.role"
         >
-          <div class="message-avatar">
-            <span v-if="msg.role === 'assistant'" class="avatar-ai">AI</span>
-            <span v-else class="avatar-user">我</span>
-          </div>
-          <div class="message-body">
-            <!-- 消息内容 -->
-            <div class="markdown-body" v-html="renderMarkdown(msg.content || msg.streamingContent || '')"></div>
-            <!-- 代码块操作按钮（AI 消息） -->
-            <div v-if="msg.role === 'assistant' && msg.content" class="msg-actions">
-              <button class="action-btn" @click="copyContent(msg.content)" title="复制">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                复制
-              </button>
-              <button class="action-btn" @click="applyCode(msg.content)" title="应用代码" v-if="hasCodeBlock(msg.content)">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-                应用
-              </button>
+          <!-- 思考过程（可折叠）— 仅当存在 reasoning 内容时显示 -->
+          <div
+            v-if="getReasoning(msg)"
+            class="reasoning-block"
+            :class="{ streaming: isReasoningStreaming(msg, idx) }"
+          >
+            <button class="reasoning-toggle" @click="toggleReasoning(msg.id)">
+              <svg
+                class="caret"
+                :class="{ open: isReasoningOpen(msg.id) }"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                width="12"
+                height="12"
+              >
+                <polyline points="9 18 15 12 9 6"/>
+              </svg>
+              <span class="reasoning-label">
+                {{ isReasoningStreaming(msg, idx) ? '思考中' : '已思考' }}
+              </span>
+              <span v-if="getDuration(msg)" class="reasoning-duration">
+                {{ getDuration(msg) }}s
+              </span>
+            </button>
+            <div v-show="isReasoningOpen(msg.id)" class="reasoning-content">
+              {{ getReasoning(msg) }}
             </div>
           </div>
-        </div>
-        <!-- 加载中 -->
-        <div v-if="store.streaming" class="message-row assistant">
-          <div class="message-avatar"><span class="avatar-ai">AI</span></div>
-          <div class="message-body"><div class="thinking-dots"><span></span><span></span><span></span></div></div>
+
+          <!-- 消息正文 -->
+          <div class="message-content">
+            <div
+              v-if="store.streaming && idx === displayMessages.length - 1 && msg.role === 'assistant' && !getContent(msg) && !getReasoning(msg)"
+              class="thinking-dots"
+            >
+              <span></span><span></span><span></span>
+            </div>
+            <div
+              v-else-if="getContent(msg)"
+              class="markdown-body"
+              v-html="renderMarkdown(getContent(msg))"
+            ></div>
+          </div>
+
+          <!-- 操作栏（默认隐藏，悬浮显示） -->
+          <div v-if="getContent(msg)" class="message-actions">
+            <button class="action-btn" @click="copyContent(getContent(msg)!)" title="复制">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>复制</span>
+            </button>
+            <button
+              v-if="msg.role === 'assistant' && hasCodeBlock(getContent(msg)!)"
+              class="action-btn"
+              @click="applyCode(getContent(msg)!)"
+              title="应用代码"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              <span>应用</span>
+            </button>
+            <span v-if="getDuration(msg)" class="action-elapsed">
+              耗时 {{ getDuration(msg) }}s
+            </span>
+          </div>
         </div>
       </div>
 
@@ -131,22 +172,17 @@
       <!-- 工具栏 -->
       <div class="input-toolbar">
         <div class="toolbar-left">
-          <button class="tool-btn" title="@提及">
-            <span class="tool-btn-text">@</span>
-          </button>
-          <button class="tool-btn" title="添加文件">
-            <span class="tool-btn-text">#</span>
-          </button>
-          <button class="tool-btn" title="添加图片">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <button class="toolbar-btn" title="添加">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
           </button>
         </div>
-
-        <div class="toolbar-center">
-          <!-- 模型选择器 -->
+        <div class="toolbar-right">
           <div class="model-selector" ref="modelSelectorRef">
             <button class="model-selector-btn" @click="showModelDropdown = !showModelDropdown">
-              {{ currentModelName }}
+              <span class="model-name">{{ currentModelName }}</span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="10" height="10"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
             <div v-if="showModelDropdown" class="model-dropdown">
@@ -157,16 +193,10 @@
                 :class="{ active: model.id === selectedModelId }"
                 @click="selectModel(model.id)"
               >
-                {{ model.name || model.id }}
+                <span class="model-label">{{ model.full_id || model.name || model.id }}</span>
               </div>
             </div>
           </div>
-        </div>
-
-        <div class="toolbar-right">
-          <button class="tool-btn sparkle-btn" title="快捷操作">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>
-          </button>
           <button
             v-if="!store.streaming"
             class="send-btn"
@@ -174,7 +204,7 @@
             @click="handleSend"
             title="发送"
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="16" height="16">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="12" y1="19" x2="12" y2="5"/>
               <polyline points="5 12 12 5 19 12"/>
             </svg>
@@ -189,20 +219,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick, watch, reactive } from 'vue'
 import { marked } from 'marked'
 import hljs from 'highlight.js'
-import { useIdeStore } from '@/stores/ide'
 import { useChatStore } from '@/stores/chat'
+import { useIdeStore } from '@/stores/ide'
 
 marked.setOptions({
-  highlight: (code, lang) => {
-    try {
-      return lang && hljs.getLanguage(lang)
-        ? hljs.highlight(code, { language: lang }).value
-        : hljs.highlightAuto(code).value
-    } catch { return code }
-  },
   breaks: true,
   gfm: true,
 })
@@ -214,6 +237,9 @@ const messagesEl = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLTextAreaElement | null>(null)
 const inputText = ref('')
 const showHistoryPanel = ref(false)
+
+// 思考块展开状态：key = msg.id, value = 是否展开
+const reasoningOpenMap = reactive<Record<string, boolean>>({})
 
 // ── 面板宽度拖拽 ──
 const MIN_WIDTH = 280
@@ -251,7 +277,7 @@ const modelSelectorRef = ref<HTMLElement | null>(null)
 
 const currentModelName = computed(() => {
   const model = chatStore.models.find(m => m.id === selectedModelId.value)
-  return model?.name || model?.id || selectedModelId.value
+  return model?.full_id || model?.name || model?.id || selectedModelId.value
 })
 
 function selectModel(id: string) {
@@ -336,6 +362,46 @@ const displayMessages = computed(() =>
   }))
 )
 
+// ── 消息显示辅助函数 ──
+interface DisplayMsg {
+  id: string
+  role: string
+  content: string
+  reasoning?: string
+  streamingContent?: string
+  streamingReasoning?: string
+  duration?: number
+}
+
+function getReasoning(msg: DisplayMsg): string {
+  return msg.reasoning || msg.streamingReasoning || ''
+}
+
+function getContent(msg: DisplayMsg): string {
+  return msg.content || msg.streamingContent || ''
+}
+
+function getDuration(msg: DisplayMsg): number | undefined {
+  return msg.duration
+}
+
+function isReasoningStreaming(msg: DisplayMsg, idx: number): boolean {
+  return !!(store.streaming && idx === displayMessages.value.length - 1 && msg.role === 'assistant' && msg.streamingReasoning)
+}
+
+function isReasoningOpen(id: string): boolean {
+  const msg = displayMessages.value.find(m => m.id === id)
+  if (!msg) return false
+  const idx = displayMessages.value.indexOf(msg)
+  if (isReasoningStreaming(msg, idx)) return true
+  if (reasoningOpenMap[id] === undefined) return false
+  return reasoningOpenMap[id]
+}
+
+function toggleReasoning(id: string) {
+  reasoningOpenMap[id] = !isReasoningOpen(id)
+}
+
 // ── 监听 ──
 watch(() => currentMessages.value.length, async () => {
   await nextTick()
@@ -368,10 +434,34 @@ function scrollToBottom() {
 
 function renderMarkdown(text: string): string {
   try {
-    return marked.parse(text) as string
+    const html = marked.parse(text, { async: false }) as string
+    return html.replace(
+      /<pre><code class="language-(\w*)">([\s\S]*?)<\/code><\/pre>/g,
+      (_match, lang, code) => {
+        const decoded = decodeHtml(code)
+        let highlighted: string
+        try {
+          highlighted = lang && hljs.getLanguage(lang)
+            ? hljs.highlight(decoded, { language: lang }).value
+            : hljs.highlightAuto(decoded).value
+        } catch {
+          highlighted = code
+        }
+        return `<pre><code class="hljs language-${lang}">${highlighted}</code></pre>`
+      }
+    )
   } catch {
     return text
   }
+}
+
+function decodeHtml(s: string): string {
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
 }
 
 function handleKeydown(e: KeyboardEvent) {
@@ -442,7 +532,6 @@ function applyCode(content: string) {
 
 <style scoped>
 .ai-chat-panel {
-  background: #1a1a1a;
   border-left: 1px solid #2a2a2a;
   display: flex;
   flex-direction: column;
@@ -500,7 +589,7 @@ function applyCode(content: string) {
 }
 
 .icon-btn:hover {
-  background: #2a2a2a;
+  background: var(--bg-hover);
   color: #ffffff;
 }
 
@@ -532,7 +621,7 @@ function applyCode(content: string) {
 .empty-icon-wrapper {
   width: 64px;
   height: 64px;
-  background: #2a2a2a;
+  background: var(--bg-hover);
   border-radius: 12px;
   display: flex;
   align-items: center;
@@ -560,72 +649,58 @@ function applyCode(content: string) {
 .messages-list {
   flex: 1;
   overflow-y: auto;
-  padding: 12px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 4px;
 }
 
-.message-row {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
+.message-block {
+  padding: 12px 0;
+  position: relative;
 }
 
-.message-row.user {
-  flex-direction: row-reverse;
+/* 消息正文 — 无头像、无气泡 */
+.message-content {
+  width: 100%;
+  line-height: 1.6;
+  font-size: 13px;
+  color: #e0e0e0;
+  text-align: left;
+  word-break: break-word;
 }
 
-.message-avatar {
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+/* 用户消息：单行气泡框，hover 展开 */
+.message-block.user .message-content {
+  display: inline-block;
+  max-width: 100%;
+  padding: 6px 10px;
+  background: rgba(110, 118, 129, 0.08);
+  border: 1px solid #3a3a3a;
+  border-radius: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: top;
+  cursor: text;
 }
 
-.avatar-ai {
-  width: 22px;
-  height: 22px;
-  border-radius: 4px;
-  background: #818CF8;
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.message-block.user:hover .message-content {
+  white-space: normal;
+  word-break: break-word;
+  overflow: visible;
+  background: rgba(110, 118, 129, 0.12);
+  border-color: #555;
 }
 
-.avatar-user {
-  width: 22px;
-  height: 22px;
-  border-radius: 4px;
-  background: #3a3a3a;
-  color: #ffffff;
-  font-size: 10px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.message-body {
-  max-width: 85%;
-  min-width: 0;
-}
-
-.message-row.user .message-body {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+.message-block.user:hover .message-content .markdown-body {
+  white-space: normal;
 }
 
 /* Markdown Body */
 .markdown-body {
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.6;
   color: #e0e0e0;
   word-break: break-word;
 }
@@ -633,19 +708,20 @@ function applyCode(content: string) {
 .markdown-body :deep(p) { margin: 0 0 8px 0; }
 .markdown-body :deep(p:last-child) { margin-bottom: 0; }
 .markdown-body :deep(pre) {
-  background: #0d1117;
+  border: 1px solid #2a2a2a;
   border-radius: 6px;
   padding: 10px 12px;
   overflow-x: auto;
   margin: 8px 0;
   font-size: 12px;
   line-height: 1.4;
+  background: #0d1117;
 }
 .markdown-body :deep(code) {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 .markdown-body :deep(:not(pre) > code) {
-  background: #2d2d2d;
+  background: var(--bg-hover);
   padding: 1px 5px;
   border-radius: 3px;
   font-size: 12px;
@@ -656,38 +732,117 @@ function applyCode(content: string) {
 .markdown-body :deep(.hljs-function) { color: #d2a8ff; }
 .markdown-body :deep(.hljs-number) { color: #79c0ff; }
 
-/* Message Actions */
-.msg-actions {
+/* 思考过程块 */
+.reasoning-block {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  background: rgba(110, 118, 129, 0.08);
+  border-left: 2px solid #6e7681;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.reasoning-block.streaming {
+  border-left-color: #818CF8;
+  background: rgba(129, 140, 248, 0.06);
+}
+
+.reasoning-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: none;
+  color: #8b949e;
+  cursor: pointer;
+  font-size: 12px;
+  font-family: var(--font-sans);
+  padding: 0;
+  transition: color 0.15s;
+}
+
+.reasoning-toggle:hover {
+  color: #c9d1d9;
+}
+
+.reasoning-block.streaming .reasoning-toggle {
+  color: #818CF8;
+}
+
+.caret {
+  transition: transform 0.15s;
+  flex-shrink: 0;
+}
+
+.caret.open {
+  transform: rotate(90deg);
+}
+
+.reasoning-label {
+  font-weight: 500;
+}
+
+.reasoning-duration {
+  color: #6e7681;
+  font-size: 11px;
+  margin-left: 4px;
+}
+
+.reasoning-content {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(110, 118, 129, 0.2);
+  color: #8b949e;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+}
+
+/* 操作栏 — 默认隐藏，悬浮显示 */
+.message-actions {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 10px;
   margin-top: 6px;
   opacity: 0;
   transition: opacity 0.15s;
+  pointer-events: none;
 }
 
-.message-row:hover .msg-actions {
+.message-block:hover .message-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .action-btn {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 2px 8px;
-  border: 1px solid #3a3a3a;
-  border-radius: 4px;
+  padding: 2px 6px;
+  border: none;
   background: transparent;
-  color: #999999;
+  color: #6e7681;
   font-size: 11px;
   cursor: pointer;
+  border-radius: 4px;
   transition: all 0.15s;
   font-family: var(--font-sans);
 }
 
 .action-btn:hover {
-  background: #2a2a2a;
-  color: #ffffff;
-  border-color: #555;
+  background: var(--bg-hover);
+  color: #c9d1d9;
+}
+
+.action-btn svg {
+  flex-shrink: 0;
+}
+
+.action-elapsed {
+  color: #6e7681;
+  font-size: 11px;
+  font-family: var(--font-sans);
 }
 
 /* Thinking Dots */
@@ -792,7 +947,7 @@ function applyCode(content: string) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
+  padding: 6px 12px;
   gap: 8px;
 }
 
@@ -800,45 +955,31 @@ function applyCode(content: string) {
 .toolbar-right {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 
-.toolbar-center {
-  flex: 1;
-  display: flex;
-  justify-content: center;
-}
-
-.tool-btn {
-  width: 28px;
-  height: 28px;
+.toolbar-btn {
+  width: 26px;
+  height: 26px;
   display: flex;
   align-items: center;
   justify-content: center;
   background: transparent;
   border: none;
-  color: #999999;
+  color: #808080;
   cursor: pointer;
   border-radius: 4px;
   transition: all 0.15s;
 }
 
-.tool-btn:hover {
-  background: #2a2a2a;
-  color: #ffffff;
+.toolbar-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #cccccc;
 }
 
-.tool-btn-text {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.sparkle-btn {
-  color: #FBBF24;
-}
-
-.sparkle-btn:hover {
-  color: #FCD34D;
+.toolbar-btn svg {
+  width: 14px;
+  height: 14px;
 }
 
 /* Model Selector */
@@ -849,8 +990,8 @@ function applyCode(content: string) {
 .model-selector-btn {
   display: flex;
   align-items: center;
-  gap: 3px;
-  height: 26px;
+  gap: 2px;
+  height: 22px;
   background: transparent;
   border: none;
   color: #cccccc;
@@ -865,6 +1006,13 @@ function applyCode(content: string) {
   color: #ffffff;
 }
 
+.model-selector-btn .model-name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .model-selector-btn svg {
   width: 10px;
   height: 10px;
@@ -877,61 +1025,77 @@ function applyCode(content: string) {
   left: 50%;
   transform: translateX(-50%);
   margin-bottom: 4px;
-  background: #2d2d2d;
+  background: var(--bg-hover);
   border: 1px solid #3a3a3a;
   border-radius: 6px;
-  padding: 4px 0;
-  min-width: 120px;
+  padding: 4px;
+  min-width: 180px;
+  max-width: 260px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
   z-index: 30;
 }
 
 .model-dropdown-item {
-  padding: 6px 14px;
-  font-size: 12px;
+  padding: 0 8px;
+  font-size: 11px;
   color: #cccccc;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.1s;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  border-radius: 4px;
 }
 
 .model-dropdown-item:hover {
-  background: #3a3a3a;
+  background: var(--bg-hover);
   color: #ffffff;
 }
 
 .model-dropdown-item.active {
-  color: #818CF8;
+  color: #ffffff;
+  background: #0078d4;
+}
+
+.model-dropdown-item .model-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: 0.2px;
 }
 
 /* Send Button */
 .send-btn {
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   display: flex;
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 6px;
-  background: #10b981;
-  color: #fff;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: #cccccc;
   cursor: pointer;
   transition: all 0.15s;
   flex-shrink: 0;
 }
 
 .send-btn:hover:not(:disabled) {
-  background: #059669;
+  background: var(--bg-hover);
+  color: #ffffff;
 }
 
 .send-btn:disabled {
-  opacity: 0.4;
+  opacity: 0.35;
   cursor: not-allowed;
 }
 
 .send-btn svg {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
 }
 
 .abort-btn {
@@ -976,7 +1140,6 @@ function applyCode(content: string) {
 .history-panel {
   width: 100%;
   max-height: calc(100% - 48px);
-  background: #1e1e1e;
   border: 1px solid #3a3a3a;
   border-radius: 8px;
   display: flex;
@@ -1031,7 +1194,7 @@ function applyCode(content: string) {
 }
 
 .history-panel-item:hover {
-  background: #2a2a2a;
+  background: var(--bg-hover);
 }
 
 .history-panel-item.active {

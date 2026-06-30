@@ -11,7 +11,7 @@
     </div>
 
     <!-- AI 聊天面板 -->
-    <AiChatPanel v-if="showAiPanel" @close="showAiPanel = false" />
+    <AiChatPanel v-if="ideStore.showAiPanel" @close="ideStore.showAiPanel = false" />
 
     <!-- Diff 预览弹窗 -->
     <DiffPreview
@@ -21,16 +21,6 @@
       @apply="handleApplyCode"
       @cancel="showDiff = false"
     />
-
-    <!-- AI 面板切换按钮 -->
-    <button
-      class="ai-toggle-btn"
-      :class="{ active: showAiPanel }"
-      @click="showAiPanel = !showAiPanel"
-      :title="showAiPanel ? '关闭 AI 面板 (Ctrl+Shift+A)' : '打开 AI 面板 (Ctrl+Shift+A)'"
-    >
-      AI
-    </button>
   </div>
 </template>
 
@@ -47,9 +37,6 @@ const ideStore = useIdeStore()
 const fileExplorerRef = ref<InstanceType<typeof FileExplorer> | null>(null)
 const codeEditorRef = ref<InstanceType<typeof CodeEditor> | null>(null)
 
-// ── AI 面板状态 ──
-const showAiPanel = ref(false)
-
 // ── Diff 预览状态 ──
 const showDiff = ref(false)
 const diffOriginal = ref('')
@@ -64,7 +51,7 @@ function handleFileSelect(path: string, name: string) {
 function handleAiAction(e: Event) {
   const { prompt, selection } = (e as CustomEvent).detail
   if (prompt && selection) {
-    showAiPanel.value = true
+    ideStore.showAiPanel = true
     ideStore.sendQuickAction(prompt, selection)
   }
 }
@@ -90,7 +77,7 @@ function handleAddFileContext(e: Event) {
   if (!content) return
 
   // 打开 AI 面板
-  showAiPanel.value = true
+  ideStore.showAiPanel = true
 
   // 将文件添加为输入框的上下文标签（不立即发送）
   window.dispatchEvent(new CustomEvent('ide:add-pending-context', {
@@ -107,7 +94,7 @@ function handleAddFileContext(e: Event) {
 function handleKeydown(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'A') {
     e.preventDefault()
-    showAiPanel.value = !showAiPanel.value
+    ideStore.toggleAiPanel()
   }
 }
 
@@ -140,13 +127,11 @@ onUnmounted(() => {
   display: flex;
   flex: 1;
   overflow: hidden;
-  background: #111111;
   position: relative;
 }
 
 .ide-sidebar {
   width: 240px;
-  background: #000000;
   border-right: 1px solid #1a1a1a;
   display: flex;
   flex-direction: column;
@@ -158,42 +143,5 @@ onUnmounted(() => {
   flex: 1;
   display: flex;
   overflow: hidden;
-  background: #1e1e1e;
-}
-
-/* AI 面板切换按钮 */
-.ai-toggle-btn {
-  position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 24px;
-  height: 48px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #2a2a2a;
-  border: 1px solid #3a3a3a;
-  border-right: none;
-  border-radius: 6px 0 0 6px;
-  color: #888888;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  z-index: 10;
-}
-
-.ai-toggle-btn:hover {
-  background: #3a3a3a;
-  color: #ffffff;
-  width: 28px;
-}
-
-.ai-toggle-btn.active {
-  background: var(--accent-blue, #0078d4);
-  color: #ffffff;
-  border-color: var(--accent-blue, #0078d4);
 }
 </style>

@@ -19,6 +19,8 @@ export interface ChatMessage extends Message {
   streamingContent?: string
   /** 流式输出时的推理内容 */
   streamingReasoning?: string
+  /** 流式耗时（秒，保留1位小数） */
+  duration?: number
 }
 
 export const useChatStore = defineStore('chat', () => {
@@ -119,7 +121,6 @@ export const useChatStore = defineStore('chat', () => {
   async function sendMessage(content: string, skillIds: string[] = []) {
     if (streaming.value || !content.trim()) return
 
-    const appStore = useAppStore()
     if (!appStore.backendPort) return
 
     // 获取技能上下文
@@ -163,43 +164,54 @@ export const useChatStore = defineStore('chat', () => {
     streaming.value = true
     const modelId = selectedModelId.value
     const enableThinking = selectedModel.value?.supports_thinking ?? false
+    const streamStartTime = Date.now()
+
+    // 快照：流式过程中用户可能切换会话，必须用固定引用避免写入错误会话
+    const targetConvId = currentConversationId.value!
+    const targetMsg = assistantMsg
 
     abortFn = streamChat({
       message: skillContext ? `${skillContext}\n\n${content}` : content,
-      conversationId: currentConversationId.value!,
+      conversationId: targetConvId,
       modelId,
       enableThinking,
       onContent: (token) => {
-        const last = messages.value[messages.value.length - 1]
-        if (last && last.role === 'assistant') {
-          last.streamingContent = (last.streamingContent || '') + token
-        }
+        targetMsg.streamingContent = (targetMsg.streamingContent || '') + token
       },
       onReasoning: (token) => {
-        const last = messages.value[messages.value.length - 1]
-        if (last && last.role === 'assistant') {
-          last.streamingReasoning = (last.streamingReasoning || '') + token
-        }
+        targetMsg.streamingReasoning = (targetMsg.streamingReasoning || '') + token
       },
       onError: (err) => {
         streaming.value = false
         abortFn = null
-        const last = messages.value[messages.value.length - 1]
-        if (last && last.role === 'assistant') {
-          last.content = last.streamingContent || ''
-          last.streamingContent = undefined
-          last.streamingReasoning = undefined
-          if (!last.content) {
-            last.content = `错误: ${err}`
-          }
+        targetMsg.duration = Math.round(((Date.now() - streamStartTime) / 1000) * 10) / 10
+        targetMsg.content = targetMsg.streamingContent || ''
+        targetMsg.reasoning = targetMsg.streamingReasoning || undefined
+        targetMsg.streamingContent = undefined
+        targetMsg.streamingReasoning = undefined
+        if (!targetMsg.content) {
+          targetMsg.content = `错误: ${err}`
         }
       },
       onDone: async () => {
         streaming.value = false
         abortFn = null
-        // 重新加载消息以获取持久化后的真实数据（包含真实ID、reasoning等）
-        await loadMessages(currentConversationId.value!)
-        // 刷新会话列表 (当前会话的 updated_at 已更新)
+        targetMsg.duration = Math.round(((Date.now() - streamStartTime) / 1000) * 10) / 10
+        // 迁移 reasoning 作为兜底（loadMessages 失败时仍可显示）
+        targetMsg.reasoning = targetMsg.streamingReasoning || undefined
+        targetMsg.streamingContent = undefined
+        targetMsg.streamingReasoning = undefined
+        // 仅当用户仍在该会话时才重新加载，避免覆盖已切换到的会话
+        if (currentConversationId.value === targetConvId) {
+          // 先保留流式内容作为兜底，loadMessages 失败时不至于丢失
+          const fallback = [...messages.value]
+          try {
+            await loadMessages(targetConvId)
+          } catch {
+            // 加载失败时保留现有消息（含流式内容），不清空
+            messages.value = fallback
+          }
+        }
         fetchConversations()
       },
     })
@@ -223,6 +235,7 @@ export const useChatStore = defineStore('chat', () => {
       const last = messages.value[messages.value.length - 1]
       if (last && last.role === 'assistant') {
         last.content = last.streamingContent || '(已中止)'
+        last.reasoning = last.streamingReasoning || undefined
         last.streamingContent = undefined
         last.streamingReasoning = undefined
       }

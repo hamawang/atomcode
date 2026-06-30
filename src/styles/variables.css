@@ -1,7 +1,8 @@
 :root {
   --bg-base: #1e1e1e;
-  --bg-surface: #252526;
-  --bg-elevated: #2d2d30;
+  --bg-panel: #1e1e1e;
+  --bg-surface: #1e1e1e;
+  --bg-elevated: #1e1e1e;
   --bg-hover: #3e3e42;
   --bg-active: #094771;
   --border-default: #3e3e42;

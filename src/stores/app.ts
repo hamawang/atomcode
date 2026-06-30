@@ -27,6 +27,17 @@ export const useAppStore = defineStore('app', () => {
         setBackendStatus('error')
       }
     })
+
+    // 兜底：主动查询后端端口，防止 IPC 事件在监听器注册前已发出导致竞态
+    window.electronAPI.getBackendPort?.().then((port: number) => {
+      if (port && backendPort.value === 0) {
+        console.log('[appStore] getBackendPort fallback:', port)
+        backendPort.value = port
+        if (backendStatus.value === 'starting') {
+          setBackendStatus('ready', port)
+        }
+      }
+    }).catch(() => {})
   }
 
   return { currentMode, backendStatus, backendPort, setMode, setBackendStatus }

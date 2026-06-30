@@ -25,7 +25,6 @@
                 :streaming="chatStore.streaming"
                 :models="chatStore.models"
                 :selected-model-id="chatStore.selectedModelId"
-                :selected-model="chatStore.selectedModel"
                 :current-workspace="chatStore.currentWorkspace"
                 @send="handleSend"
                 @abort="chatStore.abortStream()"
@@ -33,17 +32,6 @@
                 @open-workspace="handleOpenWorkspaceDropdown"
                 @add-workspace="handleAddWorkspace"
               />
-            </div>
-            <div class="backend-hint" :class="backendStatus">
-              <template v-if="backendStatus === 'starting'">
-                <span class="spinner"></span> Python 后端启动中...
-              </template>
-              <template v-else-if="backendStatus === 'ready'">
-                <span class="dot green"></span> 后端就绪
-              </template>
-              <template v-else>
-                <span class="dot red"></span> 后端启动失败
-              </template>
             </div>
           </div>
         </div>
@@ -59,7 +47,6 @@
               :streaming="chatStore.streaming"
               :models="chatStore.models"
               :selected-model-id="chatStore.selectedModelId"
-              :selected-model="chatStore.selectedModel"
               :current-workspace="chatStore.currentWorkspace"
               @send="handleSend"
               @abort="chatStore.abortStream()"
@@ -112,7 +99,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { useChatStore } from '@/stores/chat'
 import { useScheduler } from '@/composables/useScheduler'
@@ -126,7 +113,6 @@ import TasksPage from '@/components/work/pages/TasksPage.vue'
 const appStore = useAppStore()
 const chatStore = useChatStore()
 
-const backendStatus = computed(() => appStore.backendStatus)
 const activePage = ref<string>('home')
 const showWorkspaceMenu = ref(false)
 
@@ -217,7 +203,6 @@ async function handleAddWorkspace() {
   display: flex;
   flex: 1;
   overflow: hidden;
-  background: #111111;
   position: relative;
 }
 
@@ -257,41 +242,6 @@ async function handleAddWorkspace() {
   width: 100%;
 }
 
-.backend-hint {
-  margin-top: 16px;
-  font-size: 12px;
-  color: var(--text-tertiary);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.backend-hint.ready { color: var(--accent-green); }
-.backend-hint.error { color: var(--accent-red); }
-
-.dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  display: inline-block;
-}
-
-.dot.green { background: var(--accent-green); }
-.dot.red { background: var(--accent-red); }
-
-.spinner {
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--bg-elevated);
-  border-top-color: var(--accent-blue);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
 .chat-input-container {
   width: 100%;
   max-width: 760px;
@@ -303,7 +253,6 @@ async function handleAddWorkspace() {
   position: absolute;
   bottom: 80px;
   left: 244px;
-  background: var(--bg-elevated);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);

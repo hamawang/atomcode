@@ -149,7 +149,6 @@ function cancelEdit() {
 <style scoped>
 .work-sidebar {
   width: 240px;
-  background: #000000;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
@@ -181,8 +180,8 @@ function cancelEdit() {
   font-weight: 400;
 }
 
-.nav-btn:hover { background: #1a1a1a; color: #ffffff; }
-.nav-btn.active { background: #1a1a1a; color: #ffffff; }
+.nav-btn:hover { background: var(--bg-hover); color: #ffffff; }
+.nav-btn.active { color: #ffffff; }
 
 .nav-icon { width: 16px; height: 16px; flex-shrink: 0; }
 
@@ -220,8 +219,8 @@ function cancelEdit() {
   transition: background 0.15s;
 }
 
-.conv-item:hover { background: #1a1a1a; }
-.conv-item.active { background: #252525; }
+.conv-item:hover { background: var(--bg-hover); }
+.conv-item.active { background: var(--bg-hover); }
 
 .conv-icon {
   width: 16px;
@@ -248,7 +247,7 @@ function cancelEdit() {
 .conv-title-input {
   width: 100%;
   border: 1px solid #58a6ff;
-  background: #2d2d2d;
+  background: var(--bg-hover);
   color: #fff;
   font-size: 13px;
   padding: 2px 6px;

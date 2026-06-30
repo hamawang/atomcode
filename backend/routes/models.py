@@ -16,6 +16,8 @@ async def list_models():
         {
             "id": m["id"],
             "name": m["name"],
+            "full_id": m.get("full_id"),
+            "provider": m.get("provider"),
             "supports_thinking": m["supports_thinking"],
         }
         for m in models

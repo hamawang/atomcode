@@ -45,7 +45,6 @@ const iconMap: Record<ToastType, string> = {
   max-width: 420px;
   padding: 10px 14px;
   border-radius: 8px;
-  background: #1e1e1e;
   border: 1px solid #3d3d3d;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
   display: flex;

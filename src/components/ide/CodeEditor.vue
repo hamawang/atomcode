@@ -48,9 +48,9 @@
     </div>
 
     <div class="editor-wrapper">
-      <div ref="editorContainer" class="editor-container"></div>
+      <div ref="editorContainer" class="editor-container" v-show="tabs.length > 0"></div>
       <div v-if="tabs.length === 0" class="editor-empty">
-        <span class="empty-text">打开文件夹以浏览项目文件</span>
+
       </div>
     </div>
   </div>
@@ -67,6 +67,11 @@ interface EditorTab {
   content: string
   model: monaco.editor.ITextModel
   dirty: boolean
+}
+
+// markRaw 包装 model，避免 Vue 响应式系统处理 Monaco 模型（影响性能）
+function createTab(path: string, name: string, language: string, content: string, model: monaco.editor.ITextModel): EditorTab {
+  return { path, name, language, content, model: markRaw(model), dirty: false }
 }
 
 const editorContainer = ref<HTMLElement | null>(null)
@@ -136,7 +141,7 @@ async function openFile(path: string, name: string) {
     const uri = monaco.Uri.file(path)
     const model = monaco.editor.createModel(content, language, uri)
 
-    const tab: EditorTab = markRaw({ path, name, language, content, model, dirty: false })
+    const tab: EditorTab = createTab(path, name, language, content, model)
     tabs.value.push(tab)
 
     model.onDidChangeContent(() => {
@@ -220,12 +225,13 @@ function handleTabAction(action: string) {
       const toClose = tabs.value.slice(idx + 1)
       for (const t of toClose) t.model.dispose()
       tabs.value.splice(idx + 1)
-      if (activeTab.value === target.path) {
-        // 当前标签没被关闭，无需切换
-      } else if (tabs.value.length > 0) {
-        switchTab(tabs.value[Math.min(idx, tabs.value.length - 1)].path)
-      } else {
-        activeTab.value = ''
+      // 仅当活动标签被关闭时才切换
+      if (!tabs.value.find(t => t.path === activeTab.value)) {
+        if (tabs.value.length > 0) {
+          switchTab(tabs.value[Math.min(idx, tabs.value.length - 1)].path)
+        } else {
+          activeTab.value = ''
+        }
       }
       break
     }
@@ -235,12 +241,13 @@ function handleTabAction(action: string) {
       const toClose = tabs.value.slice(0, idx)
       for (const t of toClose) t.model.dispose()
       tabs.value.splice(0, idx)
-      if (activeTab.value === target.path) {
-        // 当前标签没被关闭
-      } else if (tabs.value.length > 0) {
-        switchTab(tabs.value[0].path)
-      } else {
-        activeTab.value = ''
+      // 仅当活动标签被关闭时才切换
+      if (!tabs.value.find(t => t.path === activeTab.value)) {
+        if (tabs.value.length > 0) {
+          switchTab(tabs.value[0].path)
+        } else {
+          activeTab.value = ''
+        }
       }
       break
     }
@@ -415,19 +422,23 @@ defineExpose({ openFile, getActiveFile, getSelection, applyCodeChange })
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #1e1e1e;
 }
 
 .editor-tabs {
   height: 32px;
   display: flex;
   align-items: flex-end;
-  background: #252526;
   border-bottom: 1px solid #1a1a1a;
   padding: 0 4px;
   gap: 1px;
   flex-shrink: 0;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.editor-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .editor-tab {
@@ -451,12 +462,11 @@ defineExpose({ openFile, getActiveFile, getSelection, applyCodeChange })
 
 .editor-tab:hover {
   color: #cccccc;
-  background: #2d2d30;
+  background: var(--bg-hover);
 }
 
 .editor-tab.active {
   color: #ffffff;
-  background: #1e1e1e;
   border-color: #1a1a1a;
   margin-bottom: -1px;
   padding-bottom: 1px;
@@ -522,7 +532,6 @@ defineExpose({ openFile, getActiveFile, getSelection, applyCodeChange })
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #1e1e1e;
   pointer-events: none;
   z-index: 1;
 }
@@ -537,7 +546,6 @@ defineExpose({ openFile, getActiveFile, getSelection, applyCodeChange })
 .tab-context-menu {
   position: fixed;
   z-index: 1000;
-  background: #252526;
   border: 1px solid #3a3a3a;
   border-radius: 6px;
   padding: 4px 0;
@@ -570,7 +578,7 @@ defineExpose({ openFile, getActiveFile, getSelection, applyCodeChange })
 
 .context-menu-separator {
   height: 1px;
-  background: #3a3a3a;
+  background: var(--bg-hover);
   margin: 4px 0;
 }
 </style>

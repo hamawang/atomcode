@@ -48,53 +48,22 @@
               <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
             </svg>
           </button>
-          <!-- 技能选择器 -->
-          <div class="skill-selector-wrap" @click.stop="showSkillMenu = !showSkillMenu">
-            <button class="toolbar-btn skill-btn" :class="{ active: selectedSkillIds.length > 0 }" title="技能">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
-                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
-              </svg>
-              <span v-if="selectedSkillIds.length > 0" class="skill-count">{{ selectedSkillIds.length }}</span>
-            </button>
-            <div v-if="showSkillMenu" class="skill-menu">
-              <div v-if="enabledSkills.length === 0" class="skill-menu-empty">暂无已启用的技能</div>
-              <label
-                v-for="skill in enabledSkills"
-                :key="skill.id"
-                class="skill-menu-item"
-                :class="{ active: selectedSkillIds.includes(skill.id) }"
-              >
-                <input
-                  type="checkbox"
-                  :checked="selectedSkillIds.includes(skill.id)"
-                  @change="toggleSkill(skill.id)"
-                />
-                <span class="skill-menu-icon">{{ skill.icon }}</span>
-                <span class="skill-menu-name">{{ skill.name }}</span>
-              </label>
-            </div>
-          </div>
         </div>
         <div class="toolbar-right">
           <div class="model-selector-wrap" @click.stop="showModelMenu = !showModelMenu">
-            <button class="toolbar-btn model-btn" :class="{ empty: !selectedModel }">
-              <span class="model-name">{{ selectedModel?.name || '选择模型' }}</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            <button class="model-btn">
+              <span class="model-name">{{ currentModelName }}</span>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
             <div v-if="showModelMenu" class="model-menu">
               <div
                 v-for="model in models"
                 :key="model.id"
                 class="model-menu-item"
-                :class="{ active: model.id === selectedModelId }"
+                :class="{ active: model.id === currentModelId }"
                 @click="selectModel(model.id)"
               >
-                <div class="model-info">
-                  <div class="model-info-name">{{ model.name }}</div>
-                  <div class="model-info-id">{{ model.id }}</div>
-                </div>
-                <span v-if="model.supports_thinking" class="model-tag thinking">Thinking</span>
+                <span class="model-menu-label">{{ model.full_id || model.name }}</span>
               </div>
             </div>
           </div>
@@ -142,7 +111,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed } from 'vue'
 import type { ModelConfig, Workspace } from '@/api/client'
 import { useSkillStore } from '@/stores/skills'
 
@@ -150,7 +119,6 @@ const props = defineProps<{
   streaming: boolean
   models: ModelConfig[]
   selectedModelId: string
-  selectedModel: ModelConfig | undefined
   currentWorkspace: Workspace | null
 }>()
 
@@ -165,9 +133,22 @@ const emit = defineEmits<{
 const skillStore = useSkillStore()
 const inputText = ref('')
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
-const showModelMenu = ref(false)
-const showSkillMenu = ref(false)
 const selectedSkillIds = ref<string[]>([])
+
+// ── 模型选择器 ──
+const showModelMenu = ref(false)
+
+const currentModelId = computed(() => props.selectedModelId)
+
+const currentModelName = computed(() => {
+  const model = props.models.find(m => m.id === props.selectedModelId)
+  return model?.full_id || model?.name || '选择模型'
+})
+
+function selectModel(id: string) {
+  emit('update:selectedModelId', id)
+  showModelMenu.value = false
+}
 
 // ── @ 技能触发 ──
 const showAtMenu = ref(false)
@@ -253,19 +234,8 @@ function pickAtSkill(skill: { id: string; name: string }) {
   })
 }
 
-const enabledSkills = computed(() => skillStore.enabledSkills)
-
 function getSkillName(id: string): string {
   return skillStore.skills.find(s => s.id === id)?.name || id
-}
-
-function toggleSkill(id: string) {
-  const idx = selectedSkillIds.value.indexOf(id)
-  if (idx === -1) {
-    selectedSkillIds.value.push(id)
-  } else {
-    selectedSkillIds.value.splice(idx, 1)
-  }
 }
 
 function removeSkill(id: string) {
@@ -321,24 +291,6 @@ function autoResize() {
   }
 }
 
-function selectModel(id: string) {
-  emit('update:selectedModelId', id)
-  showModelMenu.value = false
-}
-
-function handleClickOutside(e: MouseEvent) {
-  if (showModelMenu.value) {
-    showModelMenu.value = false
-  }
-}
-
-onMounted(() => {
-  document.addEventListener('click', handleClickOutside)
-})
-
-onUnmounted(() => {
-  document.removeEventListener('click', handleClickOutside)
-})
 </script>
 
 <style scoped>
@@ -347,7 +299,6 @@ onUnmounted(() => {
 }
 
 .input-card {
-  background: #1a1a1a;
   border: 1px solid #2a2a2a;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   padding: 10px 12px 6px;
@@ -392,7 +343,6 @@ onUnmounted(() => {
   bottom: 100%;
   left: 0;
   margin-bottom: 4px;
-  background: #1a1a1a;
   border: 1px solid #2a2a2a;
   border-radius: var(--radius-md);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
@@ -471,6 +421,91 @@ onUnmounted(() => {
   gap: 2px;
 }
 
+/* 模型选择器 */
+.model-selector-wrap {
+  position: relative;
+}
+
+.model-btn {
+  height: 22px;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 11px;
+  font-family: var(--font-sans);
+  white-space: nowrap;
+  border-radius: 4px;
+  transition: all 0.15s;
+}
+
+.model-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.model-btn .model-name {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-btn .chevron {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+
+.model-menu {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  margin-bottom: 4px;
+  border: 1px solid #2a2a2a;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  min-width: 180px;
+  max-width: 260px;
+  padding: 4px;
+  z-index: 100;
+}
+
+.model-menu-item {
+  height: 28px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-secondary);
+  transition: all 0.1s;
+}
+
+.model-menu-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.model-menu-item.active {
+  color: #ffffff;
+  background: rgba(97, 92, 237, 0.15);
+}
+
+.model-menu-item .model-menu-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .toolbar-btn {
   height: 24px;
   padding: 0 6px;
@@ -497,11 +532,6 @@ onUnmounted(() => {
   height: 15px;
 }
 
-.toolbar-btn.model-btn svg.chevron {
-  width: 11px;
-  height: 11px;
-}
-
 .toolbar-divider {
   width: 1px;
   height: 14px;
@@ -525,117 +555,6 @@ onUnmounted(() => {
 .toolbar-label svg {
   width: 13px;
   height: 13px;
-}
-
-.model-selector-wrap {
-  position: relative;
-}
-
-.model-btn {
-  max-width: 180px;
-}
-
-.model-btn .model-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 150px;
-  display: inline-block;
-}
-
-.model-btn.empty .model-name {
-  color: var(--text-tertiary);
-}
-
-.model-btn svg:last-child {
-  width: 11px;
-  height: 11px;
-  flex-shrink: 0;
-}
-
-.model-menu {
-  position: absolute;
-  bottom: 100%;
-  right: 0;
-  margin-bottom: 6px;
-  background: #1a1a1a;
-  border: 1px solid #2a2a2a;
-  border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgba(0,0,0,0.6);
-  min-width: 240px;
-  max-width: 320px;
-  padding: 4px;
-  z-index: 100;
-}
-
-.model-menu-item {
-  min-height: 32px;
-  padding: 6px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  font-size: 13px;
-  color: var(--text-secondary);
-  transition: all var(--transition-fast);
-}
-
-.model-menu-item:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.model-menu-item.active {
-  color: #ffffff;
-  background: var(--bg-active);
-}
-
-.model-info {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
-
-.model-info-name {
-  font-size: 13px;
-  color: inherit;
-  line-height: 1.3;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.model-info-id {
-  font-size: 10px;
-  color: var(--text-tertiary);
-  line-height: 1.2;
-  margin-top: 1px;
-  font-family: var(--font-mono);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.model-menu-item.active .model-info-id {
-  color: rgba(255, 255, 255, 0.6);
-}
-
-.model-tag {
-  font-size: 9px;
-  padding: 2px 6px;
-  border-radius: 3px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  flex-shrink: 0;
-  text-transform: uppercase;
-}
-
-.model-tag.thinking {
-  background: rgba(139, 92, 246, 0.15);
-  color: #A78BFA;
 }
 
 .send-btn {
@@ -693,7 +612,6 @@ onUnmounted(() => {
 }
 
 .workspace-bar {
-  background: #151515;
   border: 1px solid #2a2a2a;
   border-top: none;
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
@@ -771,95 +689,4 @@ onUnmounted(() => {
 
 .skill-tag-remove:hover { opacity: 1; }
 
-/* Skill Selector */
-.skill-selector-wrap {
-  position: relative;
-}
-
-.skill-btn {
-  position: relative;
-}
-
-.skill-btn.active {
-  color: #818CF8;
-}
-
-.skill-count {
-  position: absolute;
-  top: -4px;
-  right: -6px;
-  background: #818CF8;
-  color: #fff;
-  font-size: 9px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 600;
-}
-
-.skill-menu {
-  position: absolute;
-  bottom: 100%;
-  left: 0;
-  margin-bottom: 6px;
-  background: #1a1a1a;
-  border: 1px solid #2a2a2a;
-  border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgba(0,0,0,0.6);
-  min-width: 200px;
-  max-height: 240px;
-  overflow-y: auto;
-  padding: 4px;
-  z-index: 100;
-}
-
-.skill-menu-empty {
-  padding: 12px;
-  text-align: center;
-  color: #606060;
-  font-size: 12px;
-}
-
-.skill-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  font-size: 13px;
-  color: var(--text-secondary);
-  transition: all var(--transition-fast);
-}
-
-.skill-menu-item:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.skill-menu-item.active {
-  color: #818CF8;
-  background: rgba(99, 102, 241, 0.1);
-}
-
-.skill-menu-item input[type="checkbox"] {
-  width: 14px;
-  height: 14px;
-  accent-color: #818CF8;
-  flex-shrink: 0;
-}
-
-.skill-menu-icon {
-  font-size: 16px;
-  flex-shrink: 0;
-}
-
-.skill-menu-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 </style>

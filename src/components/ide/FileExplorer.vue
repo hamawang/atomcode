@@ -2,9 +2,17 @@
   <div class="file-explorer">
     <div class="explorer-header">
       <h3>资源管理器</h3>
-      <button class="icon-btn" title="打开文件夹" @click="openFolder">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-      </button>
+      <div class="header-actions">
+        <button class="icon-btn" title="AI 助手" :class="{ active: ideStore.showAiPanel }" @click="ideStore.toggleAiPanel">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2l1.9 5.6L19.5 9.5l-5.6 1.9L12 17l-1.9-5.6L4.5 9.5l5.6-1.9z"/>
+            <path d="M19 14l.7 2.1L22 17l-2.3.9L19 20l-.7-2.1L16 17l2.3-.9z"/>
+          </svg>
+        </button>
+        <button class="icon-btn" title="打开文件夹" @click="openFolder">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        </button>
+      </div>
     </div>
 
     <!-- 根目录名 -->
@@ -50,6 +58,9 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, h, defineComponent, onMounted, onUnmounted } from 'vue'
+import { useIdeStore } from '@/stores/ide'
+
+const ideStore = useIdeStore()
 
 const emit = defineEmits<{
   'file-select': [path: string, name: string]
@@ -330,7 +341,6 @@ const TreeNode = defineComponent({
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #000000;
   font-family: var(--font-sans);
 }
 
@@ -352,6 +362,12 @@ const TreeNode = defineComponent({
   font-weight: 600;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .icon-btn {
   width: 22px;
   height: 22px;
@@ -367,8 +383,11 @@ const TreeNode = defineComponent({
 }
 
 .icon-btn:hover {
-  background: #1a1a1a;
   color: #ffffff;
+}
+
+.icon-btn.active {
+  color: #818CF8;
 }
 
 .icon-btn svg {
@@ -392,7 +411,7 @@ const TreeNode = defineComponent({
 
 .root-label:hover {
   color: #ffffff;
-  background: #1a1a1a;
+  background: var(--bg-hover);
 }
 
 .root-label svg {
@@ -426,7 +445,7 @@ const TreeNode = defineComponent({
 }
 
 :deep(.tree-item:hover) {
-  background: #1a1a1a;
+  background: var(--bg-hover);
   color: #ffffff;
 }
 
@@ -467,7 +486,6 @@ const TreeNode = defineComponent({
 .file-context-menu {
   position: fixed;
   z-index: 1000;
-  background: #252526;
   border: 1px solid #3a3a3a;
   border-radius: 6px;
   padding: 4px 0;

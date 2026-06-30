@@ -54,6 +54,7 @@ let modifiedModel: monaco.editor.ITextModel | null = null
 
 watch(() => props.visible, async (visible) => {
   if (visible) {
+    activeBlockIdx.value = 0
     await nextTick()
     initDiffEditor()
   } else {
@@ -144,7 +145,6 @@ onUnmounted(() => {
   width: 90vw;
   max-width: 1200px;
   height: 80vh;
-  background: #1e1e1e;
   border: 1px solid #3a3a3a;
   border-radius: 8px;
   display: flex;
@@ -189,7 +189,6 @@ onUnmounted(() => {
 
 .block-selector select {
   height: 24px;
-  background: #252526;
   border: 1px solid #3a3a3a;
   border-radius: 4px;
   color: var(--text-primary);
