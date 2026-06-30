@@ -102,7 +102,7 @@ node --version
 cd examples/remote-ecosystem
 
 # 安装所有依赖
-pip install -r qwen-integration/requirements.txt
+pip install -r requirements.txt
 
 # 步骤 1：配置环境变量
 cp .env.example .env
@@ -116,10 +116,10 @@ python3 phone-bridge/phone_bridge.py &
 
 # 步骤 4：配置公网映射（选一种）
 # 方案 A：Cloudflare Tunnel（推荐）
-bash security/cloudflare-tunnel.sh --setup --domain your.domain.com
+bash security/cloudflare-tunnel.sh your.domain.com
 
 # 方案 B：frp 自建
-# docker compose -f docker/docker-compose.yml up -d frps
+# docker compose -f docker/docker-compose.yml --profile frp up -d
 # bash security/frp/setup-client.sh
 ```
 
@@ -479,3 +479,4 @@ echo "下一步: 配置 Cloudflare Access 添加安全认证"
 echo "   → Cloudflare Dashboard > Zero Trust > Access > Applications"
 echo "   → 添加自托管应用: ${DOMAIN}"
 echo "   → 策略: 手机验证码 / 邮件 OTP / 社交登录"
+# Last reviewed: 2026-06-30 12:25

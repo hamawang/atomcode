@@ -42,6 +42,10 @@ fi
 
 cat > "/tmp/nginx-${DOMAIN}.conf" << NGINX
 # AtomCode WebUI — SSL 反向代理
+
+# 速率限制（必须在 http 上下文）
+limit_req_zone \$binary_remote_addr zone=webui:10m rate=30r/s;
+
 server {
     listen 80;
     server_name ${DOMAIN};
@@ -64,12 +68,9 @@ server {
     add_header X-Frame-Options "DENY" always;
     add_header X-XSS-Protection "1; mode=block" always;
 
-    # 速率限制
-    limit_req_zone \$binary_remote_addr zone=webui:10m rate=30r/s;
-    limit_req zone=webui burst=50 nodelay;
-
-    # WebUI 反向代理
+    # WebUI 反向代理（含速率限制）
     location / {
+        limit_req zone=webui burst=50 nodelay;
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
@@ -111,12 +112,6 @@ NGINX
 
 echo "   ✅ Nginx 配置已生成: /tmp/nginx-${DOMAIN}.conf"
 
-# 申请 SSL 证书
-echo "🔒 申请 Let's Encrypt SSL 证书..."
-sudo certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
-  echo "⚠️  certbot 申请失败，请手动运行: sudo certbot --nginx -d ${DOMAIN}"
-}
-
 # 部署配置
 if [[ "$OSTYPE" == "darwin"* ]]; then
   cp "/tmp/nginx-${DOMAIN}.conf" "$CONF_PATH"
@@ -126,6 +121,12 @@ else
   sudo ln -sf "$CONF_PATH" "/etc/nginx/sites-enabled/"
   sudo nginx -t && sudo systemctl reload nginx
 fi
+
+# 申请 SSL 证书（配置部署后运行）
+echo "🔒 申请 Let's Encrypt SSL 证书..."
+sudo certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
+  echo "⚠️  certbot 申请失败，请手动运行: sudo certbot --nginx -d ${DOMAIN}"
+}
 
 echo ""
 echo "🎉 Nginx 配置完成！"

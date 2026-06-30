@@ -30,6 +30,11 @@ async function networkFirst(req) {
   try {
     const res = await fetch(req);
     const cache = await caches.open(CACHE_NAME);
+    // 限制缓存条目数最多 50，防止无限占用存储
+    const keys = await cache.keys();
+    if (keys.length >= 50) {
+      await cache.delete(keys[0]);
+    }
     cache.put(req, res.clone());
     return res;
   } catch {
