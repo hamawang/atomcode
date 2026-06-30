@@ -18,7 +18,6 @@ qwen_assistant.py — 生产级千问 CLI 助手
 
 from __future__ import annotations
 
-import logging
 import os
 import sqlite3
 import sys

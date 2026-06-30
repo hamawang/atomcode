@@ -74,7 +74,7 @@ fi
 
 # ── 步骤 2: 登录 ────────────────────────────────────────────────────
 step=2
-log "[${step}/6] Cloudflare 登录..."
+log "[${step}/7] Cloudflare 登录..."
 if [ -f "${CRED_DIR}/cert.pem" ]; then
   ok "已登录 Cloudflare"
 else
@@ -90,20 +90,17 @@ fi
 
 # ── 步骤 3: 创建隧道 ────────────────────────────────────────────────
 step=3
-log "[${step}/6] 创建隧道: ${TUNNEL_NAME}..."
+log "[${step}/7] 创建隧道: ${TUNNEL_NAME}..."
 if cloudflared tunnel list | grep -q "${TUNNEL_NAME}"; then
   ok "隧道已存在: ${TUNNEL_NAME}"
 else
   cloudflared tunnel create "${TUNNEL_NAME}"
   ok "隧道创建成功: ${TUNNEL_NAME}"
-log "[${step}/7] Cloudflare 登录..."
-log "[${step}/7] 创建隧道: ${TUNNEL_NAME}..."
-log "[${step}/7] 配置 DNS 记录: ${DOMAIN} → ${TUNNEL_NAME}..."
-log "[${step}/7] 生成配置文件..."
+fi
 
 # ── 步骤 4: 配置 DNS ────────────────────────────────────────────────
 step=4
-log "[${step}/6] 配置 DNS 记录: ${DOMAIN} → ${TUNNEL_NAME}..."
+log "[${step}/7] 配置 DNS 记录: ${DOMAIN} → ${TUNNEL_NAME}..."
 cloudflared tunnel route dns "${TUNNEL_NAME}" "${DOMAIN}" 2>/dev/null && {
   ok "DNS 已配置: ${DOMAIN}"
 } || {
@@ -112,7 +109,7 @@ cloudflared tunnel route dns "${TUNNEL_NAME}" "${DOMAIN}" 2>/dev/null && {
 
 # ── 步骤 5: 生成配置文件 ────────────────────────────────────────────
 step=5
-log "[${step}/6] 生成配置文件..."
+log "[${step}/7] 生成配置文件..."
 
 CRED_FILE=$(ls -t "${CRED_DIR}"/*.json 2>/dev/null | head -1)
 if [ -z "$CRED_FILE" ]; then
