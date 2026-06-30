@@ -4895,9 +4895,15 @@ fn handle_input(
                 if let Some(modal) = app.active_modal.as_mut() {
                     let action =
                         modal.handle_paste(&text, &mut app.buf, &mut app.state, ctx, renderer)?;
-                    if matches!(action, crate::modals::ModalAction::Close) {
+                    if matches!(action, crate::modals::ModalAction::Close | crate::modals::ModalAction::CloseAndOpenModelPicker) {
+                        let open_model_picker = matches!(action, crate::modals::ModalAction::CloseAndOpenModelPicker);
                         app.active_modal = None;
-                        if streaming {
+                        if open_model_picker {
+                            app.active_modal = Some(Box::new(crate::modals::ModelPicker::open(&ctx.config)));
+                            if let Some(ref mut m) = app.active_modal {
+                                m.draw(&app.buf, &app.state, ctx, renderer);
+                            }
+                        } else if streaming {
                             draw_spinner_now(
                                 &mut app.state,
                                 &app.buf,
@@ -4917,9 +4923,17 @@ fn handle_input(
                 if let Some(modal) = app.active_modal.as_mut() {
                     let action =
                         modal.handle_paste(&text, &mut app.buf, &mut app.state, ctx, renderer)?;
-                    if matches!(action, crate::modals::ModalAction::Close) {
+                    if matches!(action, crate::modals::ModalAction::Close | crate::modals::ModalAction::CloseAndOpenModelPicker) {
+                        let open_model_picker = matches!(action, crate::modals::ModalAction::CloseAndOpenModelPicker);
                         app.active_modal = None;
-                        redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                        if open_model_picker {
+                            app.active_modal = Some(Box::new(crate::modals::ModelPicker::open(&ctx.config)));
+                            if let Some(ref mut m) = app.active_modal {
+                                m.draw(&app.buf, &app.state, ctx, renderer);
+                            }
+                        } else {
+                            redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                        }
                     }
                     return Ok(());
                 }
@@ -5008,9 +5022,15 @@ fn handle_input(
                         ctx,
                         renderer,
                     )?;
-                    if matches!(action, ModalAction::Close) {
+                    if matches!(action, ModalAction::Close | ModalAction::CloseAndOpenModelPicker) {
+                        let open_model_picker = matches!(action, ModalAction::CloseAndOpenModelPicker);
                         app.active_modal = None;
-                        if streaming {
+                        if open_model_picker {
+                            app.active_modal = Some(Box::new(crate::modals::ModelPicker::open(&ctx.config)));
+                            if let Some(ref mut m) = app.active_modal {
+                                m.draw(&app.buf, &app.state, ctx, renderer);
+                            }
+                        } else if streaming {
                             draw_spinner_now(
                                 &mut app.state,
                                 &app.buf,
@@ -5056,8 +5076,15 @@ fn handle_input(
                         ctx,
                         renderer,
                     )?;
-                    if matches!(action, ModalAction::Close) {
+                    if matches!(action, ModalAction::Close | ModalAction::CloseAndOpenModelPicker) {
+                        let open_model_picker = matches!(action, ModalAction::CloseAndOpenModelPicker);
                         app.active_modal = None;
+                        if open_model_picker {
+                            app.active_modal = Some(Box::new(crate::modals::ModelPicker::open(&ctx.config)));
+                            if let Some(ref mut m) = app.active_modal {
+                                m.draw(&app.buf, &app.state, ctx, renderer);
+                            }
+                        }
                         // IssueWizard signals a staged title+body via
                         // `ctx.pending_new_issue`. Drain + POST to the
                         // AtomGit API here and echo the created-issue

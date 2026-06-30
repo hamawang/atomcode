@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
+pub mod codearts;
 pub mod oauth;
 
 pub use oauth::*;

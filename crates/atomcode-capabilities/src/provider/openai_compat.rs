@@ -260,7 +260,10 @@ async fn open_stream(
         match signer {
             Some(signer) => {
                 let auth = signer.sign(body_bytes);
-                req = req.bearer_auth(auth.bearer.as_deref().unwrap_or(api_key));
+                let has_auth_header = auth.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("Authorization"));
+                if !has_auth_header {
+                    req = req.bearer_auth(auth.bearer.as_deref().unwrap_or(api_key));
+                }
                 for (name, value) in auth.headers {
                     req = req.header(name, value);
                 }

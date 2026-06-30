@@ -1088,6 +1088,9 @@ pub(super) fn execute_slash_command(
             }
             renderer.flush();
         }
+        "connect" => {
+            *active_modal = Some(Box::new(crate::modals::ConnectPicker::open(ctx)));
+        }
         "login" => {
             run_login_flow(renderer, ctx)?;
         }
@@ -4023,6 +4026,105 @@ fn run_coding_plan_blocking(
 /// (input box stays visible). The subsequent `coding_plan::run` call
 /// then sees `is_logged_in() == true` and skips its own `auth::login`
 /// path — that path prints to stdout and is reserved for CLI callers.
+/// Run the CodeArts login flow: browser-based OAuth → save credential →
+/// register codearts provider → switch to default model (GLM-5.1).
+pub(crate) fn run_codearts_connect(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> Result<()> {
+    use atomcode_core::auth::codearts;
+    use atomcode_core::provider::codearts::CodeArtsProvider;
+
+    renderer.render(UiLine::CommandOutput(
+        "  Opening browser for CodeArts login...\n  Press ESC to cancel.\n".to_string(),
+    ));
+    renderer.flush();
+
+    let credential_json = match tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(codearts::run_codearts_login())
+    }) {
+        Ok(cred) => cred,
+        Err(e) => {
+            renderer.render(UiLine::Error(format!("CodeArts login failed: {e}")));
+            renderer.flush();
+            return Ok(());
+        }
+    };
+
+    if let Err(e) = codearts::save_codearts_credential(&credential_json) {
+        renderer.render(UiLine::Error(format!("Failed to save CodeArts credential: {e}")));
+        renderer.flush();
+        return Ok(());
+    }
+
+    let default_model = CodeArtsProvider::default_model().to_string();
+    let models = CodeArtsProvider::available_models();
+
+    let stale: Vec<String> = ctx
+        .config
+        .providers
+        .keys()
+        .filter(|k| *k == "codearts" || k.starts_with("codearts-"))
+        .cloned()
+        .collect();
+    for k in stale {
+        ctx.config.providers.remove(&k);
+    }
+
+    let mut saved_model = None;
+    if let Some(existing) = ctx.config.providers.get("codearts") {
+        saved_model = Some(existing.model.clone());
+    }
+
+    for model_info in &models {
+        let pname = if model_info.id == default_model {
+            "codearts".to_string()
+        } else {
+            format!("codearts-{}", model_info.id.replace('/', "-").replace('.', "-"))
+        };
+        let model_id = model_info.id.clone();
+
+        let pc = atomcode_core::config::provider::ProviderConfig {
+            provider_type: "codearts".to_string(),
+            api_key: Some(credential_json.clone()),
+            model: model_id,
+            base_url: None,
+            system_prompt: None,
+            user_agent: None,
+            context_window: 128_000,
+            max_tokens: None,
+            thinking_type: None,
+            thinking_keep: None,
+            reasoning_history: None,
+            reasoning_effort: None,
+            thinking_enabled: None,
+            thinking_budget: None,
+            skip_tls_verify: false,
+            ephemeral: true,
+        };
+        ctx.config.providers.insert(pname, pc);
+    }
+
+    let active_model = saved_model.unwrap_or_else(|| default_model.clone());
+    let active_provider = if active_model == default_model {
+        "codearts".to_string()
+    } else {
+        format!("codearts-{}", active_model.replace('/', "-").replace('.', "-"))
+    };
+    if ctx.config.providers.contains_key(&active_provider) {
+        ctx.config.default_provider = active_provider;
+    } else {
+        ctx.config.default_provider = "codearts".to_string();
+    }
+    ctx.model_name = active_model.clone();
+
+    save_and_reload(ctx, renderer);
+
+    renderer.render(UiLine::CommandOutput(
+        format!("  CodeArts connected! Active model: {}\n", ctx.model_name),
+    ));
+    renderer.flush();
+
+    Ok(())
+}
+
 pub(crate) fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> Result<()> {
     // Phase 1: pre-flight login if needed.
     if !atomcode_core::auth::is_logged_in() {
