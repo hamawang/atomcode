@@ -112,12 +112,6 @@ NGINX
 
 echo "   ✅ Nginx 配置已生成: /tmp/nginx-${DOMAIN}.conf"
 
-# 申请 SSL 证书
-echo "🔒 申请 Let's Encrypt SSL 证书..."
-sudo certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
-  echo "⚠️  certbot 申请失败，请手动运行: sudo certbot --nginx -d ${DOMAIN}"
-}
-
 # 部署配置
 if [[ "$OSTYPE" == "darwin"* ]]; then
   cp "/tmp/nginx-${DOMAIN}.conf" "$CONF_PATH"
@@ -127,6 +121,12 @@ else
   sudo ln -sf "$CONF_PATH" "/etc/nginx/sites-enabled/"
   sudo nginx -t && sudo systemctl reload nginx
 fi
+
+# 申请 SSL 证书（配置部署后运行）
+echo "🔒 申请 Let's Encrypt SSL 证书..."
+sudo certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
+  echo "⚠️  certbot 申请失败，请手动运行: sudo certbot --nginx -d ${DOMAIN}"
+}
 
 echo ""
 echo "🎉 Nginx 配置完成！"

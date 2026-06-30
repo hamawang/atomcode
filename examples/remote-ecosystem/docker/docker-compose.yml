@@ -17,7 +17,7 @@ services:
       context: ../..
       dockerfile: docker/Dockerfile-Daemon
     image: atomcode-daemon:latest
-    platform: linux/arm64  # Apple Silicon (M1/M2/M3/M4) Mac 支持
+    # platform: linux/arm64  # 取消注释以在 Apple Silicon Mac 上强制 arm64
     container_name: atomcode-daemon
     restart: unless-stopped
     ports:
@@ -25,7 +25,7 @@ services:
     volumes:
       - ./workspace:/workspace:ro
       - atomcode-data:/home/atomcode/.atomcode
-      - ./docker/config.toml:/home/atomcode/.atomcode/config.toml:ro
+      - ./config.toml:/home/atomcode/.atomcode/config.toml:ro
     environment:
       - ATOMCODE_ENGINE=v2
       - RUST_LOG=info
@@ -44,7 +44,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.auth
     image: atomcode-auth-server:latest
-    platform: linux/arm64  # Apple Silicon 支持
+    # platform: linux/arm64  # 取消注释以在 Apple Silicon Mac 上强制 arm64
     container_name: atomcode-auth
     restart: unless-stopped
     ports:

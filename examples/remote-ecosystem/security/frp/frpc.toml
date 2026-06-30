@@ -7,7 +7,7 @@ serverPort = 7000
 auth.method = "token"
 auth.token = "CHANGE-TO-YOUR-SECURE-TOKEN"
 
-# WebUI 代理
+# WebUI 代理（Docker 容器内运行时改为 host.docker.internal）
 [[proxies]]
 name = "atomcode-webui"
 type = "http"
