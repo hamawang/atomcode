@@ -98,6 +98,9 @@ else
   cloudflared tunnel create "${TUNNEL_NAME}"
   ok "隧道创建成功: ${TUNNEL_NAME}"
 fi
+
+# ── 步骤 4: 配置 DNS ────────────────────────────────────────────────
+step=4
 log "[${step}/7] 配置 DNS 记录: ${DOMAIN} → ${TUNNEL_NAME}..."
 cloudflared tunnel route dns "${TUNNEL_NAME}" "${DOMAIN}" 2>/dev/null && {
   ok "DNS 已配置: ${DOMAIN}"
