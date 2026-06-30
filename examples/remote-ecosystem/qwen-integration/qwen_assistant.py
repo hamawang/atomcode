@@ -195,7 +195,7 @@ def _interactive(a: QwenAssistant) -> None:
         elif inp == "/list":
             for s in a.list_sessions():
                 t = datetime.fromtimestamp(s["created_at"]).strftime("%m-%d %H:%M")
-                print(f"  {s['id'][:8]}  {s['model']:<12} {s['title'][:30]:<30} {s['msg_count']}条  {t}")
+                print(f"  {s['id'][:8]}  {s['model']:<12} {(s['title'] or '')[:30]:<30} {s['msg_count']}条  {t}")
         elif inp.startswith("/load "):
             sid = inp[6:].strip()
             print("✅ 已加载" if a.load_session(sid) else "❌ 未找到")

@@ -41,8 +41,8 @@ services:
   # ── 认证服务器（QR 码 + 短信验证码） ──────────────────────────
   auth-server:
     build:
-      context: ../security
-      dockerfile: ../docker/Dockerfile.auth
+      context: ..
+      dockerfile: docker/Dockerfile.auth
     image: atomcode-auth-server:latest
     platform: linux/arm64  # Apple Silicon 支持
     container_name: atomcode-auth
@@ -65,8 +65,8 @@ services:
   # ── 电话桥接（Twilio + 千问 AI） ──────────────────────────────
   phone-bridge:
     build:
-      context: ../phone-bridge
-      dockerfile: ../docker/Dockerfile.phone
+      context: ..
+      dockerfile: docker/Dockerfile.phone
     image: atomcode-phone-bridge:latest
     container_name: atomcode-phone
     restart: unless-stopped
