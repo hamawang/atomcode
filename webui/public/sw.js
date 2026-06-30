@@ -6,7 +6,9 @@ const STATIC_ASSETS = [
   "/",
   "/index.html",
   "/favicon.png",
-  "/manifest.json"
+  "/manifest.json",
+  "/pwa-icon-192.png",
+  "/pwa-icon-512.png"
 ];
 
 // Install: cache static assets
@@ -56,11 +58,15 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(event.request)
       .then((response) => {
-        // Cache successful responses
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => {
-          cache.put(event.request, clone);
-        });
+        // Only cache successful responses (status 2xx)
+        if (response.ok || response.type === "opaque") {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => {
+            cache.put(event.request, clone);
+          }).catch(() => {
+            // Silently ignore cache write failures
+          });
+        }
         return response;
       })
       .catch(() => {
@@ -80,14 +86,23 @@ self.addEventListener("fetch", (event) => {
 
 // Handle push notifications (for future use)
 self.addEventListener("push", (event) => {
-  const title = event.data?.text() || "AtomCode";
+  let data = { title: "AtomCode", body: "Task completed" };
+  try {
+    if (event.data) {
+      const parsed = event.data.json();
+      data.title = parsed.title || data.title;
+      data.body = parsed.body || data.body;
+    }
+  } catch {
+    data.body = event.data.text() || data.body;
+  }
   const options = {
-    body: "Task completed",
+    body: data.body,
     icon: "/favicon.png",
     badge: "/favicon.png",
     tag: "atomcode-notification",
   };
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(self.registration.showNotification(data.title, options));
 });
 
 // Handle notification click
