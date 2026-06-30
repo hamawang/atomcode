@@ -1517,20 +1517,59 @@ mod buffer_tests {
     }
 
     #[test]
-    fn spinner_label_never_shows_stall_hint() {
-        // The "· esc to cancel" stall hint was removed by request: even a model
-        // stream silent well past the threshold must NOT advertise it in the
-        // footer (esc still cancels — it's just not shown).
+    fn spinner_label_shows_scenario_aware_stall_hint() {
+        // A model stream silent past the threshold takes over the spinner with a
+        // scenario-aware hint. A reasoning-capable model gets a "thinking deeply"
+        // reassurance (a silent stretch is expected while it emits internal
+        // reasoning that hasn't surfaced as visible text yet); a plain chat model
+        // gets a "slow response" warning (more likely a genuine network drop).
+        // Both keep the esc-to-cancel affordance so the user isn't left guessing.
+        // Pin the locale (En) so the positive `contains` checks are deterministic
+        // under parallel test execution.
+        let _g = crate::i18n::test_lock();
+        crate::i18n::set_locale(crate::i18n::Locale::En);
         let mut s = UiState::new();
         s.on_submit(); // phase=Streaming, spinner = a thinking label
         s.last_stream_activity =
             Some(std::time::Instant::now() - crate::state::STREAM_STALL_HINT * 2);
-        let hint = crate::i18n::t(crate::i18n::Msg::StreamStalled);
-        let stalled = format_spinner_label(&s, 0, None);
+
+        let reasoning_hint = crate::i18n::t(crate::i18n::Msg::StreamStalledReasoning);
+        let plain_hint = crate::i18n::t(crate::i18n::Msg::StreamStalled);
+
+        let stalled_reasoning = format_spinner_label(&s, 0, None, true);
         assert!(
-            !stalled.contains(&*hint),
-            "stall hint must never appear in the spinner, got {stalled:?}"
+            stalled_reasoning.contains(&*reasoning_hint),
+            "reasoning stall must show the deep-thinking hint, got {stalled_reasoning:?}"
         );
+        assert!(
+            !stalled_reasoning.contains(&*plain_hint),
+            "reasoning stall must NOT show the generic slow-response hint, got {stalled_reasoning:?}"
+        );
+
+        let stalled_plain = format_spinner_label(&s, 0, None, false);
+        assert!(
+            stalled_plain.contains(&*plain_hint),
+            "non-reasoning stall must show the slow-response hint, got {stalled_plain:?}"
+        );
+        assert!(
+            !stalled_plain.contains(&*reasoning_hint),
+            "non-reasoning stall must NOT show the deep-thinking hint, got {stalled_plain:?}"
+        );
+    }
+
+    #[test]
+    fn spinner_label_no_stall_hint_when_stream_alive() {
+        // Fresh activity (well under the threshold) must NOT trip the stall hint —
+        // the regular thinking label + elapsed suffix shows instead.
+        let _g = crate::i18n::test_lock();
+        crate::i18n::set_locale(crate::i18n::Locale::En);
+        let mut s = UiState::new();
+        s.on_submit();
+        let label = format_spinner_label(&s, 0, None, true);
+        let reasoning_hint = crate::i18n::t(crate::i18n::Msg::StreamStalledReasoning);
+        let plain_hint = crate::i18n::t(crate::i18n::Msg::StreamStalled);
+        assert!(!label.contains(&*reasoning_hint), "no reasoning hint while alive: {label:?}");
+        assert!(!label.contains(&*plain_hint), "no slow hint while alive: {label:?}");
     }
 
     #[test]
@@ -1540,17 +1579,17 @@ mod buffer_tests {
         // tool detail instead.
         let mut s = UiState::new();
         s.on_submit();
-        let thinking = format_spinner_label(&s, 0, None);
+        let thinking = format_spinner_label(&s, 0, None, false);
 
         s.on_tool_call_streaming("ReadFile");
-        let preparing = format_spinner_label(&s, 0, None);
+        let preparing = format_spinner_label(&s, 0, None, false);
         assert!(
             !preparing.contains("ReadFile") && !preparing.contains("Preparing"),
             "streaming spinner leaked a tool name: {preparing:?}"
         );
 
         s.on_tool_call_started("Bash");
-        let running = format_spinner_label(&s, 0, None);
+        let running = format_spinner_label(&s, 0, None, false);
         assert!(
             !running.contains("Bash") && !running.contains("Running"),
             "running spinner leaked a tool name: {running:?}"
@@ -9646,13 +9685,16 @@ fn draw_spinner_now(
     // Same source + applicability gate as the status bar's `[high]`, so the
     // spinner's effort hint and the status line never disagree. (Reading
     // `state.reasoning_effort` here showed nothing when effort came from the
-    // provider config / webui rather than a Ctrl+T cycle.)
-    let effort = if reasoning_effort_applicable_on_provider(ctx) {
+    // provider config / webui rather than a Ctrl+T cycle.) `reasoning_model`
+    // drives the scenario-aware stall hint (a thinking model going silent is
+    // expected, not a dead network) — same applicability gate, computed once.
+    let reasoning_model = reasoning_effort_applicable_on_provider(ctx);
+    let effort = if reasoning_model {
         ctx.reasoning_effort.as_deref()
     } else {
         None
     };
-    let label = format_spinner_label(state, queue_len, effort);
+    let label = format_spinner_label(state, queue_len, effort, reasoning_model);
     let status = build_status(state, ctx);
     let menu = menu_for_display(buf, ctx).map(|items| {
         let selected = menu_selected.min(items.len().saturating_sub(1));
@@ -9687,7 +9729,12 @@ fn draw_spinner_now(
 /// word (e.g. `Pondering`, `Running ReadFile`); ellipsis + elapsed +
 /// queued suffixes are appended here so format is consistent across
 /// every call site.
-fn format_spinner_label(state: &UiState, queue_len: usize, reasoning_effort: Option<&str>) -> String {
+fn format_spinner_label(
+    state: &UiState,
+    queue_len: usize,
+    reasoning_effort: Option<&str>,
+    reasoning_model: bool,
+) -> String {
     // Compaction takes over the spinner: show "Compacting…" (or a slow variant
     // past the stall threshold) with the phase elapsed appended, instead of a
     // thinking label. Unified for auto + manual /compact.
@@ -9698,6 +9745,28 @@ fn format_spinner_label(state: &UiState, queue_len: usize, reasoning_effort: Opt
             crate::i18n::t(crate::i18n::Msg::Compacting)
         };
         let mut out = base.into_owned();
+        if let Some(d) = state.phase_elapsed() {
+            out.push_str(&format!(" · {}", crate::render::fmt_dur(d)));
+        }
+        return out;
+    }
+    // A model stream gone silent past STREAM_STALL_HINT takes over the spinner
+    // with a scenario-aware hint. On a reasoning-capable model a silent stretch
+    // is EXPECTED — it is emitting long internal reasoning deltas that may not
+    // surface as visible text for a while — so we reassure ("model is thinking
+    // deeply"), not alarm, so the user doesn't mistake a thinking model for a
+    // dead network and cancel prematurely. A plain chat model going silent is
+    // more likely a genuine network drop, so it gets the "slow response" warning.
+    // Both keep the esc-to-cancel affordance; the elapsed timer still conveys
+    // duration. Only trips while awaiting the model (a THINKING label showing);
+    // tool execution never triggers it (see `stream_stalled`).
+    if state.stream_stalled() {
+        let stall = if reasoning_model {
+            crate::i18n::t(crate::i18n::Msg::StreamStalledReasoning)
+        } else {
+            crate::i18n::t(crate::i18n::Msg::StreamStalled)
+        };
+        let mut out = stall.into_owned();
         if let Some(d) = state.phase_elapsed() {
             out.push_str(&format!(" · {}", crate::render::fmt_dur(d)));
         }
@@ -9726,9 +9795,8 @@ fn format_spinner_label(state: &UiState, queue_len: usize, reasoning_effort: Opt
     if queue_len > 0 {
         out.push_str(&format!(" · {} queued", queue_len));
     }
-    // (The mid-stream "· esc to cancel" stall hint was removed by request — esc
-    // still cancels, it's just no longer advertised in the spinner. The stall
-    // machinery (`stream_stalled`) stays for the compaction-slow variant.)
+    // (The mid-stream stall hint is rendered scenario-aware ABOVE — see the
+    // `state.stream_stalled()` branch — not appended here as a generic segment.)
     // Phase elapsed (NOT total turn elapsed) — `Pondering… 8s`,
     // `Running ReadFile… 4s`. CC behaviour: timer resets on every phase
     // transition so the user reads "this thing has been running for N

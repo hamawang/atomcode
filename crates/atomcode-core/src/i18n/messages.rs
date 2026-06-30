@@ -980,13 +980,21 @@ pub enum Msg<'a> {
     GatewayAuthUnavailable { base_url: &'a str },
 
     // ── streaming liveness (atomcode-tuix spinner) ──
-    /// Spinner hint shown when a streaming response has gone silent past the stall
-    /// threshold. A silent stretch is OFTEN legitimate (slow first-byte prefill or
-    /// long high-effort reasoning at large context), so the text makes NO judgment
-    /// about speed — labelling it "slow" reads as a malfunction ("is it stuck?")
-    /// when it usually isn't. The elapsed timer already conveys duration; this adds
-    /// only the one thing not otherwise surfaced mid-stream — that esc cancels.
+    /// Spinner hint shown when a NON-reasoning model's stream goes silent past the
+    /// stall threshold. For a plain chat model a long silent stretch reads as a
+    /// possible network drop, so this surfaces the duration concern + the one thing
+    /// not otherwise shown mid-stream — that esc cancels. Reasoning-capable models
+    /// use [`StreamStalledReasoning`] instead (a silent stretch there is expected).
     StreamStalled,
+    /// Spinner hint shown when a reasoning-capable model (DeepSeek V4 &c.) goes
+    /// silent past the stall threshold. For a reasoning model a silent stretch is
+    /// EXPECTED — it is producing long internal reasoning deltas that may not
+    /// surface as visible text for a while. Reassure the user the model is
+    /// thinking, not frozen, so they don't mistake it for a dead network and
+    /// cancel prematurely. Carries the same esc-to-cancel affordance as
+    /// [`StreamStalled`]; the choice between the two is made by
+    /// `reasoning_effort_applicable_on_provider`.
+    StreamStalledReasoning,
 
     // ── legacy Windows console (conhost) one-shot hint ──
     /// Shown once at startup ONLY on the classic Windows console host
