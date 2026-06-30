@@ -23,6 +23,17 @@ self.addEventListener('install', (e) => {
       ))
     ).then(() => self.skipWaiting())
   );
+self.addEventListener('install', (e) => {
+  e.waitUntil(
+    caches.open(STATIC_CACHE).then(async (cache) => {
+      const results = await Promise.allSettled(
+        PRECACHE.map(url => cache.add(url).catch(err => console.warn('Precache failed for', url, err)))
+      );
+      const failed = results.filter(r => r.status === 'rejected').length;
+      if (failed) console.warn(`${failed}/${PRECACHE.length} precache entries failed`);
+      return self.skipWaiting();
+    })
+  );
 });
 
 self.addEventListener('activate', (e) => {
