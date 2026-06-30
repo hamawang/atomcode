@@ -722,7 +722,7 @@ def api_admin_audit():
     """最近审计日志（生产环境需要额外认证）"""
     auth_value = request.headers.get("X-Audit-Secret", "") or request.args.get("secret", "")
     expected = hashlib.sha256(config.JWT_SECRET.encode()).hexdigest()
-    if not secrets.compare_digest(auth_value, expected):
+    if not hmac.compare_digest(auth_value, expected):
         return jsonify({"error": "unauthorized"}), 403
 
     limit = min(int(request.args.get("limit", "20")), 100)
