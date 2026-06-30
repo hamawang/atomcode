@@ -90,6 +90,7 @@ services:
     image: fatedier/frpc:latest
     container_name: atomcode-frpc
     restart: unless-stopped
+    network_mode: host  # 使用 host 网络以访问宿主机 127.0.0.1 上绑定的 daemon 和 auth-server
     profiles: ["frp"]  # 只有显式启用时启动: docker compose --profile frp up
     volumes:
       - ../security/frp/frpc.toml:/etc/frp/frpc.toml:ro

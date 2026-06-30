@@ -15,10 +15,10 @@
 - [场景二：WebUI 公网安全映射](#场景二webui-公网安全映射)
 - [场景三：电话 APP 联动与千问 API 集成](#场景三电话-app-联动与千问-api-集成)
 - [一键部署（Docker Compose）](#一键部署docker-compose)
-- [安全清单](#安全清单)
-- [API 参考](#api-参考)
-- [常见问题](#常见问题)
-- [许可证](#许可证)
+- [安全清单](#安全清单) (TODO)
+- [API 参考](#api-参考) (TODO)
+- [常见问题](#常见问题) (TODO)
+- [许可证](#许可证) (TODO)
 
 ---
 
@@ -341,7 +341,7 @@ fi
 if ! command -v convert &> /dev/null; then
   echo "❌ 需要 ImageMagick: brew install imagemagick"
   exit 1
-}
+fi
 
 echo "🔧 生成 PWA 图标..."
 SIZES=(64 192 512)

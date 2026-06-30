@@ -18,7 +18,6 @@ qwen_assistant.py — 生产级千问 CLI 助手
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import sqlite3
@@ -29,10 +28,7 @@ import requests
 from argparse import ArgumentParser
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
-logging.basicConfig(level=logging.WARNING, format="%(message)s")
-log = logging.getLogger("qwen")
 
 DB_PATH = Path.home() / ".atomcode" / "qwen-assistant.db"
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -77,7 +73,12 @@ class QwenAssistant:
         from openai import OpenAI
         self.client = OpenAI(api_key=_require_api_key(),
                              base_url="https://dashscope.aliyuncs.com/compatible-mode/v1")
-        self.model = MODELS.get(model, model)
+        resolved = MODELS.get(model)
+        if resolved is None:
+            print(f"⚠️ 未知模型名 '{model}'，可用: {', '.join(f'{k}({v})' for k,v in MODELS.items())}")
+            print(f"   回退至默认模型 'plus' → qwen-plus")
+            resolved = "qwen-plus"
+        self.model = resolved
         self.db = _get_db()
         self.sid = uuid.uuid4().hex[:12]
         self.db.execute("INSERT INTO sessions (id, model, created_at, title) VALUES (?,?,?,?)",
@@ -95,21 +96,26 @@ class QwenAssistant:
         for m in msgs:
             messages.append({"role": m["role"], "content": m["content"]})
         kwargs = {"model": self.model, "messages": messages, "temperature": 0.7, "max_tokens": 4096}
-        if stream:
-            kwargs["stream"] = True
-            resp = self.client.chat.completions.create(**kwargs)
-            full = ""
-            for chunk in resp:
-                d = chunk.choices[0].delta if chunk.choices else None
-                if d and d.content:
-                    full += d.content
-                    print(d.content, end="", flush=True)
-            print()
-        else:
-            kwargs["stream"] = False
-            resp = self.client.chat.completions.create(**kwargs)
-            full = resp.choices[0].message.content
-            print(full)
+        try:
+            if stream:
+                kwargs["stream"] = True
+                resp = self.client.chat.completions.create(**kwargs)
+                full = ""
+                for chunk in resp:
+                    d = chunk.choices[0].delta if chunk.choices else None
+                    if d and d.content:
+                        full += d.content
+                        print(d.content, end="", flush=True)
+                print()
+            else:
+                kwargs["stream"] = False
+                resp = self.client.chat.completions.create(**kwargs)
+                full = resp.choices[0].message.content
+                print(full)
+        except Exception as e:
+            print(f"\n❌ API 请求失败: {e}")
+            print("   请检查 DASHSCOPE_API_KEY 是否正确、模型名是否有效、网络是否可达")
+            return f"ERROR: {e}"
         self.db.execute("INSERT INTO messages (session_id, role, content, ts) VALUES (?,?,?,?)",
                         (self.sid, "assistant", full, time.time()))
         title = text[:40] + ("…" if len(text) > 40 else "")
@@ -209,8 +215,12 @@ def _interactive(a: QwenAssistant) -> None:
             a.analyze(inp[6:].strip())
         elif inp.startswith("/model "):
             m = inp[7:].strip()
-            a.model = MODELS.get(m, m)
-            print(f"🔄 切换至 {a.model}")
+            resolved = MODELS.get(m)
+            if resolved is None:
+                print(f"⚠️ 未知模型名 '{m}'，可用: {', '.join(f'{k}({v})' for k,v in MODELS.items())}")
+            else:
+                a.model = resolved
+                print(f"🔄 切换至 {a.model}")
         elif inp == "/clear":
             a.sid = uuid.uuid4().hex[:12]
             a.db.execute("INSERT INTO sessions (id, model, title, created_at) VALUES (?,?,?,?)",
