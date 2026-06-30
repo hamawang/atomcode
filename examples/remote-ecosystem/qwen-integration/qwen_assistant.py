@@ -175,7 +175,27 @@ class QwenAssistant:
                                     "detail": message[:100]}, timeout=10,
                               headers={"Authorization": f"Bearer {os.getenv('PHONE_BRIDGE_AUTH_TOKEN', '')}"})
         except Exception as e:
+    def phone_notify(self, message: str, phone: str = "") -> None:
+        phone = phone or os.getenv("NOTIFY_PHONE", "")
+        if not phone:
+            print("⚠️ 未设置 NOTIFY_PHONE")
+            return
+        try:
+            port = os.getenv("PHONE_BRIDGE_PORT", "6000")
+            r = requests.post(f"http://localhost:{port}/api/call/notify",
+                              json={"phone": phone, "task": "千问分析", "status": "completed",
+                                    "detail": message[:100]}, timeout=10,
+                              headers={"Authorization": f"Bearer {os.getenv('PHONE_BRIDGE_AUTH_TOKEN', '')}"})
+            r.raise_for_status()
+            body = r.json()
+            if not body.get("ok"):
+                print(f"⚠️ 电话通知失败: {body.get('err', '未知错误')}")
+            else:
+                print(f"📞 电话通知已发送 (trace: {body.get('trace', '?')})")
+        except requests.exceptions.RequestException as e:
             print(f"⚠️ 电话桥接不可用: {e}")
+        except Exception as e:
+            print(f"⚠️ 电话通知异常: {e}")
 
 
 def _interactive(a: QwenAssistant) -> None:
