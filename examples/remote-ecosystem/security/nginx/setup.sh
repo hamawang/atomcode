@@ -41,7 +41,7 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
 fi
 
 cat > "/tmp/nginx-${DOMAIN}.conf" << NGINX
-# AtomCode WebUI — SSL 反向代理
+# AtomCode WebUI — SSL 反向代理（首次运行 certbot 后自动启用 SSL）
 
 # 速率限制（必须在 http 上下文）
 limit_req_zone \$binary_remote_addr zone=webui:10m rate=30r/s;
@@ -49,7 +49,13 @@ limit_req_zone \$binary_remote_addr zone=webui:10m rate=30r/s;
 server {
     listen 80;
     server_name ${DOMAIN};
-    return 301 https://\$server_name\$request_uri;
+    location / {
+        return 301 https://\$server_name\$request_uri;
+    }
+    # ACME 挑战路径（certbot webroot 验证）
+    location ^~ /.well-known/acme-challenge/ {
+        root /tmp/letsencrypt;
+    }
 }
 
 server {
@@ -125,9 +131,23 @@ HTTP_NGINX
   cp "/tmp/nginx-${DOMAIN}-http-only.conf" "$CONF_PATH"
   brew services restart nginx 2>/dev/null || true
 else
-  sudo cp "/tmp/nginx-${DOMAIN}.conf" "$CONF_PATH"
+  # Linux: 同 macOS 方案，先用纯 HTTP 临时配置启动 Nginx
+  cat > "/tmp/nginx-${DOMAIN}-http-only.conf" << HTTP_NGINX
+server {
+    listen 80;
+    server_name ${DOMAIN};
+    root /tmp/letsencrypt;
+    location ^~ /.well-known/acme-challenge/ {
+        root /tmp/letsencrypt;
+    }
+    location / {
+        return 301 https://\$server_name\$request_uri;
+    }
+}
+HTTP_NGINX
+  sudo cp "/tmp/nginx-${DOMAIN}-http-only.conf" "$CONF_PATH"
   sudo ln -sf "$CONF_PATH" "/etc/nginx/sites-enabled/"
-  sudo nginx -t && sudo systemctl reload nginx 2>/dev/null || true
+  sudo nginx -t 2>/dev/null && sudo systemctl reload nginx 2>/dev/null || true
 fi
 
 # 申请 SSL 证书（此时 nginx 已在 80 端口响应 ACME 挑战）
@@ -144,9 +164,15 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
     brew services restart nginx
   fi
 else
-  sudo certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
-    echo "⚠️  certbot 申请失败，请手动运行: sudo certbot --nginx -d ${DOMAIN}"
+  certbot certonly --webroot -w /tmp/letsencrypt -d "${DOMAIN}" \
+    --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
+    echo "⚠️  certbot 申请失败，请手动运行: certbot certonly --webroot -w /tmp/letsencrypt -d ${DOMAIN}"
   }
+  # 证书就绪后，部署含 SSL 的完整配置并重启
+  if [ -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]; then
+    sudo cp "/tmp/nginx-${DOMAIN}.conf" "$CONF_PATH"
+    sudo nginx -t && sudo systemctl reload nginx
+  fi
 fi
 
 echo ""

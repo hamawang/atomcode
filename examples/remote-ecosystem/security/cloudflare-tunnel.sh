@@ -49,6 +49,19 @@ else
     mkdir -p ~/.local/bin
     curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
       -o ~/.local/bin/cloudflared
+    # 校验下载完整性（SHA256）
+    EXPECTED_HASH="${CLOUDFLARED_SHA256:-}"
+    if [ -n "$EXPECTED_HASH" ]; then
+      ACTUAL_HASH=$(sha256sum ~/.local/bin/cloudflared | cut -d' ' -f1)
+      if [ "$ACTUAL_HASH" != "$EXPECTED_HASH" ]; then
+        err "SHA256 校验失败 (期望: $EXPECTED_HASH, 实际: $ACTUAL_HASH)"
+        rm -f ~/.local/bin/cloudflared
+        exit 1
+      fi
+      ok "SHA256 校验通过"
+    else
+      log "⚠️ 未设置 CLOUDFLARED_SHA256，跳过完整性校验"
+    fi
     chmod +x ~/.local/bin/cloudflared
     echo "   ⚠️ 请确保 ~/.local/bin 在 PATH 中，或运行: sudo cp ~/.local/bin/cloudflared /usr/local/bin/"
   else

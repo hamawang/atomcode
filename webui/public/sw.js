@@ -6,8 +6,11 @@ const PRECACHE = ['/', '/index.html', '/favicon.png', '/manifest.json'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
-    caches.open(STATIC_CACHE).then((c) => c.addAll(PRECACHE))
-      .then(() => self.skipWaiting())
+    caches.open(STATIC_CACHE).then((c) =>
+      Promise.allSettled(PRECACHE.map((url) =>
+        c.add(url).catch(() => console.warn('SW: failed to cache', url))
+      ))
+    ).then(() => self.skipWaiting())
   );
 });
 

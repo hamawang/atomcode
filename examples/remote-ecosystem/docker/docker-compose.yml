@@ -109,7 +109,7 @@ services:
 
   # ── frp 客户端（如果启用） ────────────────────────────────────
   frpc:
-    image: fatedier/frpc:latest
+    image: fatedier/frpc:v0.61.0
     container_name: atomcode-frpc
     restart: unless-stopped
     network_mode: host  # 使用 host 网络以访问宿主机 127.0.0.1 上绑定的 daemon 和 auth-server
