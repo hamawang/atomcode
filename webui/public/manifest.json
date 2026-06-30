@@ -9,7 +9,7 @@
   "theme_color": "#1a1b26",
   "orientation": "any",
   "scope": "/",
-  "categories": ["developer-tools", "productivity", "ai"],
+  "categories": ["developer-tools", "productivity"],
   "lang": "zh-CN",
   "dir": "auto",
   "prefer_related_applications": false,
