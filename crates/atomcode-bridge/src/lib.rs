@@ -20,6 +20,7 @@
 //! cross-session `recall` for free.
 
 pub mod convert;
+mod codearts_sign;
 mod runtime;
 mod sign;
 

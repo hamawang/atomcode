@@ -1,4 +1,5 @@
 pub mod claude;
+pub mod codearts;
 pub mod ollama;
 pub mod openai;
 pub mod retry;
@@ -413,7 +414,16 @@ mod format_http_error_tests {
 /// If `api_key` is `None`, automatically loads from `$ATOMCODE_HOME/auth.toml`
 /// (with token refresh if expired).
 pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> {
-    let mut config = if config.api_key.is_none() && config.provider_type != "ollama" {
+    let mut config = if config.api_key.is_none() && config.provider_type == "codearts" {
+        let mut c = config.clone();
+        c.api_key = crate::auth::codearts::load_codearts_credential();
+        if c.api_key.is_none() {
+            anyhow::bail!(
+                "CodeArts credentials not found or expired. Use /connect codearts to login."
+            );
+        }
+        c
+    } else if config.api_key.is_none() && config.provider_type != "ollama" {
         // Security: only fall back to the OAuth access_token when the
         // provider talks to a trusted AtomGit gateway. Sending the
         // platform credential to an attacker-controlled base_url would
@@ -467,6 +477,7 @@ pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> 
     }
     match config.provider_type.as_str() {
         "claude" => Ok(Box::new(claude::ClaudeProvider::new(&config)?)),
+        "codearts" => Ok(Box::new(codearts::CodeArtsProvider::new(&config)?)),
         "openai" => Ok(Box::new(openai::OpenAiProvider::new(&config)?)),
         "ollama" => Ok(Box::new(ollama::OllamaProvider::new(&config)?)),
         other => anyhow::bail!("Unknown provider type: {}", other),
