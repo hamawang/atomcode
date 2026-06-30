@@ -1,0 +1,101 @@
+version: "3.9"
+
+# AtomCode Remote Ecosystem — 完整栈一键部署
+# 启动: docker compose -f docker/docker-compose.yml up -d
+# 停止: docker compose -f docker/docker-compose.yml down
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ── AtomCode Daemon ──────────────────────────────────────────────
+  daemon:
+    build:
+      context: ../..
+      dockerfile: docker/Dockerfile-Daemon
+    image: atomcode-daemon:latest
+    container_name: atomcode-daemon
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./workspace:/workspace:ro
+      - atomcode-data:/home/atomcode/.atomcode
+      - ./docker/config.toml:/home/atomcode/.atomcode/config.toml:ro
+    environment:
+      - ATOMCODE_ENGINE=v2
+      - RUST_LOG=info
+      - ATOMCODE_PROJECT_DIR=/workspace
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ── 认证服务器（QR 码 + 短信验证码） ──────────────────────────
+  auth-server:
+    build:
+      context: ../security
+      dockerfile: ../docker/Dockerfile.auth
+    image: atomcode-auth-server:latest
+    container_name: atomcode-auth
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5000:5000"
+    environment:
+      - AUTH_PORT=5000
+      - UPSTREAM_URL=http://daemon:8080
+      - JWT_SECRET=${JWT_SECRET:-change-me-in-production}
+      - JWT_EXPIRY_HOURS=24
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+      - TWILIO_PHONE_NUMBER=${TWILIO_PHONE_NUMBER:-}
+    depends_on:
+      daemon:
+        condition: service_started
+    logging: *default-logging
+
+  # ── 电话桥接（Twilio + 千问 AI） ──────────────────────────────
+  phone-bridge:
+    build:
+      context: ../phone-bridge
+      dockerfile: ../docker/Dockerfile.phone
+    image: atomcode-phone-bridge:latest
+    container_name: atomcode-phone
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6000:6000"
+    environment:
+      - PHONE_BRIDGE_PORT=6000
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+      - TWILIO_PHONE=${TWILIO_PHONE:-}
+      - NOTIFY_PHONE=${NOTIFY_PHONE:-}
+      - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
+      - WEBUI_URL=http://daemon:8080
+    depends_on:
+      daemon:
+        condition: service_started
+    logging: *default-logging
+
+  # ── frp 客户端（如果启用） ────────────────────────────────────
+  frpc:
+    image: fatedier/frpc:latest
+    container_name: atomcode-frpc
+    restart: unless-stopped
+    profiles: ["frp"]  # 只有显式启用时启动: docker compose --profile frp up
+    volumes:
+      - ../security/frp/frpc.toml:/etc/frp/frpc.toml:ro
+    depends_on:
+      daemon:
+        condition: service_started
+    logging: *default-logging
+
+volumes:
+  atomcode-data:
+    driver: local

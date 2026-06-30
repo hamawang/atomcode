@@ -1,0 +1,35 @@
+# frp 客户端配置 — 运行在本地 AtomCode 机器上
+# 启动: frpc -c frpc.toml
+
+serverAddr = "your-vps-ip"
+serverPort = 7000
+
+auth.method = "token"
+auth.token = "CHANGE-TO-YOUR-SECURE-TOKEN"
+
+# WebUI 代理
+[[proxies]]
+name = "atomcode-webui"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 8080
+customDomains = ["atomcode.yourdomain.com"]
+# 可选: HTTP 基本认证
+# httpUser = "admin"
+# httpPassword = "secure-password"
+
+# 认证服务器的 WebSocket 支持
+[[proxies]]
+name = "atomcode-auth"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 5000
+customDomains = ["auth.yourdomain.com"]
+
+# SSH（可选，用于远程调试）
+[[proxies]]
+name = "atomcode-ssh"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 22
+remotePort = 2222

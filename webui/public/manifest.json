@@ -1,0 +1,26 @@
+{
+  "name": "AtomCode WebUI",
+  "short_name": "AtomCode",
+  "description": "AI 编程助手 — 在手机上像原生 APP 一样使用",
+  "start_url": "/?source=pwa",
+  "display": "standalone",
+  "display_override": ["standalone", "window-controls-overlay"],
+  "background_color": "#1a1b26",
+  "theme_color": "#1a1b26",
+  "orientation": "any",
+  "scope": "/",
+  "categories": ["developer-tools", "productivity", "ai"],
+  "lang": "zh-CN",
+  "dir": "auto",
+  "prefer_related_applications": false,
+  "icons": [
+    { "src": "/pwa-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/pwa-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ],
+  "screenshots": [
+    { "src": "/screenshot-desktop.png", "sizes": "1280x800", "type": "image/png", "form_factor": "wide", "label": "桌面聊天界面" },
+    { "src": "/screenshot-mobile.png", "sizes": "390x844", "type": "image/png", "form_factor": "narrow", "label": "手机聊天界面" }
+  ],
+  "launch_handler": { "client_mode": "focus-existing" },
+  "edge_side_panel": { "preferred_width": 400 }
+}

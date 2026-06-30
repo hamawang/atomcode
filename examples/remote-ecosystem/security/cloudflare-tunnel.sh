@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# 一键安装脚本: 部署 Cloudflare Tunnel + 自动配置
+# 用法: curl -fsSL https://你的域名/setup.sh | bash -s -- your-domain.com
+
+set -euo pipefail
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+
+log() { echo -e "${CYAN}[$(date +%H:%M:%S)]${NC} $1"; }
+ok()  { echo -e "${GREEN}✅${NC} $1"; }
+err() { echo -e "${RED}❌${NC} $1" >&2; }
+
+DOMAIN="${1:-}"
+LOCAL_PORT="${LOCAL_PORT:-8080}"
+TUNNEL_NAME="${TUNNEL_NAME:-atomcode-webui}"
+CRED_DIR="${HOME}/.cloudflared"
+
+if [ -z "$DOMAIN" ]; then
+  echo "用法: $0 <你的域名>"
+  echo "示例: $0 atomcode.example.com"
+  exit 1
+fi
+
+echo ""
+echo "╔══════════════════════════════════════════════╗"
+echo "║   AtomCode Cloudflare Tunnel 自动部署       ║"
+echo "╠══════════════════════════════════════════════╣"
+echo "║  域名: ${DOMAIN}                              "
+echo "║  端口: ${LOCAL_PORT}                                       "
+echo "╚══════════════════════════════════════════════╝"
+echo ""
+
+# ── 步骤 1: 安装 cloudflared ────────────────────────────────────────
+step=1
+log "[${step}/6] 安装 cloudflared..."
+
+if command -v cloudflared &>/dev/null; then
+  ok "cloudflared 已安装 ($(cloudflared version))"
+else
+  if [[ "$OSTYPE" == "darwin"* ]]; then
+    brew install cloudflare/cloudflare/cloudflared
+  elif [[ "$OSTYPE" == "linux-gnu"* ]]; then
+    curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+      -o /usr/local/bin/cloudflared
+    chmod +x /usr/local/bin/cloudflared
+  else
+    err "不支持的系统: $OSTYPE"
+    err "请手动安装: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+    exit 1
+  fi
+  ok "cloudflared 安装完成"
+fi
+
+# ── 步骤 2: 登录 ────────────────────────────────────────────────────
+step=2
+log "[${step}/6] Cloudflare 登录..."
+if [ -f "${CRED_DIR}/cert.pem" ]; then
+  ok "已登录 Cloudflare"
+else
+  echo "   ⏳ 即将打开浏览器进行 Cloudflare 授权..."
+  cloudflared tunnel login
+  if [ -f "${CRED_DIR}/cert.pem" ]; then
+    ok "登录成功"
+  else
+    err "登录失败，请手动运行: cloudflared tunnel login"
+    exit 1
+  fi
+fi
+
+# ── 步骤 3: 创建隧道 ────────────────────────────────────────────────
+step=3
+log "[${step}/6] 创建隧道: ${TUNNEL_NAME}..."
+if cloudflared tunnel list | grep -q "${TUNNEL_NAME}"; then
+  ok "隧道已存在: ${TUNNEL_NAME}"
+else
+  cloudflared tunnel create "${TUNNEL_NAME}"
+  ok "隧道创建成功: ${TUNNEL_NAME}"
+fi
+
+# ── 步骤 4: 配置 DNS ────────────────────────────────────────────────
+step=4
+log "[${step}/6] 配置 DNS 记录: ${DOMAIN} → ${TUNNEL_NAME}..."
+cloudflared tunnel route dns "${TUNNEL_NAME}" "${DOMAIN}" 2>/dev/null && {
+  ok "DNS 已配置: ${DOMAIN}"
+} || {
+  log "⚠️  DNS 配置可能需要手动确认，请检查 Cloudflare Dashboard"
+}
+
+# ── 步骤 5: 生成配置文件 ────────────────────────────────────────────
+step=5
+log "[${step}/6] 生成配置文件..."
+
+CRED_FILE=$(ls -t "${CRED_DIR}"/*.json 2>/dev/null | head -1)
+if [ -z "$CRED_FILE" ]; then
+  err "未找到认证文件"
+  exit 1
+fi
+
+mkdir -p "${CRED_DIR}"
+cat > "${CRED_DIR}/config.yml" << EOF
+tunnel: ${TUNNEL_NAME}
+credentials-file: ${CRED_FILE}
+ingress:
+  - hostname: ${DOMAIN}
+    service: http://localhost:${LOCAL_PORT}
+  - service: http_status:404
+EOF
+ok "配置文件已生成: ${CRED_DIR}/config.yml"
+
+# ── 步骤 6: 启动并验证 ──────────────────────────────────────────────
+step=6
+log "[${step}/6] 启动隧道..."
+
+# 测试配置
+cloudflared tunnel ingress validate 2>/dev/null && {
+  ok "配置验证通过"
+} || {
+  err "配置验证失败，请检查 ~/.cloudflared/config.yml"
+  exit 1
+}
+
+# 后台启动
+cloudflared tunnel run "${TUNNEL_NAME}" > /tmp/cloudflared.log 2>&1 &
+TUNNEL_PID=$!
+echo "   PID: ${TUNNEL_PID}"
+
+# 等待启动
+sleep 3
+if kill -0 "${TUNNEL_PID}" 2>/dev/null; then
+  ok "隧道运行中 (PID: ${TUNNEL_PID})"
+else
+  err "隧道启动失败，查看日志: cat /tmp/cloudflared.log"
+  exit 1
+fi
+
+echo ""
+echo "🎉 部署完成！"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "  访问地址: https://${DOMAIN}"
+echo "  本地端口: http://localhost:${LOCAL_PORT}"
+echo "  隧道状态: cloudflared tunnel info ${TUNNEL_NAME}"
+echo "  查看日志: tail -f /tmp/cloudflared.log"
+echo ""
+echo "🔒 下一步: 配置安全认证"
+echo "  Cloudflare Dashboard → Zero Trust → Access"
+echo "  → Applications → Add → Self-hosted"
+echo "  → 域名: ${DOMAIN}"
+echo "  → 策略: 手机验证码 / 邮件 OTP / 社交登录"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

@@ -1,0 +1,32 @@
+# AtomCode Remote Ecosystem — Python 依赖
+# 安装: pip install -r requirements.txt
+
+# Web 框架
+flask>=3.0.0
+
+# 二维码生成
+pyqrcode>=1.2.1
+pypng>=0.20220715
+
+# JWT 认证
+pyjwt>=2.8.0
+
+# 请求客户端
+requests>=2.31.0
+
+# Twilio 电话（国际）
+twilio>=8.0.0
+
+# 阿里云语音/短信（国内）
+aliyun-python-sdk-core>=2.14.0
+aliyun-python-sdk-dyvmsapi>=3.2.0
+
+# 千问 API
+openai>=1.6.0
+
+# 工具
+python-dotenv>=1.0.0
+redis>=4.0.0    # 可选，用于多实例部署
+
+# QR 码前端生成（可选，用于 CLI 环境）
+Pillow>=10.0.0

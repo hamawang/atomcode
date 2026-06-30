@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# security/nginx/setup.sh — Nginx 反向代理自动配置
+set -euo pipefail
+
+DOMAIN="${1:-}"
+CERT_EMAIL="${2:-admin@${DOMAIN}}"
+
+if [ -z "$DOMAIN" ]; then
+  echo "用法: $0 <域名> [邮箱]"
+  echo "示例: $0 atomcode.example.com admin@example.com"
+  exit 1
+fi
+
+echo "🔧 Nginx 反向代理配置"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+# 安装 Nginx
+if ! command -v nginx &> /dev/null; then
+  echo "📦 安装 Nginx..."
+  if [[ "$OSTYPE" == "darwin"* ]]; then
+    brew install nginx
+  else
+    sudo apt update && sudo apt install -y nginx
+  fi
+fi
+
+# 安装 SSL 证书 (Let's Encrypt)
+if ! command -v certbot &> /dev/null; then
+  echo "📦 安装 Certbot..."
+  if [[ "$OSTYPE" == "darwin"* ]]; then
+    brew install certbot
+  else
+    sudo apt install -y certbot python3-certbot-nginx
+  fi
+fi
+
+# 生成 Nginx 配置
+CONF_PATH="/etc/nginx/sites-available/${DOMAIN}"
+if [[ "$OSTYPE" == "darwin"* ]]; then
+  CONF_PATH="/opt/homebrew/etc/nginx/servers/${DOMAIN}.conf"
+fi
+
+cat > "/tmp/nginx-${DOMAIN}.conf" << NGINX
+# AtomCode WebUI — SSL 反向代理
+server {
+    listen 80;
+    server_name ${DOMAIN};
+    return 301 https://\$server_name\$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name ${DOMAIN};
+
+    # SSL（首次运行 certbot 后自动配置）
+    ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+
+    # 安全头
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header X-XSS-Protection "1; mode=block" always;
+
+    # 速率限制
+    limit_req_zone \$binary_remote_addr zone=webui:10m rate=30r/s;
+    limit_req zone=webui burst=50 nodelay;
+
+    # WebUI 反向代理
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+
+    # WebSocket 支持（Streaming）
+    location /ws {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_read_timeout 86400s;
+    }
+
+    # 认证服务器
+    location /auth {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+    }
+
+    # 静态资源缓存
+    location ~* \.(jpg|jpeg|png|gif|ico|css|js|svg|woff2)$ {
+        proxy_pass http://127.0.0.1:8080;
+        expires 7d;
+        add_header Cache-Control "public, immutable";
+    }
+}
+NGINX
+
+echo "   ✅ Nginx 配置已生成: /tmp/nginx-${DOMAIN}.conf"
+
+# 申请 SSL 证书
+echo "🔒 申请 Let's Encrypt SSL 证书..."
+sudo certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
+  echo "⚠️  certbot 申请失败，请手动运行: sudo certbot --nginx -d ${DOMAIN}"
+}
+
+# 部署配置
+if [[ "$OSTYPE" == "darwin"* ]]; then
+  cp "/tmp/nginx-${DOMAIN}.conf" "$CONF_PATH"
+  brew services restart nginx
+else
+  sudo cp "/tmp/nginx-${DOMAIN}.conf" "$CONF_PATH"
+  sudo ln -sf "$CONF_PATH" "/etc/nginx/sites-enabled/"
+  sudo nginx -t && sudo systemctl reload nginx
+fi
+
+echo ""
+echo "🎉 Nginx 配置完成！"
+echo "   访问地址: https://${DOMAIN}"
+echo "   本地端口: http://localhost:8080"
+echo "   认证入口: https://${DOMAIN}/auth"

@@ -12,9 +12,44 @@
       content="AtomCode — Claude Code 的开源平替。连接任意大模型，自主多步执行，30 秒上手。"
     />
     <link rel="icon" type="image/png" href="./favicon.png" />
+    <link rel="manifest" href="./manifest.json" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="AtomCode" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="application-name" content="AtomCode" />
+    <link rel="apple-touch-icon" href="./pwa-icon-192.png" />
+    <meta name="theme-color" content="#1a1b26" />
+    <meta name="color-scheme" content="dark light" />
+    <style>
+      html { background: #1a1b26; }
+      body { margin: 0; }
+      @media (prefers-color-scheme: light) {
+        html { background: #ffffff; }
+      }
+    </style>
   </head>
   <body>
     <div id="app"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+    (function(){
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", function() {
+          navigator.serviceWorker.register("./sw.js").catch(function(e) {
+            console.warn("SW registration failed:", e);
+          });
+        });
+      }
+      if (/iPad|iPhone|iPod/.test(navigator.userAgent) && !window.navigator.standalone) {
+        var b = document.createElement("div");
+        b.id = "ios-pwa-banner";
+        b.style.cssText = "position:fixed;bottom:0;left:0;right:0;z-index:9999;background:#1a1b26;border-top:2px solid #2ac3de;color:#a9b1d6;font-family:-apple-system,sans-serif;font-size:14px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between";
+        b.innerHTML = '<span>📱 添加到主屏幕</span><span style="font-size:12px;color:#565f89">分享 ↗ → 添加到主屏幕</span><button onclick="this.parentElement.remove()" style="background:none;border:none;color:#565f89;cursor:pointer;font-size:18px">✕</button>';
+        setTimeout(function(){ document.body.appendChild(b); }, 5000);
+        b.addEventListener("click", function(){ this.remove(); });
+      }
+    })();
+    </script>
   </body>
 </html>
