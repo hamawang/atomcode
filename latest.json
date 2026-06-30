@@ -22,6 +22,10 @@
       "sha256": "3567a8466697b76f403ffd0ae0914d07171f9a9df6cf03b7e4bf382213eb36c2",
       "size": 26797824
     },
+    "ohos-x64": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
     "windows-x64": {
       "sha256": "8c2a350f8cfed095fba59893e03d8a505cbcdde354f128c2fb14fc7ce9e7d5db",
       "size": 26771600

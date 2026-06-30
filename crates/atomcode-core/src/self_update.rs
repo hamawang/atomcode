@@ -121,6 +121,7 @@ pub fn detect_target() -> Option<&'static str> {
     {
         return match std::env::consts::ARCH {
             "aarch64" | "arm64" => Some("ohos-arm64"),
+            "x86_64" => Some("ohos-x64"),
             _ => None,
         };
     }

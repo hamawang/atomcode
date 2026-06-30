@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-codingplan-crypto"
-version = "0.1.0"
+version = "4.25.7"
 
 [[package]]
 name = "atomcode-core"

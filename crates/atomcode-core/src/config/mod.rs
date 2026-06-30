@@ -37,9 +37,25 @@ pub const MACOS_RULES: &str = "";
 /// Linux-specific rules.
 pub const LINUX_RULES: &str = "";
 
+/// OHOS (KaihongOS / HarmonyOS PC) platform rules.
+pub const OHOS_RULES: &str = r##"\
+
+## OHOS (KaihongOS / HarmonyOS PC) PLATFORM RULES:
+
+- Bash is NOT available. Use `sh` (mksh) instead of `bash` for all shell commands.
+- Package management: use `bm` (bundlizer) and `ohpm`. NOT apt/brew/winget/choco.
+- File system layout differs from standard Linux — there is no `/tmp` by default.
+  Use `/data/tmp` or another writable location for temporary files.
+- Check tools: use `which` (partially available) or `type <tool_name>`.
+- Process groups: `setsid()` + TIOCNOTTY ioctl works as on Linux (value 0x5422).
+- System directories are under `/system/` (e.g. `/system/bin`, `/system/etc`).
+- User data is under `/data/` (e.g. `/data/home` for user home directories)."##;
+
 /// Get platform-specific rules for the current OS.
 pub fn platform_rules() -> &'static str {
-    if cfg!(target_os = "windows") {
+    if cfg!(target_env = "ohos") {
+        OHOS_RULES
+    } else if cfg!(target_os = "windows") {
         WINDOWS_RULES
     } else if cfg!(target_os = "macos") {
         MACOS_RULES

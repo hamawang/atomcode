@@ -19,6 +19,7 @@ const PLATFORM_PACKAGES = {
   },
   ohos: {
     arm64: "@atomgit.com/atomcode-ohos-arm64",
+    x64: "@atomgit.com/atomcode-ohos-x64",
   },
 };
 
@@ -29,7 +30,7 @@ const pkgName = PLATFORM_PACKAGES[os]?.[arch];
 if (!pkgName) {
   console.error(
     `Unsupported platform: ${os} ${arch}. ` +
-      "AtomCode provides binaries for darwin (arm64/x64), linux (arm64/x64), windows (x64), and ohos (arm64)."
+      "AtomCode provides binaries for darwin (arm64/x64), linux (arm64/x64), windows (x64), and ohos (arm64/x64)."
   );
   process.exit(1);
 }

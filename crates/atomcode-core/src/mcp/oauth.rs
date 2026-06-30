@@ -754,7 +754,7 @@ fn open_browser(url: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 fn open_browser(url: &str) -> Result<()> {
     std::process::Command::new("xdg-open")
         .arg(url)
@@ -773,6 +773,25 @@ fn open_browser(url: &str) -> Result<()> {
         // Suppress cmd.exe's own window flash; the browser it launches is unaffected
         // (parity with the capabilities/v2 oauth twin).
         .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
+    Ok(())
+}
+
+#[cfg(target_env = "ohos")]
+fn open_browser(url: &str) -> Result<()> {
+    let result = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if result.is_ok() {
+        return Ok(());
+    }
+    std::process::Command::new("aa")
+        .arg("open")
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()?;
     Ok(())
 }
