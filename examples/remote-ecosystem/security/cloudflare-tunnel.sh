@@ -105,7 +105,9 @@ log "[${step}/7] 配置 DNS 记录: ${DOMAIN} → ${TUNNEL_NAME}..."
 cloudflared tunnel route dns "${TUNNEL_NAME}" "${DOMAIN}" 2>/dev/null && {
   ok "DNS 已配置: ${DOMAIN}"
 } || {
-  log "⚠️  DNS 配置可能需要手动确认，请检查 Cloudflare Dashboard"
+# ── 步骤 4: 配置 DNS ────────────────────────────────────────────────
+step=4
+log "[${step}/7] 配置 DNS 记录: ${DOMAIN} → ${TUNNEL_NAME}..."
 }
 
 # ── 步骤 5: 生成配置文件 ────────────────────────────────────────────
