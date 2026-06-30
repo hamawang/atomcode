@@ -291,7 +291,7 @@ def ivr_handle():
     # 校验 Twilio 签名（如果已配置 AUTH_TOKEN，表示生产环境）
     if config.AUTH_TOKEN:
         from twilio.request_validator import RequestValidator
-        validator = RequestValidator(config.AUTH_TOKEN)
+        validator = RequestValidator(config.TWILIO_TOKEN)
         url = request.url
         signature = request.headers.get("X-Twilio-Signature", "")
         if not validator.validate(url, request.form, signature):
