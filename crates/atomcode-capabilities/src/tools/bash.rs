@@ -360,12 +360,18 @@ fn build_command(command: &str) -> Result<tokio::process::Command, String> {
 /// filesystem (`/mnt/c` vs `C:\`), Linux `python`/`node` (not the user's Windows ones),
 /// and a Windows `working_dir` it cannot `cd` into. Excluded from bash detection. Pure
 /// path check so it is unit-testable off Windows.
+///
+/// On modern Windows 10/11 the WSL launcher also ships as a Microsoft Store App Execution
+/// Alias under `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe` — the `where bash` PATH
+/// lookup typically lists this path *before* any Git Bash/MSYS2 entry, so it must be
+/// excluded too.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn is_wsl_launcher(path: &std::path::Path) -> bool {
     let s = path.to_string_lossy().to_ascii_lowercase();
     s.contains(r"\windows\system32\")
         || s.contains(r"\windows\syswow64\")
         || s.contains(r"\windows\sysnative\")
+        || s.contains(r"\microsoft\windowsapps\")
 }
 
 /// Detect a Git Bash / MSYS2 bash on Windows. Checks PATH (`where bash`) then common
@@ -953,6 +959,10 @@ mod tests {
         assert!(is_wsl_launcher(Path::new(r"C:\Windows\System32\bash.exe")));
         assert!(is_wsl_launcher(Path::new(r"C:\Windows\SysWOW64\bash.exe")));
         assert!(is_wsl_launcher(Path::new(r"C:\Windows\Sysnative\bash.exe")));
+        // WindowsApps WSL launcher (modern Windows 10/11 Store WSL) — must be rejected.
+        assert!(is_wsl_launcher(Path::new(
+            r"C:\Users\testuser\AppData\Local\Microsoft\WindowsApps\bash.exe"
+        )));
         // Git Bash / MSYS2 are real shells we CAN use — must NOT be rejected.
         assert!(!is_wsl_launcher(Path::new(r"C:\Program Files\Git\bin\bash.exe")));
         assert!(!is_wsl_launcher(Path::new(r"C:\msys64\usr\bin\bash.exe")));
