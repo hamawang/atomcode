@@ -140,6 +140,13 @@ See [Permission Model](./docs/security/permission-model.md) for the full design 
 
 - 📊 Anonymous telemetry (opt-out) — see [docs/telemetry.md](docs/telemetry.md)
 
+### Hooks
+
+- **Custom hooks** — inject custom logic before/after tool execution, after turn completion, or during system prompt construction (shell / Python scripts or HTTP webhooks)
+- **Trigger events** — `pre_tool`, `post_tool`, `post_turn`, `system_prompt`
+- **CC-compatible** — supports Claude Code `.hooks.json` format
+- See [Hooks documentation](./docs/hooks.md)
+
 ## Installation
 
 ### From Source (recommended)

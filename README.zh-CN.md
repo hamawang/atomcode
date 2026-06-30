@@ -140,6 +140,13 @@ AtomCode 是一款住在你终端里的 AI 编码助手。用自然语言给它�
 
 - 📊 匿名遥测（默认开启，可关闭）— 详见 [docs/telemetry.md](docs/telemetry.md)
 
+### 扩展钩子 (Hooks)
+
+- **自定义钩子** —— 在工具执行前后、Turn 完成后、系统 prompt 构建时注入自定义逻辑（Shell / Python 脚本或 HTTP Webhook）
+- **触发时机** —— `pre_tool`、`post_tool`、`post_turn`、`system_prompt`
+- **CC 兼容** —— 兼容 Claude Code 的 `.hooks.json` 格式
+- 详见 [Hooks 文档](./docs/hooks.md)
+
 ## 安装
 
 ### 从源码构建（推荐）
