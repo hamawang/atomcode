@@ -532,7 +532,7 @@ function applyCode(content: string) {
 
 <style scoped>
 .ai-chat-panel {
-  border-left: 1px solid #2a2a2a;
+  border-left: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
@@ -565,7 +565,7 @@ function applyCode(content: string) {
   align-items: center;
   justify-content: space-between;
   padding: 0 12px;
-  border-bottom: 1px solid #2a2a2a;
+  border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
@@ -708,7 +708,7 @@ function applyCode(content: string) {
 .markdown-body :deep(p) { margin: 0 0 8px 0; }
 .markdown-body :deep(p:last-child) { margin-bottom: 0; }
 .markdown-body :deep(pre) {
-  border: 1px solid #2a2a2a;
+  border: 1px solid var(--border-subtle);
   border-radius: 6px;
   padding: 10px 12px;
   overflow-x: auto;
@@ -870,13 +870,13 @@ function applyCode(content: string) {
 
 /* Input Section */
 .input-section {
-  border-top: 1px solid #2a2a2a;
+  border-top: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
 .input-container {
   padding: 0 12px;
-  border-bottom: 1px solid #2a2a2a;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .chat-input {
@@ -1155,7 +1155,7 @@ function applyCode(content: string) {
   align-items: center;
   justify-content: space-between;
   padding: 0 12px;
-  border-bottom: 1px solid #2a2a2a;
+  border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 

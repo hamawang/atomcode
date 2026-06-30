@@ -2,7 +2,9 @@ import { app, BrowserWindow, ipcMain, shell, dialog } from 'electron'
 import { join, normalize } from 'path'
 import { is } from '@electron-toolkit/utils'
 import { readdir, readFile, writeFile, stat, mkdir, rename, rm } from 'fs/promises'
+import { existsSync } from 'fs'
 import { homedir } from 'os'
+import { execSync } from 'child_process'
 import { BackendManager } from './backend-manager'
 import { PtyManager } from './pty-manager'
 import { SSHManager } from './ssh-manager'
@@ -61,6 +63,45 @@ function setupWindowIPC(): void {
 }
 
 // ─── File System IPC ────────────────────────────────
+
+/** 在 PATH 环境变量中查找可执行文件 */
+function findProgramInPath(name: string): string | null {
+  const isWindows = process.platform === 'win32'
+  const paths = (process.env.PATH || '').split(isWindows ? ';' : ':')
+  const exts = isWindows ? (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';') : ['']
+  for (const dir of paths) {
+    if (!dir) continue
+    for (const ext of exts) {
+      const full = join(dir, name + ext)
+      if (existsSync(full)) return full
+    }
+  }
+  return null
+}
+
+/** 读取 Git for Windows 安装路径（优先 HKLM， fallback HKCU） */
+function findGitBashFromRegistry(): string | null {
+  if (process.platform !== 'win32') return null
+  const queries = [
+    'reg query "HKLM\\SOFTWARE\\GitForWindows" /v InstallPath',
+    'reg query "HKCU\\SOFTWARE\\GitForWindows" /v InstallPath',
+  ]
+  for (const query of queries) {
+    try {
+      const output = execSync(query, { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'] })
+      const match = output.match(/InstallPath\s+REG_SZ\s+(.+)/)
+      if (match) {
+        const installPath = match[1].trim()
+        const bashPath = join(installPath, 'bin', 'bash.exe')
+        if (existsSync(bashPath)) return bashPath
+      }
+    } catch {
+      // ignore registry errors
+    }
+  }
+  return null
+}
+
 function setupFSIPC(): void {
   // 读取目录内容
   ipcMain.handle('fs:readDir', async (_event, dirPath: string) => {
@@ -206,6 +247,18 @@ function setupFSIPC(): void {
       throw new Error(`Failed to list files: ${err.message}`)
     }
   })
+
+  // 检查文件是否存在
+  ipcMain.handle('fs:exists', (_event, filePath: string) => existsSync(filePath))
+
+  // 按环境变量 PATH 查找可执行文件；对 bash 额外读取 Git for Windows 注册表
+  ipcMain.handle('fs:resolveProgram', (_event, name: string) => {
+    if (name === 'bash') {
+      const gitBash = findGitBashFromRegistry()
+      if (gitBash) return gitBash
+    }
+    return findProgramInPath(name)
+  })
 }
 
 // ─── PTY IPC ────────────────────────────────────────
@@ -227,10 +280,6 @@ function setupPtyIPC(): void {
 
   ipcMain.handle('pty:destroy', (_event, id: string) => {
     ptyManager!.destroy(id)
-  })
-
-  ipcMain.handle('pty:list', () => {
-    return ptyManager!.list()
   })
 }
 
@@ -254,10 +303,6 @@ function setupSSHIPC(): void {
 
   ipcMain.handle('ssh:disconnect', (_event, id: string) => {
     sshManager!.disconnect(id)
-  })
-
-  ipcMain.handle('ssh:list', () => {
-    return sshManager!.list()
   })
 
   // 后端端口查询（渲染进程启动时兜底获取，防止 backend:status 事件丢失）

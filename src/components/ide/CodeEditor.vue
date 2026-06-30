@@ -428,7 +428,7 @@ defineExpose({ openFile, getActiveFile, getSelection, applyCodeChange })
   height: 32px;
   display: flex;
   align-items: flex-end;
-  border-bottom: 1px solid #1a1a1a;
+  border-bottom: 1px solid var(--divider-primary);
   padding: 0 4px;
   gap: 1px;
   flex-shrink: 0;
@@ -467,7 +467,7 @@ defineExpose({ openFile, getActiveFile, getSelection, applyCodeChange })
 
 .editor-tab.active {
   color: #ffffff;
-  border-color: #1a1a1a;
+  border-color: var(--divider-primary);
   margin-bottom: -1px;
   padding-bottom: 1px;
 }

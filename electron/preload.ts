@@ -35,13 +35,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fsGetSkillsDir: () => ipcRenderer.invoke('fs:getSkillsDir'),
   fsRmRF: (targetPath: string) => ipcRenderer.invoke('fs:rmRF', targetPath),
   fsListFilesRecursive: (dirPath: string) => ipcRenderer.invoke('fs:listFilesRecursive', dirPath),
+  fsExists: (filePath: string) => ipcRenderer.invoke('fs:exists', filePath),
+  fsResolveProgram: (name: string) => ipcRenderer.invoke('fs:resolveProgram', name),
 
   // PTY 终端
-  ptyCreate: (opts?: { shell?: string; cwd?: string; cols?: number; rows?: number }) => ipcRenderer.invoke('pty:create', opts),
+  ptyCreate: (opts?: { shell?: string; args?: string[]; cwd?: string; cols?: number; rows?: number }) => ipcRenderer.invoke('pty:create', opts),
   ptyWrite: (id: string, data: string) => ipcRenderer.invoke('pty:write', id, data),
   ptyResize: (id: string, cols: number, rows: number) => ipcRenderer.invoke('pty:resize', id, cols, rows),
   ptyDestroy: (id: string) => ipcRenderer.invoke('pty:destroy', id),
-  ptyList: () => ipcRenderer.invoke('pty:list'),
   onPtyData: (callback: (data: { id: string; data: string }) => void) => {
     const handler = (_event: any, data: any) => callback(data)
     ipcRenderer.on('pty:data', handler)
@@ -58,7 +59,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   sshWrite: (id: string, data: string) => ipcRenderer.invoke('ssh:write', id, data),
   sshResize: (id: string, cols: number, rows: number) => ipcRenderer.invoke('ssh:resize', id, cols, rows),
   sshDisconnect: (id: string) => ipcRenderer.invoke('ssh:disconnect', id),
-  sshList: () => ipcRenderer.invoke('ssh:list'),
   onSshData: (callback: (data: { id: string; data: string }) => void) => {
     const handler = (_event: any, data: any) => callback(data)
     ipcRenderer.on('ssh:data', handler)
@@ -71,49 +71,4 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 })
 
-/**
- * TypeScript 类型声明（同步到 src/env.d.ts）
- */
-export interface ElectronAPI {
-  windowMinimize: () => Promise<void>
-  windowMaximize: () => Promise<void>
-  windowClose: () => Promise<void>
-  windowIsMaximized: () => Promise<boolean>
-  onBackendStatus: (callback: (data: { status: string; port?: number; error?: string }) => void) => () => void
-  getBackendPort: () => Promise<number>
-  fsReadDir: (dirPath: string) => Promise<FileEntry[]>
-  fsReadFile: (filePath: string) => Promise<string>
-  fsWriteFile: (filePath: string, content: string) => Promise<void>
-  fsSelectFolder: () => Promise<string | null>
-  fsGetHomePath: () => Promise<string>
-  fsMkdir: (dirPath: string) => Promise<void>
-  fsRename: (oldPath: string, newPath: string) => Promise<void>
-  fsTrash: (filePath: string) => Promise<void>
-  fsWriteBinaryFile: (filePath: string, base64Data: string) => Promise<void>
-  fsPathJoin: (...segments: string[]) => Promise<string>
-  fsGetSkillsDir: () => Promise<string>
-  fsRmRF: (targetPath: string) => Promise<void>
-  fsListFilesRecursive: (dirPath: string) => Promise<string[]>
-  ptyCreate: (opts?: { shell?: string; cwd?: string; cols?: number; rows?: number }) => Promise<{ id: string; shell: string }>
-  ptyWrite: (id: string, data: string) => Promise<void>
-  ptyResize: (id: string, cols: number, rows: number) => Promise<void>
-  ptyDestroy: (id: string) => Promise<void>
-  ptyList: () => Promise<Array<{ id: string; shell: string; cwd: string }>>
-  onPtyData: (callback: (data: { id: string; data: string }) => void) => () => void
-  onPtyExit: (callback: (data: { id: string; exitCode: number }) => void) => () => void
-  sshConnect: (config: any) => Promise<{ id: string; name: string }>
-  sshWrite: (id: string, data: string) => Promise<void>
-  sshResize: (id: string, cols: number, rows: number) => Promise<void>
-  sshDisconnect: (id: string) => Promise<void>
-  sshList: () => Promise<Array<{ id: string; connectionId: string; name: string }>>
-  onSshData: (callback: (data: { id: string; data: string }) => void) => () => void
-  onSshClose: (callback: (data: { id: string }) => void) => () => void
-}
-
-export interface FileEntry {
-  name: string
-  path: string
-  isDirectory: boolean
-  size: number
-  modified: number
-}
+// ElectronAPI / FileEntry 类型声明位于 src/env.d.ts（渲染进程通过 window.electronAPI 消费）

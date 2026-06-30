@@ -31,6 +31,7 @@ class StreamChatRequest(BaseModel):
 
 class CreateConversationRequest(BaseModel):
     title: Optional[str] = None
+    workspace_id: Optional[str] = None  # 关联工作目录（None = 普通对话）
 
 
 class UpdateTitleRequest(BaseModel):
@@ -163,7 +164,7 @@ async def list_conversations(limit: int = 50, offset: int = 0):
 async def create_conversation(req: CreateConversationRequest):
     """创建新会话"""
     title = req.title or "New Chat"
-    return db.create_conversation(title=title)
+    return db.create_conversation(title=title, workspace_id=req.workspace_id)
 
 
 @router.get("/chat/conversations/{cid}/messages")

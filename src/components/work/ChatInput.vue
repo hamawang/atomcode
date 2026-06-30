@@ -55,13 +55,13 @@
               <span class="model-name">{{ currentModelName }}</span>
               <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
-            <div v-if="showModelMenu" class="model-menu">
+            <div v-if="showModelMenu" class="model-menu" @click.stop>
               <div
                 v-for="model in models"
                 :key="model.id"
                 class="model-menu-item"
                 :class="{ active: model.id === currentModelId }"
-                @click="selectModel(model.id)"
+                @click.stop="selectModel(model.id)"
               >
                 <span class="model-menu-label">{{ model.full_id || model.name }}</span>
               </div>
@@ -87,33 +87,73 @@
     </div>
 
     <div class="workspace-bar">
-      <button class="workspace-dropdown" @click="$emit('open-workspace')">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-          <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
-          <line x1="8" y1="21" x2="16" y2="21"/>
-          <line x1="12" y1="17" x2="12" y2="21"/>
-        </svg>
-        <span>本地</span>
-        <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-      </button>
-      <button class="workspace-dropdown folder-dropdown" @click="$emit('add-workspace')">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-          <line x1="12" y1="11" x2="12" y2="17"/>
-          <line x1="9" y1="14" x2="15" y2="14"/>
-        </svg>
-        <span v-if="currentWorkspace">{{ currentWorkspace.name }}</span>
-        <span v-else class="folder-placeholder">选择文件夹（可选）</span>
-        <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-      </button>
+      <div class="folder-dropdown-wrap" @click.stop="showFolderMenu = !showFolderMenu">
+        <button class="workspace-dropdown folder-dropdown">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            <line x1="12" y1="11" x2="12" y2="17"/>
+            <line x1="9" y1="14" x2="15" y2="14"/>
+          </svg>
+          <span v-if="currentWorkspace">{{ currentWorkspace.name }}</span>
+          <span v-else class="folder-placeholder">选择工作目录</span>
+          <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div v-if="showFolderMenu" class="folder-menu" @click.stop>
+          <div class="folder-menu-item" @click.stop="onReplaceWorkspace">
+            <svg class="folder-menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <rect x="3" y="4" width="18" height="16" rx="2"/>
+              <line x1="3" y1="10" x2="21" y2="10"/>
+              <line x1="12" y1="4" x2="12" y2="20"/>
+              <line x1="11" y1="7" x2="13" y2="7"/>
+            </svg>
+            <span class="folder-menu-label">清空并替换目录</span>
+          </div>
+          <div
+            class="folder-menu-item folder-menu-trigger"
+            :class="{ active: showFolderSubmenu }"
+            @click.stop="showFolderSubmenu = !showFolderSubmenu"
+            @mouseenter="showFolderSubmenu = true"
+          >
+            <svg class="folder-menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="9"/>
+              <polyline points="12 7 12 12 15 14"/>
+            </svg>
+            <span class="folder-menu-label">最近使用的目录</span>
+            <svg class="folder-menu-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 6 15 12 9 18"/></svg>
+            <div
+              v-if="showFolderSubmenu"
+              class="folder-submenu"
+              @click.stop
+              @mouseleave="showFolderSubmenu = false"
+            >
+              <div
+                v-for="ws in otherWorkspaces"
+                :key="ws.id"
+                class="folder-submenu-item"
+                :class="{ active: currentWorkspace?.id === ws.id }"
+                @click.stop="onSelectRecentWorkspace(ws.id)"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                </svg>
+                <span class="folder-submenu-name">{{ ws.name }}</span>
+              </div>
+              <div v-if="otherWorkspaces.length === 0" class="folder-submenu-empty">
+                暂无其他目录
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import type { ModelConfig, Workspace } from '@/api/client'
 import { useSkillStore } from '@/stores/skills'
+import { useChatStore } from '@/stores/chat'
 
 const props = defineProps<{
   streaming: boolean
@@ -126,11 +166,11 @@ const emit = defineEmits<{
   send: [content: string, skillIds: string[]]
   abort: []
   'update:selectedModelId': [id: string]
-  'open-workspace': []
-  'add-workspace': []
+  'select-workspace': [id: string]
 }>()
 
 const skillStore = useSkillStore()
+const chatStore = useChatStore()
 const inputText = ref('')
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const selectedSkillIds = ref<string[]>([])
@@ -148,6 +188,36 @@ const currentModelName = computed(() => {
 function selectModel(id: string) {
   emit('update:selectedModelId', id)
   showModelMenu.value = false
+}
+
+// ── 文件夹选择器 ──
+const showFolderMenu = ref(false)
+const showFolderSubmenu = ref(false)
+
+const otherWorkspaces = computed(() =>
+  chatStore.workspaces
+    .filter(w => w.id !== props.currentWorkspace?.id)
+    .slice(0, 5)
+)
+
+function onReplaceWorkspace() {
+  showFolderMenu.value = false
+  showFolderSubmenu.value = false
+  try {
+    window.electronAPI?.fsSelectFolder().then((path) => {
+      if (path) {
+        chatStore.replaceWorkspace(path)
+      }
+    })
+  } catch (e) {
+    console.error('选择文件夹失败:', e)
+  }
+}
+
+function onSelectRecentWorkspace(id: string) {
+  showFolderMenu.value = false
+  showFolderSubmenu.value = false
+  emit('select-workspace', id)
 }
 
 // ── @ 技能触发 ──
@@ -291,6 +361,26 @@ function autoResize() {
   }
 }
 
+// ── 全局点击外部关闭弹窗 ──
+function handleDocumentClick(e: MouseEvent) {
+  const target = e.target as HTMLElement
+  if (showFolderMenu.value && !target.closest('.folder-dropdown-wrap')) {
+    showFolderMenu.value = false
+    showFolderSubmenu.value = false
+  }
+  if (showModelMenu.value && !target.closest('.model-selector-wrap')) {
+    showModelMenu.value = false
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('click', handleDocumentClick)
+})
+
+onUnmounted(() => {
+  document.removeEventListener('click', handleDocumentClick)
+})
+
 </script>
 
 <style scoped>
@@ -299,7 +389,7 @@ function autoResize() {
 }
 
 .input-card {
-  border: 1px solid #2a2a2a;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   padding: 10px 12px 6px;
   transition: border-color var(--transition-fast);
@@ -343,7 +433,7 @@ function autoResize() {
   bottom: 100%;
   left: 0;
   margin-bottom: 4px;
-  border: 1px solid #2a2a2a;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
   min-width: 260px;
@@ -467,7 +557,7 @@ function autoResize() {
   bottom: 100%;
   right: 0;
   margin-bottom: 4px;
-  border: 1px solid #2a2a2a;
+  border: 1px solid var(--border-subtle);
   border-radius: 6px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
   min-width: 180px;
@@ -612,13 +702,19 @@ function autoResize() {
 }
 
 .workspace-bar {
-  border: 1px solid #2a2a2a;
+  border: 1px solid var(--border-subtle);
   border-top: none;
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
   padding: 4px 8px;
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.folder-dropdown-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
 }
 
 .workspace-dropdown {
@@ -654,6 +750,122 @@ function autoResize() {
 }
 
 .folder-placeholder {
+  color: var(--text-tertiary);
+}
+
+/* ── 文件夹弹窗 ── */
+.folder-menu {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: #1a1a1a;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  min-width: 220px;
+  padding: 4px;
+  z-index: 100;
+}
+
+.folder-menu-item {
+  height: 30px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-primary);
+  transition: background 0.1s;
+}
+
+.folder-menu-item:hover,
+.folder-menu-item.active {
+  background: var(--bg-hover);
+}
+
+.folder-menu-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.folder-menu-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-menu-chevron {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+
+/* ── 子菜单 ── */
+.folder-submenu {
+  position: absolute;
+  top: 0;
+  left: 100%;
+  margin-left: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: #1a1a1a;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  min-width: 200px;
+  max-width: 280px;
+  padding: 4px;
+  z-index: 110;
+}
+
+.folder-submenu-item {
+  height: 30px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-primary);
+  transition: background 0.1s;
+}
+
+.folder-submenu-item:hover {
+  background: var(--bg-hover);
+}
+
+.folder-submenu-item.active {
+  color: #ffffff;
+  background: rgba(97, 92, 237, 0.15);
+}
+
+.folder-submenu-item svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.folder-submenu-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-submenu-empty {
+  height: 30px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  font-size: 12px;
   color: var(--text-tertiary);
 }
 

@@ -42,6 +42,7 @@ export interface IdeConversation {
 }
 
 const STORAGE_KEY = 'ckun-ide-conversations'
+const FOLDER_KEY = 'ckun-ide-last-folder'
 const MAX_FILE_LINES = 2000
 
 function loadConversations(): IdeConversation[] {
@@ -55,6 +56,22 @@ function loadConversations(): IdeConversation[] {
 
 function saveConversations(convs: IdeConversation[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(convs))
+}
+
+function loadLastFolderPath(): string | null {
+  try {
+    return localStorage.getItem(FOLDER_KEY)
+  } catch {
+    return null
+  }
+}
+
+function saveLastFolderPath(path: string | null) {
+  if (path) {
+    localStorage.setItem(FOLDER_KEY, path)
+  } else {
+    localStorage.removeItem(FOLDER_KEY)
+  }
 }
 
 function genId(): string {
@@ -73,9 +90,15 @@ export const useIdeStore = defineStore('ide', () => {
   const currentConvId = ref<string | null>(null)
   const streaming = ref(false)
   const showAiPanel = ref(false)
+  const lastFolderPath = ref<string | null>(loadLastFolderPath())
 
   function toggleAiPanel() {
     showAiPanel.value = !showAiPanel.value
+  }
+
+  function setLastFolderPath(path: string | null) {
+    lastFolderPath.value = path
+    saveLastFolderPath(path)
   }
 
   // ── Computed ──
@@ -334,12 +357,13 @@ export const useIdeStore = defineStore('ide', () => {
     messages,
     streaming,
     showAiPanel,
+    lastFolderPath,
     toggleAiPanel,
     setCodeEditor,
+    setLastFolderPath,
     createConversation,
     switchConversation,
     deleteConversation,
-    updateConversationTitle,
     sendMessage,
     sendQuickAction,
     abortStream,

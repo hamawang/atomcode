@@ -158,15 +158,6 @@ export class SSHManager {
     }
   }
 
-  /** 列出所有活跃会话 */
-  list(): Array<{ id: string; connectionId: string; name: string }> {
-    return Array.from(this.sessions.values()).map(({ id, connectionId, name }) => ({
-      id,
-      connectionId,
-      name,
-    }))
-  }
-
   /** 清理所有会话 */
   disconnectAll(): void {
     for (const session of this.sessions.values()) {

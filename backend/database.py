@@ -90,18 +90,25 @@ def _new_id() -> str:
 # ── 会话 CRUD ──
 
 
-def create_conversation(title: str = "New Chat") -> dict:
-    """创建新会话"""
+def create_conversation(title: str = "New Chat", workspace_id: Optional[str] = None) -> dict:
+    """创建新会话 (workspace_id 为 None 表示普通对话；否则归属指定工作目录)"""
     cid = _new_id()
     now = _now()
     conn = _get_conn()
     try:
         conn.execute(
-            "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
-            (cid, title, now, now),
+            "INSERT INTO conversations (id, title, status, workspace_id, created_at, updated_at) VALUES (?, ?, 'completed', ?, ?, ?)",
+            (cid, title, workspace_id, now, now),
         )
         conn.commit()
-        return {"id": cid, "title": title, "created_at": now, "updated_at": now}
+        return {
+            "id": cid,
+            "title": title,
+            "status": "completed",
+            "workspace_id": workspace_id,
+            "created_at": now,
+            "updated_at": now,
+        }
     finally:
         conn.close()
 
@@ -263,11 +270,11 @@ def get_recent_messages(conversation_id: str, limit: int = 20) -> list[dict]:
 
 
 def list_workspaces() -> list[dict]:
-    """获取所有工作区列表"""
+    """获取所有工作区列表（当前激活项在前；其余按最近使用 updated_at 倒序）"""
     conn = _get_conn()
     try:
         rows = conn.execute(
-            "SELECT id, name, path, is_active, created_at, updated_at FROM workspaces ORDER BY is_active DESC, created_at DESC"
+            "SELECT id, name, path, is_active, created_at, updated_at FROM workspaces ORDER BY is_active DESC, updated_at DESC"
         ).fetchall()
         return [dict(r) for r in rows]
     finally:
@@ -329,6 +336,53 @@ def activate_workspace(wid: str) -> Optional[dict]:
             (wid,),
         ).fetchone()
         return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def replace_workspace(name: str, path: str) -> dict:
+    """清空并替换：取消所有工作区激活状态，激活指定目录
+    - path 已存在：复用记录并激活
+    - path 不存在：创建新记录并激活
+    """
+    now = _now()
+    conn = _get_conn()
+    try:
+        conn.execute("UPDATE workspaces SET is_active = 0")
+        row = conn.execute(
+            "SELECT id, name, path, is_active, created_at, updated_at FROM workspaces WHERE path = ?",
+            (path,),
+        ).fetchone()
+
+        if row:
+            conn.execute(
+                "UPDATE workspaces SET is_active = 1, name = ?, updated_at = ? WHERE id = ?",
+                (name, now, row["id"]),
+            )
+            conn.commit()
+            return {
+                "id": row["id"],
+                "name": name,
+                "path": row["path"],
+                "is_active": 1,
+                "created_at": row["created_at"],
+                "updated_at": now,
+            }
+
+        wid = _new_id()
+        conn.execute(
+            "INSERT INTO workspaces (id, name, path, is_active, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
+            (wid, name, path, now, now),
+        )
+        conn.commit()
+        return {
+            "id": wid,
+            "name": name,
+            "path": path,
+            "is_active": 1,
+            "created_at": now,
+            "updated_at": now,
+        }
     finally:
         conn.close()
 

@@ -48,14 +48,16 @@ export class PtyManager {
   }
 
   /** 创建新终端会话 */
-  create(opts?: { shell?: string; cwd?: string; cols?: number; rows?: number }): { id: string; shell: string } {
+  create(opts?: { shell?: string; args?: string[]; cwd?: string; cols?: number; rows?: number }): { id: string; shell: string } {
     const id = `pty-${this.nextId++}`
     const shell = opts?.shell || this.getDefaultShell()
+    const args = opts?.args || []
     const cwd = opts?.cwd || this.getDefaultCwd()
     const cols = opts?.cols || 80
     const rows = opts?.rows || 24
 
-    const proc = pty.spawn(shell, [], {
+    console.log(`[PtyManager] spawning shell: ${shell}, args: ${JSON.stringify(args)}, cwd: ${cwd}`)
+    const proc = pty.spawn(shell, args, {
       name: 'xterm-256color',
       cols,
       rows,
@@ -72,6 +74,7 @@ export class PtyManager {
 
     // 退出事件
     proc.onExit(({ exitCode }) => {
+      console.log(`[PtyManager] shell exited: ${shell}, exitCode: ${exitCode}`)
       this.sessions.delete(id)
       this.safeSend('pty:exit', { id, exitCode })
     })
@@ -106,15 +109,6 @@ export class PtyManager {
       session.process.kill()
       this.sessions.delete(id)
     }
-  }
-
-  /** 列出所有活跃会话 */
-  list(): Array<{ id: string; shell: string; cwd: string }> {
-    return Array.from(this.sessions.values()).map(({ id, shell, cwd }) => ({
-      id,
-      shell,
-      cwd,
-    }))
   }
 
   /** 清理所有会话 */

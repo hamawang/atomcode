@@ -48,27 +48,84 @@ export const useSSHStore = defineStore('ssh', () => {
 
   // ─── Computed ─────────────────────────────────
   const localSessions = computed(() => sessions.value.filter(s => s.type === 'local'))
-  const remoteSessions = computed(() => sessions.value.filter(s => s.type === 'remote'))
   const activeSession = computed(() => sessions.value.find(s => s.id === activeSessionId.value))
-  const activeSessionType = computed(() => activeSession.value?.type ?? null)
 
   // ─── 本地终端 ─────────────────────────────────
+
+  /** 解析 shell 到实际可执行文件路径（Windows 下检测常见安装位置） */
+  async function resolveShellPath(shell: string): Promise<string> {
+    const api = window.electronAPI
+    if (!api) throw new Error('Electron API not available')
+
+    // 非 Windows 环境直接使用 shell 名
+    const isWindows = navigator.userAgent.includes('Windows')
+    if (!isWindows) return shell
+
+    const systemRoot = 'C:\\Windows'
+    const pf = 'C:\\Program Files'
+    const pf86 = 'C:\\Program Files (x86)'
+
+    // 优先通过主进程解析 PATH / 注册表
+    const resolvedFromPath = shell === 'Git Bash'
+      ? await api.fsResolveProgram('bash')
+      : shell === 'PowerShell'
+        ? (await api.fsResolveProgram('pwsh')) || (await api.fsResolveProgram('powershell'))
+        : null
+
+    const candidates: Record<string, string[]> = {
+      CMD: [`${systemRoot}\\System32\\cmd.exe`, 'cmd.exe'],
+      PowerShell: [
+        ...(resolvedFromPath ? [resolvedFromPath] : []),
+        `${pf}\\PowerShell\\7\\pwsh.exe`,
+        `${pf}\\PowerShell\\7-preview\\pwsh.exe`,
+        `${systemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
+        'pwsh.exe',
+        'powershell.exe',
+      ],
+      'Git Bash': [
+        ...(resolvedFromPath ? [resolvedFromPath] : []),
+        `${pf}\\Git\\bin\\bash.exe`,
+        `${pf}\\Git\\usr\\bin\\bash.exe`,
+        `${pf86}\\Git\\bin\\bash.exe`,
+        `${pf86}\\Git\\usr\\bin\\bash.exe`,
+        'bash.exe',
+        'bash',
+      ],
+      WSL: [`${systemRoot}\\System32\\wsl.exe`, 'wsl.exe'],
+    }
+
+    const list = candidates[shell] || [shell]
+    for (const path of list) {
+      if (await api.fsExists(path)) return path
+    }
+
+    throw new Error(`未找到 ${shell}，请确认已安装并添加到系统 PATH`)
+  }
+
+  /** 获取 shell 启动参数（解决某些 shell 被 node-pty 启动后立即退出的问题） */
+  function getShellArgs(shell: string): string[] {
+    switch (shell) {
+      case 'PowerShell':
+        return ['-NoLogo', '-NoExit']
+      case 'Git Bash':
+        return ['--login', '-i']
+      case 'CMD':
+        // /K 执行后保留窗口；不传参时 CMD 默认就是交互式，保留空数组
+        return []
+      case 'WSL':
+        return []
+      default:
+        return []
+    }
+  }
+
   async function createLocalTerminal(shell: string): Promise<string> {
     const api = window.electronAPI
     if (!api) throw new Error('Electron API not available')
 
-    // Windows 下根据 shell 名映射实际路径
-    const shellPath = shell === 'PowerShell'
-      ? 'powershell.exe'
-      : shell === 'CMD'
-        ? 'cmd.exe'
-        : shell === 'Git Bash'
-          ? 'bash'
-          : shell === 'WSL'
-            ? 'wsl.exe'
-            : shell
-
-    const result = await api.ptyCreate({ shell: shellPath })
+    const shellPath = await resolveShellPath(shell)
+    const args = getShellArgs(shell)
+    const result = await api.ptyCreate({ shell: shellPath, args })
 
     sessions.value.push({
       id: result.id,
@@ -208,9 +265,7 @@ export const useSSHStore = defineStore('ssh', () => {
     sessions,
     activeSessionId,
     activeSession,
-    activeSessionType,
     localSessions,
-    remoteSessions,
     connecting,
     createLocalTerminal,
     connectRemote,

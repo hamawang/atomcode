@@ -5,6 +5,7 @@
       :active-page="activePage"
       :conversations="chatStore.conversations"
       :current-id="chatStore.currentConversationId"
+      :workspaces="chatStore.workspaces"
       @navigate="handleNavigate"
       @new-chat="handleNewChat"
       @switch="handleSwitchConversation"
@@ -29,8 +30,7 @@
                 @send="handleSend"
                 @abort="chatStore.abortStream()"
                 @update:selected-model-id="chatStore.selectedModelId = $event"
-                @open-workspace="handleOpenWorkspaceDropdown"
-                @add-workspace="handleAddWorkspace"
+                @select-workspace="handleSelectWorkspace"
               />
             </div>
           </div>
@@ -51,8 +51,7 @@
               @send="handleSend"
               @abort="chatStore.abortStream()"
               @update:selected-model-id="chatStore.selectedModelId = $event"
-              @open-workspace="handleOpenWorkspaceDropdown"
-              @add-workspace="handleAddWorkspace"
+              @select-workspace="handleSelectWorkspace"
             />
           </div>
         </template>
@@ -73,33 +72,11 @@
         @delete-conversation="handleDeleteConversation"
       />
     </div>
-
-    <!-- 工作区选择下拉 -->
-    <div v-if="showWorkspaceMenu" class="workspace-menu">
-      <button
-        v-for="ws in chatStore.workspaces"
-        :key="ws.id"
-        class="workspace-menu-item"
-        :class="{ active: chatStore.currentWorkspace?.id === ws.id }"
-        @click="handleSelectWorkspace(ws.id)"
-      >
-        {{ ws.name }}
-      </button>
-      <div class="workspace-menu-divider"></div>
-      <button class="workspace-menu-item add-item" @click="handleAddWorkspace">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-          <line x1="12" y1="11" x2="12" y2="17"/>
-          <line x1="9" y1="14" x2="15" y2="14"/>
-        </svg>
-        添加文件夹
-      </button>
-    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { useChatStore } from '@/stores/chat'
 import { useScheduler } from '@/composables/useScheduler'
@@ -114,7 +91,6 @@ const appStore = useAppStore()
 const chatStore = useChatStore()
 
 const activePage = ref<string>('home')
-const showWorkspaceMenu = ref(false)
 
 // 初始化定时任务调度器
 useScheduler()
@@ -123,35 +99,27 @@ onMounted(async () => {
   // 等待后端就绪（最多等 10 秒）
   const waitForBackend = () => new Promise<void>((resolve) => {
     if (appStore.backendStatus === 'ready') return resolve()
-    const unwatch = watch(() => appStore.backendStatus, (s) => {
-      if (s === 'ready') { unwatch(); resolve() }
+    const stop = watch(() => appStore.backendStatus, (s) => {
+      if (s === 'ready') { stop(); resolve() }
     })
-    setTimeout(() => { unwatch(); resolve() }, 10000)
+    setTimeout(() => { stop(); resolve() }, 10000)
   })
   await waitForBackend()
   await chatStore.fetchModels()
   await chatStore.fetchConversations()
   await chatStore.fetchWorkspaces()
-  document.addEventListener('click', handleClickOutside)
 })
-
-onUnmounted(() => {
-  document.removeEventListener('click', handleClickOutside)
-})
-
-function handleClickOutside() {
-  showWorkspaceMenu.value = false
-}
 
 function handleNavigate(page: string) {
   activePage.value = page
-  showWorkspaceMenu.value = false
 }
 
 function handleNewChat() {
   activePage.value = 'home'
   chatStore.currentConversationId = null
   chatStore.messages = []
+  // 新建任务时清空工作目录，让用户从"无目录"开始（后续选目录则创建工作目录对话，否则创建普通对话）
+  chatStore.currentWorkspace = null
 }
 
 async function handleSwitchConversation(id: string) {
@@ -176,25 +144,8 @@ async function handleSend(content: string, _skillIds: string[] = []) {
   await chatStore.sendMessage(content, _skillIds)
 }
 
-function handleOpenWorkspaceDropdown() {
-  showWorkspaceMenu.value = !showWorkspaceMenu.value
-}
-
 async function handleSelectWorkspace(id: string) {
   await chatStore.selectWorkspace(id)
-  showWorkspaceMenu.value = false
-}
-
-async function handleAddWorkspace() {
-  showWorkspaceMenu.value = false
-  try {
-    const path = await window.electronAPI?.fsSelectFolder()
-    if (path) {
-      await chatStore.addWorkspace(path)
-    }
-  } catch (e) {
-    console.error('选择文件夹失败:', e)
-  }
 }
 </script>
 
@@ -247,60 +198,5 @@ async function handleAddWorkspace() {
   max-width: 760px;
   padding: 12px 24px 24px;
   flex-shrink: 0;
-}
-
-.workspace-menu {
-  position: absolute;
-  bottom: 80px;
-  left: 244px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
-  min-width: 200px;
-  padding: 4px;
-  z-index: 200;
-}
-
-.workspace-menu-item {
-  width: 100%;
-  height: 30px;
-  padding: 0 12px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  cursor: pointer;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  font-family: var(--font-sans);
-  text-align: left;
-  transition: all var(--transition-fast);
-}
-
-.workspace-menu-item:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.workspace-menu-item.active {
-  color: #ffffff;
-  background: var(--bg-active);
-}
-
-.workspace-menu-divider {
-  height: 1px;
-  background: var(--border-default);
-  margin: 4px 0;
-}
-
-.workspace-menu-item.add-item svg {
-  width: 14px;
-  height: 14px;
-}
-
-.workspace-menu-item.add-item {
-  color: var(--accent-blue);
 }
 </style>

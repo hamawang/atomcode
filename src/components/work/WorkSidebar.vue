@@ -40,45 +40,89 @@
       </button>
     </div>
 
-    <!-- 对话记录 -->
+    <!-- 对话记录（按工作目录分组） -->
     <div class="conv-section">
-      <div class="section-label">对话记录</div>
-      <div class="conv-items">
-        <div
-          v-for="conv in conversations"
-          :key="conv.id"
-          class="conv-item"
-          :class="{ active: conv.id === currentId }"
-          @click="handleConvClick(conv.id)"
-        >
-          <svg class="conv-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-          </svg>
-          <div class="conv-info">
-            <template v-if="editingId === conv.id">
-              <input
-                ref="editInputRef"
-                v-model="editingTitle"
-                class="conv-title-input"
-                @click.stop
-                @keydown.enter="saveTitle(conv.id)"
-                @keydown.escape="cancelEdit"
-                @blur="saveTitle(conv.id)"
-              />
-            </template>
-            <template v-else>
-              <span class="conv-title" @dblclick.stop="startEdit(conv)">{{ conv.title }}</span>
-            </template>
-          </div>
-          <button v-if="editingId !== conv.id" class="conv-delete" @click.stop="$emit('delete', conv.id)" title="删除">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="3 6 5 6 21 6"/>
-              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+      <!-- 普通对话（workspace_id 为空） -->
+      <template v-if="normalConversations.length > 0">
+        <div class="section-label">普通会话</div>
+        <div class="conv-items">
+          <div
+            v-for="conv in normalConversations"
+            :key="conv.id"
+            class="conv-item"
+            :class="{ active: conv.id === currentId }"
+            @click="handleConvClick(conv.id)"
+          >
+            <svg class="conv-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
             </svg>
-          </button>
+            <div class="conv-info">
+              <template v-if="editingId === conv.id">
+                <input
+                  ref="editInputRef"
+                  v-model="editingTitle"
+                  class="conv-title-input"
+                  @click.stop
+                  @keydown.enter="saveTitle(conv.id)"
+                  @keydown.escape="cancelEdit"
+                  @blur="saveTitle(conv.id)"
+                />
+              </template>
+              <template v-else>
+                <span class="conv-title" @dblclick.stop="startEdit(conv)">{{ conv.title }}</span>
+              </template>
+            </div>
+            <button v-if="editingId !== conv.id" class="conv-delete" @click.stop="$emit('delete', conv.id)" title="删除">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="3 6 5 6 21 6"/>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              </svg>
+            </button>
+          </div>
         </div>
-        <div v-if="conversations.length === 0" class="conv-empty">暂无对话记录</div>
-      </div>
+      </template>
+
+      <!-- 工作目录对话（每个工作目录一组） -->
+      <template v-for="group in workspaceGroups" :key="group.workspaceId">
+        <div class="section-label">{{ group.workspaceName }}</div>
+        <div class="conv-items">
+          <div
+            v-for="conv in group.conversations"
+            :key="conv.id"
+            class="conv-item"
+            :class="{ active: conv.id === currentId }"
+            @click="handleConvClick(conv.id)"
+          >
+            <svg class="conv-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            </svg>
+            <div class="conv-info">
+              <template v-if="editingId === conv.id">
+                <input
+                  ref="editInputRef"
+                  v-model="editingTitle"
+                  class="conv-title-input"
+                  @click.stop
+                  @keydown.enter="saveTitle(conv.id)"
+                  @keydown.escape="cancelEdit"
+                  @blur="saveTitle(conv.id)"
+                />
+              </template>
+              <template v-else>
+                <span class="conv-title" @dblclick.stop="startEdit(conv)">{{ conv.title }}</span>
+              </template>
+            </div>
+            <button v-if="editingId !== conv.id" class="conv-delete" @click.stop="$emit('delete', conv.id)" title="删除">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="3 6 5 6 21 6"/>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </template>
+
+      <div v-if="normalConversations.length === 0 && workspaceGroups.length === 0" class="conv-empty">暂无对话记录</div>
     </div>
 
     <!-- 底部用户信息 -->
@@ -94,13 +138,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick } from 'vue'
-import type { Conversation } from '@/api/client'
+import { ref, computed, nextTick } from 'vue'
+import type { Conversation, Workspace } from '@/api/client'
 
 const props = defineProps<{
   activePage: string
   conversations: Conversation[]
   currentId: string | null
+  workspaces?: Workspace[]
 }>()
 
 const emit = defineEmits<{
@@ -114,6 +159,28 @@ const emit = defineEmits<{
 const editingId = ref<string | null>(null)
 const editingTitle = ref('')
 const editInputRef = ref<HTMLInputElement | null>(null)
+
+const normalConversations = computed(() =>
+  props.conversations.filter(c => !c.workspace_id)
+)
+
+const workspaceGroups = computed(() => {
+  const map = new Map<string, Conversation[]>()
+  for (const c of props.conversations) {
+    if (c.workspace_id) {
+      if (!map.has(c.workspace_id)) map.set(c.workspace_id, [])
+      map.get(c.workspace_id)!.push(c)
+    }
+  }
+  return Array.from(map.entries()).map(([wid, convs]) => {
+    const ws = props.workspaces?.find(w => w.id === wid)
+    return {
+      workspaceId: wid,
+      workspaceName: ws?.name || '已删除的工作目录',
+      conversations: convs,
+    }
+  })
+})
 
 function handleConvClick(id: string) {
   if (editingId.value !== id) {
@@ -152,7 +219,7 @@ function cancelEdit() {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  border-right: 1px solid #1a1a1a;
+  border-right: 1px solid var(--divider-primary);
   overflow: hidden;
 }
 
@@ -189,7 +256,7 @@ function cancelEdit() {
 .conv-section {
   flex: 1;
   overflow-y: auto;
-  border-top: 1px solid #1a1a1a;
+  border-top: 1px solid var(--divider-primary);
 }
 
 .section-label {
@@ -288,7 +355,7 @@ function cancelEdit() {
   display: flex;
   align-items: center;
   padding: 10px 12px;
-  border-top: 1px solid #1a1a1a;
+  border-top: 1px solid var(--divider-primary);
   flex-shrink: 0;
 }
 

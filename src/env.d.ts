@@ -18,7 +18,6 @@ interface ElectronAPI {
   windowMinimize: () => Promise<void>
   windowMaximize: () => Promise<void>
   windowClose: () => Promise<void>
-  windowIsMaximized: () => Promise<boolean>
   onBackendStatus: (callback: (data: { status: string; port?: number; error?: string }) => void) => () => void
   getBackendPort: () => Promise<number>
   fsReadDir: (dirPath: string) => Promise<FileEntry[]>
@@ -34,11 +33,12 @@ interface ElectronAPI {
   fsGetSkillsDir: () => Promise<string>
   fsRmRF: (targetPath: string) => Promise<void>
   fsListFilesRecursive: (dirPath: string) => Promise<string[]>
-  ptyCreate: (opts?: { shell?: string; cwd?: string; cols?: number; rows?: number }) => Promise<{ id: string; shell: string }>
+  fsExists: (filePath: string) => Promise<boolean>
+  fsResolveProgram: (name: string) => Promise<string | null>
+  ptyCreate: (opts?: { shell?: string; args?: string[]; cwd?: string; cols?: number; rows?: number }) => Promise<{ id: string; shell: string }>
   ptyWrite: (id: string, data: string) => Promise<void>
   ptyResize: (id: string, cols: number, rows: number) => Promise<void>
   ptyDestroy: (id: string) => Promise<void>
-  ptyList: () => Promise<Array<{ id: string; shell: string; cwd: string }>>
   onPtyData: (callback: (data: { id: string; data: string }) => void) => () => void
   onPtyExit: (callback: (data: { id: string; exitCode: number }) => void) => () => void
   sshConnect: (config: {
@@ -50,7 +50,6 @@ interface ElectronAPI {
   sshWrite: (id: string, data: string) => Promise<void>
   sshResize: (id: string, cols: number, rows: number) => Promise<void>
   sshDisconnect: (id: string) => Promise<void>
-  sshList: () => Promise<Array<{ id: string; connectionId: string; name: string }>>
   onSshData: (callback: (data: { id: string; data: string }) => void) => () => void
   onSshClose: (callback: (data: { id: string }) => void) => () => void
 }

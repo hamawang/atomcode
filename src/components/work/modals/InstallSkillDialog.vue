@@ -262,7 +262,7 @@ function formatSize(bytes: number): string {
 .install-dialog {
   width: 560px;
   max-height: 85vh;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 12px;
   display: flex;
   flex-direction: column;
@@ -275,7 +275,7 @@ function formatSize(bytes: number): string {
   align-items: center;
   justify-content: space-between;
   padding: 16px 20px;
-  border-bottom: 1px solid #2d2d2d;
+  border-bottom: 1px solid var(--divider-secondary);
 }
 
 .dialog-header h3 {
@@ -318,7 +318,7 @@ function formatSize(bytes: number): string {
   gap: 8px;
   padding: 10px;
   background: transparent;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 8px;
   color: #a0a0a0;
   font-size: 13px;
@@ -425,7 +425,7 @@ function formatSize(bytes: number): string {
 .example-code {
   margin: 0;
   padding: 12px;
-  border: 1px solid #2d2d2d;
+  border: 1px solid var(--divider-secondary);
   border-radius: 6px;
   color: #c0c0c0;
   font-size: 12px;
@@ -441,14 +441,14 @@ function formatSize(bytes: number): string {
   justify-content: flex-end;
   gap: 8px;
   padding: 16px 20px;
-  border-top: 1px solid #2d2d2d;
+  border-top: 1px solid var(--divider-secondary);
 }
 
 .btn-secondary {
   padding: 7px 16px;
   background: transparent;
   color: #c0c0c0;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 6px;
   font-size: 13px;
   cursor: pointer;

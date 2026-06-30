@@ -223,7 +223,7 @@ async function copyContent(text: string) {
   max-width: 100%;
   padding: 8px 14px;
   background: rgba(110, 118, 129, 0.08);
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-default);
   border-radius: 12px;
   white-space: nowrap;
   overflow: hidden;
@@ -247,7 +247,7 @@ async function copyContent(text: string) {
 .markdown-body :deep(p) { margin: 0 0 10px 0; }
 .markdown-body :deep(p:last-child) { margin-bottom: 0; }
 .markdown-body :deep(pre) {
-  border: 1px solid #21262d;
+  border: 1px solid var(--border-subtle);
   border-radius: 8px;
   padding: 12px;
   overflow-x: auto;

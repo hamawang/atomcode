@@ -35,10 +35,6 @@ export const useChatStore = defineStore('chat', () => {
   const currentWorkspace = ref<Workspace | null>(null)
 
   // ── Computed ──
-  const currentConversation = computed(() =>
-    conversations.value.find((c) => c.id === currentConversationId.value) ?? null
-  )
-
   const selectedModel = computed(() =>
     models.value.find((m) => m.id === selectedModelId.value) ?? models.value[0]
   )
@@ -82,13 +78,23 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function createConversation(title?: string): Promise<Conversation> {
-    const conv = await api.createConversation(title)
+    // 自动从 currentWorkspace 关联 workspace_id：
+    //   - currentWorkspace 不为空 → 工作目录对话
+    //   - currentWorkspace 为空   → 普通对话 (workspace_id = null)
+    const workspaceId = currentWorkspace.value?.id ?? null
+    const conv = await api.createConversation(title, workspaceId)
     conversations.value.unshift(conv)
     return conv
   }
 
   async function switchConversation(id: string) {
     currentConversationId.value = id
+    const conv = conversations.value.find((c) => c.id === id)
+    if (conv?.workspace_id) {
+      currentWorkspace.value = workspaces.value.find((w) => w.id === conv.workspace_id) ?? null
+    } else {
+      currentWorkspace.value = null
+    }
     await loadMessages(id)
   }
 
@@ -254,36 +260,32 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function addWorkspace(path: string, name?: string) {
-    const ws = await api.createWorkspace(path, name)
-    workspaces.value.push(ws)
-    if (ws.is_active) {
-      currentWorkspace.value = ws
-    }
-    return ws
-  }
-
   async function selectWorkspace(id: string) {
-    const ws = await api.activateWorkspace(id)
-    workspaces.value = workspaces.value.map(w => ({
-      ...w,
-      is_active: w.id === id ? 1 : 0
-    }))
-    currentWorkspace.value = ws
+    await api.activateWorkspace(id)
+    // 重新拉取列表，让后端按 updated_at DESC 的"最近使用"排序生效
+    // fetchWorkspaces 内部会同步更新 currentWorkspace
+    await fetchWorkspaces()
   }
 
-  async function removeWorkspace(id: string) {
-    await api.deleteWorkspace(id)
-    workspaces.value = workspaces.value.filter(w => w.id !== id)
-    if (currentWorkspace.value?.id === id) {
-      currentWorkspace.value = workspaces.value.find(w => w.is_active) ?? null
+  async function replaceWorkspace(path: string, name?: string) {
+    const ws = await api.replaceWorkspace(path, name)
+    // 同步本地状态：所有项取消激活，再激活新返回的 ws
+    // 后端可能复用现有 path（不创建新 id），需要按 id 查找更新而非 unshift
+    const existingIdx = workspaces.value.findIndex(w => w.id === ws.id)
+    if (existingIdx >= 0) {
+      workspaces.value = workspaces.value.map(w => ({ ...w, is_active: 0 }))
+      workspaces.value[existingIdx] = ws
+    } else {
+      workspaces.value = workspaces.value.map(w => ({ ...w, is_active: 0 }))
+      workspaces.value.unshift(ws)
     }
+    currentWorkspace.value = ws
+    return ws
   }
 
   return {
     conversations,
     currentConversationId,
-    currentConversation,
     messages,
     streaming,
     models,
@@ -301,8 +303,7 @@ export const useChatStore = defineStore('chat', () => {
     sendMessageToNewConversation,
     abortStream,
     fetchWorkspaces,
-    addWorkspace,
     selectWorkspace,
-    removeWorkspace,
+    replaceWorkspace,
   }
 })

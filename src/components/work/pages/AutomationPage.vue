@@ -325,7 +325,7 @@ function formatTime(iso: string) {
   padding: 6px 14px;
   background: transparent;
   color: #fff;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 6px;
   font-size: 13px;
   cursor: pointer;
@@ -345,7 +345,7 @@ function formatTime(iso: string) {
 
 .stat-card {
   padding: 16px;
-  border: 1px solid #2d2d2d;
+  border: 1px solid var(--divider-secondary);
   border-radius: 8px;
 }
 
@@ -362,7 +362,7 @@ function formatTime(iso: string) {
   gap: 24px;
   margin-bottom: 28px;
   padding-bottom: 12px;
-  border-bottom: 1px solid #2d2d2d;
+  border-bottom: 1px solid var(--divider-secondary);
 }
 
 .tab-btn {
@@ -405,11 +405,11 @@ function formatTime(iso: string) {
 
 .task-card {
   padding: 16px;
-  border: 1px solid #2d2d2d;
+  border: 1px solid var(--divider-secondary);
   border-radius: 8px;
   transition: all 0.15s;
 }
-.task-card:hover { border-color: #3d3d3d; }
+.task-card:hover { border-color: var(--border-default); }
 
 .task-card-header {
   display: flex;
@@ -444,7 +444,7 @@ function formatTime(iso: string) {
 
 .action-btn {
   padding: 4px 12px;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 4px;
   background: transparent;
   color: #a0a0a0;
@@ -537,12 +537,12 @@ function formatTime(iso: string) {
 
 .template-card {
   padding: 20px;
-  border: 1px solid #2d2d2d;
+  border: 1px solid var(--divider-secondary);
   border-radius: 8px;
   transition: all 0.15s;
   cursor: pointer;
 }
-.template-card:hover { border-color: #3d3d3d; background: var(--bg-hover); }
+.template-card:hover { border-color: var(--border-default); background: var(--bg-hover); }
 
 .template-icon {
   width: 56px;
@@ -581,7 +581,7 @@ function formatTime(iso: string) {
 
 .preset-btn {
   padding: 3px 10px;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 4px;
   background: transparent;
   color: #a0a0a0;
@@ -615,7 +615,7 @@ function formatTime(iso: string) {
 .modal-dialog {
   width: 560px;
   max-height: 80vh;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 12px;
   display: flex;
   flex-direction: column;
@@ -627,7 +627,7 @@ function formatTime(iso: string) {
   align-items: center;
   justify-content: space-between;
   padding: 16px 20px;
-  border-bottom: 1px solid #2d2d2d;
+  border-bottom: 1px solid var(--divider-secondary);
 }
 .modal-header h3 { margin: 0; font-size: 16px; color: #fff; }
 .modal-close { background: none; border: none; color: #808080; font-size: 20px; cursor: pointer; padding: 0 4px; }
@@ -642,7 +642,7 @@ function formatTime(iso: string) {
   width: 100%;
   padding: 8px 12px;
   background: var(--bg-hover);
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 6px;
   color: #fff;
   font-size: 13px;
@@ -657,7 +657,7 @@ function formatTime(iso: string) {
   width: 100%;
   padding: 8px 12px;
   background: var(--bg-hover);
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 6px;
   color: #fff;
   font-size: 13px;
@@ -686,6 +686,6 @@ function formatTime(iso: string) {
   justify-content: flex-end;
   gap: 8px;
   padding: 16px 20px;
-  border-top: 1px solid #2d2d2d;
+  border-top: 1px solid var(--divider-secondary);
 }
 </style>

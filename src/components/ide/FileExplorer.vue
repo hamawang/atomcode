@@ -9,7 +9,7 @@
             <path d="M19 14l.7 2.1L22 17l-2.3.9L19 20l-.7-2.1L16 17l2.3-.9z"/>
           </svg>
         </button>
-        <button class="icon-btn" title="打开文件夹" @click="openFolder">
+        <button class="icon-btn" title="打开文件夹" @click="selectFolder">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
         </button>
       </div>
@@ -105,16 +105,21 @@ const rootName = computed(() => {
   return parts[parts.length - 1] || rootPath.value
 })
 
-async function openFolder() {
+async function selectFolder() {
   const api = window.electronAPI
   if (!api) return
   const dir = await api.fsSelectFolder()
   if (!dir) return
+  await loadFolder(dir)
+}
+
+async function loadFolder(dir: string) {
   rootPath.value = dir
   rootExpanded.value = true
   expandedDirs.clear()
   childrenCache.clear()
   rootChildren.value = await loadChildren(dir)
+  ideStore.setLastFolderPath(dir)
 }
 
 async function loadChildren(dirPath: string): Promise<FileEntry[]> {
@@ -221,11 +226,20 @@ function handleClickOutside() {
 }
 
 // 暴露方法供 IdeView 调用
-defineExpose({ openFolder })
+defineExpose({ openFolder: selectFolder })
 
 // 生命周期
 onMounted(() => {
   window.addEventListener('click', handleClickOutside)
+
+  // 自动恢复上次打开的文件夹
+  const lastPath = ideStore.lastFolderPath
+  if (lastPath) {
+    loadFolder(lastPath).catch((err) => {
+      console.error('[FileExplorer] 恢复上次文件夹失败:', err)
+      ideStore.setLastFolderPath(null)
+    })
+  }
 })
 
 onUnmounted(() => {
@@ -350,7 +364,7 @@ const TreeNode = defineComponent({
   align-items: center;
   justify-content: space-between;
   padding: 0 12px;
-  border-bottom: 1px solid #1a1a1a;
+  border-bottom: 1px solid var(--divider-primary);
   flex-shrink: 0;
 }
 

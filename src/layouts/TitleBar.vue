@@ -76,7 +76,7 @@ const tabs = [
 <style scoped>
 .titlebar {
   height: 32px;
-  border-bottom: 1px solid #1a1a1a;
+  border-bottom: 1px solid var(--divider-primary);
   display: flex;
   align-items: center;
   flex-shrink: 0;

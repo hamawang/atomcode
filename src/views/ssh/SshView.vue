@@ -206,8 +206,10 @@ import ConnectionModal from '@/components/ssh/ConnectionModal.vue'
 import DirectoryPanel from '@/components/ssh/DirectoryPanel.vue'
 import SshSidebar from '@/components/ssh/SshSidebar.vue'
 import { useSSHStore, type SSHConnection } from '@/stores/ssh'
+import { useToastStore } from '@/stores/toast'
 
 const store = useSSHStore()
+const toast = useToastStore()
 
 // ─── 布局状态 ──────────────────────────────────
 const showDirPanel = ref(false)
@@ -297,6 +299,7 @@ async function openLocalShell(shellName: string) {
     sidebarVisible.value = false
   } catch (err: any) {
     console.error('[openLocalShell] Failed:', shellName, err)
+    toast.error(err.message || `${shellName} 打开失败`)
   }
 }
 
@@ -720,7 +723,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-lg);
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--border-subtle);
 }
 
 .qs-card-icon.local {
@@ -767,8 +770,8 @@ onUnmounted(() => {
   z-index: 9999;
   min-width: 140px;
   padding: 4px 0;
-  background: var(--bg-elevated, #1c2128);
-  border: 1px solid var(--border-default, #30363d);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
   border-radius: 6px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
@@ -785,8 +788,8 @@ onUnmounted(() => {
 }
 
 .tab-ctx-item:hover {
-  background: var(--bg-hover, #21262d);
-  color: var(--text-primary, #e6edf3);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .tab-ctx-item.danger:hover {
@@ -797,6 +800,6 @@ onUnmounted(() => {
 .tab-ctx-sep {
   height: 1px;
   margin: 4px 0;
-  background: var(--border-default, #30363d);
+  background: var(--border-default);
 }
 </style>

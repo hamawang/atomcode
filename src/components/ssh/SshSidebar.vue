@@ -13,7 +13,16 @@
         </svg>
         <span>首页</span>
       </button>
-
+     <button
+        class="nav-btn"
+        :class="{ active: activePage === 'local' }"
+        @click="$emit('navigate', 'local')"
+      >
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+        </svg>
+        <span>本地终端</span>
+      </button>
       <button
         class="nav-btn"
         :class="{ active: activePage === 'new-remote' }"
@@ -42,16 +51,7 @@
         <span>远程管理</span>
       </button>
 
-      <button
-        class="nav-btn"
-        :class="{ active: activePage === 'local' }"
-        @click="$emit('navigate', 'local')"
-      >
-        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-        </svg>
-        <span>本地终端</span>
-      </button>
+  
 
       <button
         class="nav-btn"
@@ -118,7 +118,7 @@ defineEmits<{
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  border-right: 1px solid #1a1a1a;
+  border-right: 1px solid var(--divider-primary);
   overflow: hidden;
 }
 
@@ -155,7 +155,7 @@ defineEmits<{
 .conn-section {
   flex: 1;
   overflow-y: auto;
-  border-top: 1px solid #1a1a1a;
+  border-top: 1px solid var(--divider-primary);
 }
 
 .section-label {

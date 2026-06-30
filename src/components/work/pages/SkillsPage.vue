@@ -373,7 +373,7 @@ async function confirmDelete(id: string) {
   padding: 6px 14px;
   background: transparent;
   color: #fff;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 6px;
   font-size: 13px;
   cursor: pointer;
@@ -390,7 +390,7 @@ async function confirmDelete(id: string) {
   gap: 24px;
   margin-bottom: 20px;
   padding-bottom: 12px;
-  border-bottom: 1px solid #2d2d2d;
+  border-bottom: 1px solid var(--divider-secondary);
 }
 
 .tab-btn {
@@ -447,7 +447,7 @@ async function confirmDelete(id: string) {
   width: 240px;
   padding: 7px 12px 7px 32px;
   background: transparent;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 4px;
   color: #fff;
   font-size: 13px;
@@ -468,7 +468,7 @@ async function confirmDelete(id: string) {
 .category-btn {
   padding: 5px 12px;
   background: transparent;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 4px;
   color: #a0a0a0;
   font-size: 13px;
@@ -488,12 +488,12 @@ async function confirmDelete(id: string) {
 
 .skill-card {
   padding: 16px;
-  border: 1px solid #2d2d2d;
+  border: 1px solid var(--divider-secondary);
   border-radius: 8px;
   transition: all 0.15s;
 }
 
-.skill-card:hover { border-color: #3d3d3d; background: var(--bg-hover); }
+.skill-card:hover { border-color: var(--border-default); background: var(--bg-hover); }
 
 .skill-header {
   display: flex;
@@ -587,7 +587,7 @@ async function confirmDelete(id: string) {
 
 .skill-action-btn {
   padding: 4px 12px;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 4px;
   background: transparent;
   color: #a0a0a0;
@@ -631,7 +631,7 @@ async function confirmDelete(id: string) {
 .modal-dialog {
   width: 560px;
   max-height: 80vh;
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 12px;
   display: flex;
   flex-direction: column;
@@ -643,7 +643,7 @@ async function confirmDelete(id: string) {
   align-items: center;
   justify-content: space-between;
   padding: 16px 20px;
-  border-bottom: 1px solid #2d2d2d;
+  border-bottom: 1px solid var(--divider-secondary);
 }
 
 .modal-header h3 {
@@ -691,7 +691,7 @@ async function confirmDelete(id: string) {
   width: 100%;
   padding: 8px 12px;
   background: var(--bg-hover);
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 6px;
   color: #fff;
   font-size: 13px;
@@ -707,7 +707,7 @@ async function confirmDelete(id: string) {
   width: 100%;
   padding: 8px 12px;
   background: var(--bg-hover);
-  border: 1px solid #3d3d3d;
+  border: 1px solid var(--border-default);
   border-radius: 6px;
   color: #fff;
   font-size: 13px;
@@ -763,7 +763,7 @@ async function confirmDelete(id: string) {
 .detail-content {
   margin: 0;
   padding: 12px;
-  border: 1px solid #2d2d2d;
+  border: 1px solid var(--divider-secondary);
   border-radius: 6px;
   color: #c0c0c0;
   font-size: 12px;
@@ -780,6 +780,6 @@ async function confirmDelete(id: string) {
   justify-content: flex-end;
   gap: 8px;
   padding: 16px 20px;
-  border-top: 1px solid #2d2d2d;
+  border-top: 1px solid var(--divider-secondary);
 }
 </style>

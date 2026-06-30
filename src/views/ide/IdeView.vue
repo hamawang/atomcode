@@ -132,7 +132,7 @@ onUnmounted(() => {
 
 .ide-sidebar {
   width: 240px;
-  border-right: 1px solid #1a1a1a;
+  border-right: 1px solid var(--divider-primary);
   display: flex;
   flex-direction: column;
   flex-shrink: 0;

@@ -68,22 +68,15 @@ export interface Workspace {
   updated_at: string
 }
 
-export interface FileItem {
-  name: string
-  path: string
-  is_dir: boolean
-  size: number
-}
-
 export const api = {
   // 会话
   listConversations: (limit = 50, offset = 0) =>
     request<Conversation[]>(`/chat/conversations?limit=${limit}&offset=${offset}`),
 
-  createConversation: (title?: string) =>
+  createConversation: (title?: string, workspaceId?: string | null) =>
     request<Conversation>('/chat/conversations', {
       method: 'POST',
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ title, workspace_id: workspaceId }),
     }),
 
   deleteConversation: (id: string) =>
@@ -128,8 +121,11 @@ export const api = {
       method: 'DELETE',
     }),
 
-  listFiles: (path: string) =>
-    request<FileItem[]>(`/workspaces/files?path=${encodeURIComponent(path)}`),
+  replaceWorkspace: (path: string, name?: string) =>
+    request<Workspace>('/workspaces/replace', {
+      method: 'POST',
+      body: JSON.stringify({ path, name }),
+    }),
 }
 
 // ── SSE 流式聊天 ──

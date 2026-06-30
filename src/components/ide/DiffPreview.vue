@@ -159,7 +159,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   padding: 0 16px;
-  border-bottom: 1px solid #2a2a2a;
+  border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
@@ -233,7 +233,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   padding: 0 16px;
-  border-top: 1px solid #2a2a2a;
+  border-top: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 

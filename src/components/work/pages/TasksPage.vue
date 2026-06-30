@@ -167,7 +167,7 @@ function formatTime(iso: string) {
   gap: 24px;
   margin-bottom: 20px;
   padding-bottom: 12px;
-  border-bottom: 1px solid #2d2d2d;
+  border-bottom: 1px solid var(--divider-secondary);
 }
 
 .tab-btn {
