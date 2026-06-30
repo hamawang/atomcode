@@ -394,7 +394,7 @@ def require_auth(f):
 # HTML 模板（避免 render_template_string 注入）
 # =============================================================================
 
-_LOGIN_PAGE = r"""<!DOCTYPE html>
+_LOGIN_PAGE = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -463,8 +463,8 @@ else{document.querySelector('.tab:nth-child(2)').classList.add('active');
 document.getElementById('tab-sms').classList.remove('hidden')}}
 function refreshQR(){document.getElementById('qr-img').innerHTML='生成中...';
 fetch('/api/auth/qr/gen').then(function(r){return r.json()}).then(function(d){
-if(d.ok){qrToken=d.token;document.getElementById('qr-img').innerHTML=
-'<img src=\"'+d.qr+'\" alt=\"QR\" style=\"width:200px;height:200px;border-radius:8px\">';
+if(d.ok){qrToken=d.token;var img='<img src="'+d.qr+'" alt="QR" style="width:200px;height:200px;border-radius:8px">';
+document.getElementById('qr-img').innerHTML=img;
 setStatus('qr-status','请用手机扫码确认','info');pollQR(d.token)}
 else{setStatus('qr-status','生成失败','error')}}).catch(function(){setStatus('qr-status','网络错误','error')})}
 function pollQR(t){if(qrTimer)clearInterval(qrTimer);
@@ -631,7 +631,7 @@ def api_sms_send():
     if ok:
         return jsonify({"ok": True, "msg": "验证码已发送"})
     log.warning("短信通道均不可用，验证码 %s 仅在日志输出", code)
-    return jsonify({"ok": True, "msg": "验证码已发送（开发模式）", "dev_code": code})
+    return jsonify({"ok": True, "msg": "验证码已发送（开发模式，请在服务端日志中查看）"})
 
 
 @app.route("/api/auth/sms/verify", methods=["POST"])
