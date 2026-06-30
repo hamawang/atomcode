@@ -251,13 +251,16 @@ fn build_menu_payload(p: &ModelPicker, ctx: &LoopCtx) -> MenuPayload {
         .iter()
         .map(|&idx| {
             let name = &p.providers[idx];
-            let desc = ctx
+            let (left, desc) = ctx
                 .config
                 .providers
                 .get(name)
-                .map(|c| format!("{} · {}", c.provider_type, c.model))
+                .map(|c| {
+                    let desc = format!("{} · {}", c.provider_type, c.model);
+                    (name.clone(), desc)
+                })
                 .unwrap_or_default();
-            (name.clone(), desc)
+            (left, desc)
         })
         .collect();
     MenuPayload {

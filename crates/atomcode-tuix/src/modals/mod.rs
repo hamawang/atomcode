@@ -19,6 +19,7 @@ use crate::event_loop::{Buffer, LoopCtx};
 use crate::render::Renderer;
 use crate::state::UiState;
 
+pub mod connect_picker;
 pub mod dir_picker;
 pub mod file_viewer;
 pub mod issue_wizard;
@@ -31,6 +32,7 @@ pub mod provider_wizard;
 pub mod proxy_picker;
 mod qr;
 pub mod session_picker;
+pub use connect_picker::ConnectPicker;
 pub use dir_picker::DirPicker;
 pub use file_viewer::FileViewer;
 pub use issue_wizard::IssueWizard;
@@ -50,6 +52,8 @@ pub enum ModalAction {
     /// Modal finished (user hit Esc, or the submit side-effect is
     /// done). Caller must drop `active_modal` and redraw idle.
     Close,
+    /// Modal finished and the caller should open the model picker next.
+    CloseAndOpenModelPicker,
 }
 
 /// A modal overlay: takes over key handling until it returns

@@ -618,15 +618,19 @@ fn redraw(
             selected,
         } => {
             let items: Vec<(String, String)> = providers
-                .iter()
-                .map(|name| {
-                    let desc = ctx
+               .iter()
+               .map(|name| {
+                    let (left, desc) = ctx
                         .config
                         .providers
                         .get(name)
-                        .map(|c| format!("{} · {}", c.provider_type, c.model))
+                        .map(|c| {
+                            let desc = format!("{} · {}", c.provider_type, c.model);
+                            let left = name.clone();
+                            (left, desc)
+                        })
                         .unwrap_or_default();
-                    (name.clone(), desc)
+                    (left, desc)
                 })
                 .collect();
             Some(MenuPayload {

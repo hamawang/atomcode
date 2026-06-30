@@ -1,4 +1,5 @@
 pub mod claude;
+pub mod codearts;
 pub mod ollama;
 pub mod openai;
 pub mod retry;
@@ -409,11 +410,21 @@ mod format_http_error_tests {
     }
 }
 
+/// Heuristic: does this base_url point to a CodeArts (Huawei Cloud Snap) gateway?
+/// CodeArts uses the OpenAI protocol but requires Huawei Cloud HMAC signing
+/// instead of Bearer token auth. Detected by base_url so that provider_type
+/// stays "openai" (the actual protocol) rather than inventing a pseudo-type.
+pub fn is_codearts_base_url(base_url: Option<&str>) -> bool {
+    base_url
+        .map(|u| u.contains("snap-access") || u.contains("codearts"))
+        .unwrap_or(false)
+}
+
 /// Factory: create the right provider from config.
 /// If `api_key` is `None`, automatically loads from `$ATOMCODE_HOME/auth.toml`
 /// (with token refresh if expired).
 pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> {
-    let mut config = if config.api_key.is_none() && config.provider_type != "ollama" {
+    let mut config = if config.api_key.is_none() && config.provider_type != "ollama" && !is_codearts_base_url(config.base_url.as_deref()) {
         // Security: only fall back to the OAuth access_token when the
         // provider talks to a trusted AtomGit gateway. Sending the
         // platform credential to an attacker-controlled base_url would
@@ -467,6 +478,12 @@ pub fn create_provider(config: &ProviderConfig) -> Result<Box<dyn LlmProvider>> 
     }
     match config.provider_type.as_str() {
         "claude" => Ok(Box::new(claude::ClaudeProvider::new(&config)?)),
+        "openai" if is_codearts_base_url(config.base_url.as_deref()) => {
+            anyhow::bail!(
+                "CodeArts provider requires engine v2 (the default). \
+                 If you are using --engine v1, remove it and retry."
+            );
+        }
         "openai" => Ok(Box::new(openai::OpenAiProvider::new(&config)?)),
         "ollama" => Ok(Box::new(ollama::OllamaProvider::new(&config)?)),
         other => anyhow::bail!("Unknown provider type: {}", other),

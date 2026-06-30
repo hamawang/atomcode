@@ -1088,6 +1088,9 @@ pub(super) fn execute_slash_command(
             }
             renderer.flush();
         }
+        "connect" => {
+            *active_modal = Some(Box::new(crate::modals::ConnectPicker::open(ctx)));
+        }
         "login" => {
             run_login_flow(renderer, ctx)?;
         }
@@ -4023,6 +4026,110 @@ fn run_coding_plan_blocking(
 /// (input box stays visible). The subsequent `coding_plan::run` call
 /// then sees `is_logged_in() == true` and skips its own `auth::login`
 /// path — that path prints to stdout and is reserved for CLI callers.
+/// Run the CodeArts login flow: browser-based OAuth → save credential →
+/// register codearts provider → switch to default model (GLM-5.1).
+pub(crate) fn run_codearts_connect(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> Result<()> {
+    use atomcode_core::auth::codearts as auth_codearts;
+    use atomcode_core::provider::codearts;
+
+    renderer.render(UiLine::CommandOutput(
+        "  Opening browser for CodeArts login...\n  Press ESC to cancel.\n".to_string(),
+    ));
+    renderer.flush();
+
+    let credential_json = match tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(auth_codearts::run_codearts_login())
+    }) {
+        Ok(cred) => cred,
+        Err(e) => {
+            renderer.render(UiLine::Error(format!("CodeArts login failed: {e}")));
+            renderer.flush();
+            return Ok(());
+        }
+    };
+
+    if let Err(e) = auth_codearts::save_codearts_credential(&credential_json) {
+        renderer.render(UiLine::Error(format!("Failed to save CodeArts credential: {e}")));
+        renderer.flush();
+        return Ok(());
+    }
+
+    let default_model = codearts::default_model().to_string();
+    let models = codearts::available_models();
+
+    let stale: Vec<String> = ctx
+        .config
+        .providers
+        .keys()
+        .filter(|k| *k == "CodeArts" || k.starts_with("CodeArts-"))
+        .cloned()
+        .collect();
+    for k in stale {
+        ctx.config.providers.remove(&k);
+    }
+
+    let mut saved_model = None;
+    if let Some(existing) = ctx.config.providers.get("CodeArts") {
+        saved_model = Some(existing.model.clone());
+    }
+
+    for model_info in &models {
+        let pname = if model_info.id == default_model {
+            "CodeArts".to_string()
+        } else {
+            format!("CodeArts-{}", model_info.id.replace('/', "-").replace('.', "-"))
+        };
+        let model_id = model_info.id.clone();
+
+        let pc = atomcode_core::config::provider::ProviderConfig {
+            provider_type: "openai".to_string(),
+            api_key: Some(credential_json.clone()),
+            model: model_id,
+            base_url: Some("https://snap-access.cn-north-4.myhuaweicloud.com/api/v2".to_string()),
+            system_prompt: None,
+            user_agent: None,
+            context_window: 128_000,
+            max_tokens: None,
+            thinking_type: None,
+            thinking_keep: None,
+            reasoning_history: None,
+            reasoning_effort: None,
+            thinking_enabled: None,
+            thinking_budget: None,
+            skip_tls_verify: false,
+            ephemeral: true,
+        };
+        ctx.config.providers.insert(pname, pc);
+    }
+
+    let active_model = saved_model.unwrap_or_else(|| default_model.clone());
+    let active_provider = if active_model == default_model {
+        "CodeArts".to_string()
+    } else {
+        format!("CodeArts-{}", active_model.replace('/', "-").replace('.', "-"))
+    };
+    if ctx.config.providers.contains_key(&active_provider) {
+        ctx.config.default_provider = active_provider;
+    } else {
+        ctx.config.default_provider = "CodeArts".to_string();
+    }
+    let display_name = models
+        .iter()
+        .find(|m| m.id == active_model)
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| active_model.clone());
+    ctx.model_name = display_name.clone();
+
+    save_and_reload(ctx, renderer);
+
+    renderer.render(UiLine::CommandOutput(
+        format!("  Connected! Active model: {}\n", display_name),
+    ));
+    renderer.flush();
+
+    Ok(())
+}
+
 pub(crate) fn run_login_flow(renderer: &mut dyn Renderer, ctx: &mut LoopCtx) -> Result<()> {
     // Phase 1: pre-flight login if needed.
     if !atomcode_core::auth::is_logged_in() {

@@ -1911,12 +1911,8 @@ fn apply_reload_provider(
     provider: &atomcode_core::config::provider::ProviderConfig,
 ) {
     cfg.model = provider.model.clone();
-    if let Some(base_url) = &provider.base_url {
-        cfg.base_url = base_url.clone();
-    }
-    if let Some(api_key) = &provider.api_key {
-        cfg.api_key = api_key.clone();
-    }
+    cfg.base_url = provider.base_url.clone().unwrap_or_default();
+    cfg.api_key = provider.api_key.clone().unwrap_or_default();
     cfg.context_window = provider.context_window as u32;
     // A user-configured `max_tokens` is the per-call output cap; thread it into ChatOptions
     // so v2 forwards it (the provider's `options.max_tokens.or(cfg.max_tokens)` then honors it).
@@ -1980,6 +1976,22 @@ fn build_provider(
             oc.think = cfg.thinking_enabled.unwrap_or(false);
             Ok(Arc::new(
                 OllamaProvider::new(oc).map_err(|e| anyhow::anyhow!(e.message))?,
+            ))
+        }
+        // CodeArts uses the OpenAI protocol with Huawei Cloud HMAC signing.
+        // Detected by base_url containing "snap-access" or "codearts".
+        _ if cfg.base_url.contains("snap-access") || cfg.base_url.contains("codearts") => {
+            let base_url = if cfg.base_url.is_empty() {
+                "https://snap-access.cn-north-4.myhuaweicloud.com/api/v2".to_string()
+            } else {
+                cfg.base_url.clone()
+            };
+            let mut pc = OpenAiCompatConfig::new(&cfg.api_key, &base_url, &cfg.model);
+            pc.context_window = cfg.context_window;
+            pc.max_tokens = Some(default_max_tokens(cfg.context_window));
+            pc.request_signer = Some(std::sync::Arc::new(crate::codearts_sign::CodeArtsSigner::new(&cfg.api_key)));
+            Ok(Arc::new(
+                OpenAiCompatProvider::new(pc).map_err(|e| anyhow::anyhow!(e.message))?,
             ))
         }
         // "openai" (default) + any unknown → OpenAI-compatible.
