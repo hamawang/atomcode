@@ -8,10 +8,6 @@ self.addEventListener('install', (e) => {
   e.waitUntil(
     caches.open(STATIC_CACHE).then(async (cache) => {
       const results = await Promise.allSettled(
-        PRECACHE.map(url => cache.add(url).catch(err => console.warn('Precache failed for', url, err)))
-      );
-      const failed = results.filter(r => r.status === 'rejected').length;
-      const results = await Promise.allSettled(
         PRECACHE.map(url => cache.add(url))
       );
       const failed = results.filter(r => r.status === 'rejected').length;
