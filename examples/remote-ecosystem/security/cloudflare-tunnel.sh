@@ -96,7 +96,10 @@ if cloudflared tunnel list | grep -q "${TUNNEL_NAME}"; then
 else
   cloudflared tunnel create "${TUNNEL_NAME}"
   ok "隧道创建成功: ${TUNNEL_NAME}"
-fi
+log "[${step}/7] Cloudflare 登录..."
+log "[${step}/7] 创建隧道: ${TUNNEL_NAME}..."
+log "[${step}/7] 配置 DNS 记录: ${DOMAIN} → ${TUNNEL_NAME}..."
+log "[${step}/7] 生成配置文件..."
 
 # ── 步骤 4: 配置 DNS ────────────────────────────────────────────────
 step=4
