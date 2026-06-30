@@ -150,6 +150,9 @@ class QwenAssistant:
         return True
 
     def delete_session(self, sid: str) -> bool:
+        row = self.db.execute("SELECT id FROM sessions WHERE id=?", (sid,)).fetchone()
+        if not row:
+            return False
         self.db.execute("DELETE FROM messages WHERE session_id=?", (sid,))
         self.db.execute("DELETE FROM sessions WHERE id=?", (sid,))
         self.db.commit()
@@ -210,8 +213,8 @@ def _interactive(a: QwenAssistant) -> None:
             print(f"🔄 切换至 {a.model}")
         elif inp == "/clear":
             a.sid = uuid.uuid4().hex[:12]
-            a.db.execute("INSERT INTO sessions (id, model, created_at) VALUES (?,?,?)",
-                         (a.sid, a.model, time.time()))
+            a.db.execute("INSERT INTO sessions (id, model, title, created_at) VALUES (?,?,?,?)",
+                         (a.sid, a.model, "新会话", time.time()))
             a.db.commit()
             print("🗑️ 新会话已创建")
         elif inp.startswith("/call "):
