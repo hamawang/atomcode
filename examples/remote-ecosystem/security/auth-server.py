@@ -36,14 +36,12 @@ import string
 import threading
 import time
 import urllib.parse
-import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from functools import wraps
 from pathlib import Path
 from typing import Optional
 
 import pyqrcode
-import requests
 from flask import (
     Flask,
     Response,
