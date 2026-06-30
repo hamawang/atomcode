@@ -68,12 +68,9 @@ server {
     add_header X-Frame-Options "DENY" always;
     add_header X-XSS-Protection "1; mode=block" always;
 
-    # WebUI 反向代理
+    # WebUI 反向代理（含速率限制）
     location / {
         limit_req zone=webui burst=50 nodelay;
-
-    # WebUI 反向代理
-    location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
