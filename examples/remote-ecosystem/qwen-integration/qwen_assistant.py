@@ -172,8 +172,6 @@ class QwenAssistant:
             port = os.getenv("PHONE_BRIDGE_PORT", "6000")
             r = requests.post(f"http://localhost:{port}/api/call/notify",
                               json={"phone": phone, "task": "千问分析", "status": "completed",
-            r = requests.post(f"http://localhost:{port}/api/call/notify",
-                              json={"phone": phone, "task": "千问分析", "status": "completed",
                                     "detail": message[:100]}, timeout=10,
                               headers={"Authorization": f"Bearer {os.getenv('PHONE_BRIDGE_AUTH_TOKEN', '')}"})
             r = requests.post(f"http://localhost:{port}/api/call/notify",
@@ -223,10 +221,7 @@ def _interactive(a: QwenAssistant) -> None:
         elif inp.startswith("/model "):
             m = inp[7:].strip()
             resolved = MODELS.get(m)
-        elif inp.startswith("/file "):
-            result = a.analyze(inp[6:].strip())
-            if result.startswith("❌"):
-                print(result)
+            if resolved is None:
                 print(f"⚠️ 未知模型名 '{m}'，可用: {', '.join(f'{k}({v})' for k,v in MODELS.items())}")
             else:
                 a.model = resolved

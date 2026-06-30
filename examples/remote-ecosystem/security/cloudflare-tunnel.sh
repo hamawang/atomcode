@@ -63,7 +63,8 @@ else
       log "⚠️ 未设置 CLOUDFLARED_SHA256，跳过完整性校验"
     fi
     chmod +x ~/.local/bin/cloudflared
-    echo "   ⚠️ 请确保 ~/.local/bin 在 PATH 中，或运行: sudo cp ~/.local/bin/cloudflared /usr/local/bin/"
+    export PATH="$HOME/.local/bin:$PATH"
+    echo "   ⚠️ ~/.local/bin 已添加到当前会话 PATH，请加入 shell 启动脚本以持久化"
   else
     err "不支持的系统: $OSTYPE"
     err "请手动安装: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"

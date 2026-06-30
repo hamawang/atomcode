@@ -129,7 +129,7 @@ server {
 }
 HTTP_NGINX
   cp "/tmp/nginx-${DOMAIN}-http-only.conf" "$CONF_PATH"
-  brew services restart nginx 2>/dev/null || true
+  brew services restart nginx || echo "⚠️ nginx 重启失败，请检查配置"
 else
   # Linux: 同 macOS 方案，先用纯 HTTP 临时配置启动 Nginx
   cat > "/tmp/nginx-${DOMAIN}-http-only.conf" << HTTP_NGINX
@@ -147,7 +147,7 @@ server {
 HTTP_NGINX
   sudo cp "/tmp/nginx-${DOMAIN}-http-only.conf" "$CONF_PATH"
   sudo ln -sf "$CONF_PATH" "/etc/nginx/sites-enabled/"
-  sudo nginx -t 2>/dev/null && sudo systemctl reload nginx 2>/dev/null || true
+  sudo nginx -t && sudo systemctl reload nginx || echo "⚠️ nginx 重载失败，请检查配置"
 fi
 
 # 申请 SSL 证书（此时 nginx 已在 80 端口响应 ACME 挑战）
