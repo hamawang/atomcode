@@ -212,6 +212,9 @@ def _interactive(a: QwenAssistant) -> None:
             sid = inp[5:].strip()
             print("✅ 已删除" if a.delete_session(sid) else "❌ 未找到")
         elif inp.startswith("/file "):
+            result = a.analyze(inp[6:].strip())
+            if result.startswith("❌"):
+                print(result)
         elif inp.startswith("/file "):
             result = a.analyze(inp[6:].strip())
             if result.startswith("❌"):
