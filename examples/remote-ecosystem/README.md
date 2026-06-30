@@ -479,3 +479,4 @@ echo "下一步: 配置 Cloudflare Access 添加安全认证"
 echo "   → Cloudflare Dashboard > Zero Trust > Access > Applications"
 echo "   → 添加自托管应用: ${DOMAIN}"
 echo "   → 策略: 手机验证码 / 邮件 OTP / 社交登录"
+# Last reviewed: 2026-06-30 12:25
