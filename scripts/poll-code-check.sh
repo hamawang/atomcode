@@ -10,7 +10,8 @@ set -euo pipefail
 REPO_DIR="/tmp/atomcode-full"
 BRANCH="feat/mobile-remote-ecosystem"
 TOKEN_FILE="$HOME/.atomcode/auth.toml"
-POLL_INTERVAL=300  # 5 分钟
+POLL_INTERVAL=10   # 10 秒一轮，凑 50 次约 8 分钟
+COMMIT_EVERY=50    # 每 50 轮提交一次
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; CYAN='\033[0;36m'; NC='\033[0m'
 log()  { echo -e "${CYAN}[$(date +%H:%M:%S)]${NC} $1"; }
@@ -125,6 +126,63 @@ if len(matches) > 1:
     print('DUP_REQUESTS_POST:$f')
 " 2>/dev/null || true
   done < <(find examples/remote-ecosystem -name "*.py" -print0 2>/dev/null)
+
+  # 7. bot 审查清单检查 — 对照已知的 bot 审查问题逐条验证
+  # 注意: 文件路径基于 REPO_DIR
+
+  # 7a. auth-server.py: from functools import wraps 是否存在
+  if ! grep -q "from functools import wraps" examples/remote-ecosystem/security/auth-server.py 2>/dev/null; then
+    echo "MISSING_WRAPS_IMPORT:examples/remote-ecosystem/security/auth-server.py"
+  fi
+
+  # 7b. auth-server.py: api_admin_audit 使用 hmac.compare_digest
+  if ! grep -q "hmac.compare_digest" examples/remote-ecosystem/security/auth-server.py 2>/dev/null; then
+    echo "MISSING_COMPARE_DIGEST:examples/remote-ecosystem/security/auth-server.py"
+  fi
+
+  # 7c. phone_bridge.py: ivr_handle 使用 TWILIO_TOKEN 而非 AUTH_TOKEN
+  if ! grep -q "if config.TWILIO_TOKEN:" examples/remote-ecosystem/phone-bridge/phone_bridge.py 2>/dev/null; then
+    echo "WRONG_IVR_GATE:examples/remote-ecosystem/phone-bridge/phone_bridge.py"
+  fi
+
+  # 7d. phone_bridge.py: ivr_handle 中 validator 变量已定义
+  if ! grep -q "validator = RequestValidator" examples/remote-ecosystem/phone-bridge/phone_bridge.py 2>/dev/null; then
+    echo "MISSING_VALIDATOR:examples/remote-ecosystem/phone-bridge/phone_bridge.py"
+  fi
+
+  # 7e. frpc.toml 有 TLS 加密配置
+  if ! grep -q "transport.tls.enable" examples/remote-ecosystem/security/frp/frpc.toml 2>/dev/null; then
+    echo "MISSING_FRP_TLS:examples/remote-ecosystem/security/frp/frpc.toml"
+  fi
+
+  # 7f. cloudflare-tunnel.sh 步骤编号均为 /7
+  if grep -qP '/6\b' examples/remote-ecosystem/security/cloudflare-tunnel.sh 2>/dev/null; then
+    echo "STALE_STEP_COUNTER:examples/remote-ecosystem/security/cloudflare-tunnel.sh"
+  fi
+
+  # 7g. cloudflare-tunnel.sh 有 export PATH
+  if ! grep -q "export PATH.*local/bin" examples/remote-ecosystem/security/cloudflare-tunnel.sh 2>/dev/null; then
+    echo "MISSING_PATH_EXPORT:examples/remote-ecosystem/security/cloudflare-tunnel.sh"
+  fi
+
+  # 7h. nginx/setup.sh 无 2>/dev/null 吞错误
+  if grep -q "2>/dev/null.*true" examples/remote-ecosystem/security/nginx/setup.sh 2>/dev/null; then
+    echo "STDERR_SUPPRESSED:examples/remote-ecosystem/security/nginx/setup.sh"
+  fi
+
+  # 7i. sw.js 仅 1 个 install 监听器
+  local install_count
+  install_count=$(grep -c "self.addEventListener.*install" webui/public/sw.js 2>/dev/null || echo 0)
+  if [ "$install_count" -ne 1 ]; then
+    echo "SW_MULTIPLE_INSTALL:webui/public/sw.js"
+  fi
+
+  # 7j. qwen_assistant.py: /model 分支有 a.model = resolved
+  if grep -q "elif inp.startswith.*/model" examples/remote-ecosystem/qwen-integration/qwen_assistant.py 2>/dev/null; then
+    if ! grep -q "a.model = resolved" examples/remote-ecosystem/qwen-integration/qwen_assistant.py 2>/dev/null; then
+      echo "MODEL_SWITCH_MISSING:examples/remote-ecosystem/qwen-integration/qwen_assistant.py"
+    fi
+  fi
 }
 
 # ── 修复工具 ────────────────────────────────────────────────────────────
@@ -164,7 +222,7 @@ except SyntaxError:
       local fix_result
       fix_result=$(check_python "$file" 2>/dev/null)
       if ! echo "$fix_result" | grep -q "SYNTAX_ERROR"; then
-        push_fixes "fix: auto-fix Python syntax error in $(basename $file)"
+        git add "$file"
         return 0
       fi
       log "⚠️  无法自动修复 $file，跳过"
@@ -183,7 +241,7 @@ except SyntaxError:
         log "   if($if_c) > fi($fi_c)，添加缺失 fi"
         echo "fi" >> "$file"
         if bash -n "$file" 2>/dev/null; then
-          push_fixes "fix: add missing fi in $(basename $file)"
+          git add "$file"
           return 0
         fi
       fi
@@ -218,7 +276,7 @@ for line in lines:
 with open('$file', 'w') as f:
     f.writelines(result)
 " 2>/dev/null || true
-      push_fixes "fix: remove duplicate elif block in $(basename $file)"
+      git add "$file"
       return 0
       ;;
 
@@ -243,7 +301,7 @@ content = re.sub(
 with open('$file', 'w') as f:
     f.write(content)
 " 2>/dev/null || true
-      push_fixes "fix: remove duplicate requests.post in $(basename $file)"
+      git add "$file"
       return 0
       ;;
 
@@ -261,7 +319,7 @@ with open('$file', 'w') as f:
           echo "fi" >> "$file"
         done
         if bash -n "$file" 2>/dev/null; then
-          push_fixes "fix: add $diff missing fi in $(basename $file)"
+          git add "$file"
           return 0
         fi
       fi
@@ -300,15 +358,19 @@ log "间隔: ${POLL_INTERVAL}s | 结束: 23:59"
 echo ""
 
 END_EPOCH=$(date -j -f "%H:%M" "23:59" "+%s" 2>/dev/null || echo 0)
+ITERATION=0
 
 while true; do
   NOW=$(date +%s)
   if [ "$END_EPOCH" -gt 0 ] && [ "$NOW" -ge "$END_EPOCH" ]; then
-    log "已到午夜，停止轮询"
+    log "已到午夜，提交本轮累积修复..."
+    push_fixes "fix: accumulated ${ITERATION} rounds of auto-fixes"
+    log "停止轮询"
     break
   fi
 
-  log "代码检测..."
+  ITERATION=$((ITERATION + 1))
+  log "轮 #${ITERATION}..."
 
   # 1. 获取远程最新变更
   git fetch "https://oauth2:${TOKEN}@gitcode.com/wihobo/atomcode.git" "$BRANCH" 2>/dev/null || true
@@ -328,7 +390,7 @@ while true; do
       log "  ⚠️  $line"
     done
 
-    # 逐条修复并推送（发现一处、修复一处、推送一处）
+    # 逐条修复，只 git add 不提交
     echo "$issues" | while IFS= read -r issue; do
       [ -z "$issue" ] && continue
       if fix_issue "$issue"; then
@@ -341,11 +403,22 @@ while true; do
     log "✅ 代码检查通过，无错误"
   fi
 
-  # 3. 等待
+  # 3. 每满 50 轮提交一次
+  if [ $((ITERATION % COMMIT_EVERY)) -eq 0 ]; then
+    log "已满 ${COMMIT_EVERY} 轮，提交累积修复..."
+    if ! git diff --quiet && ! git diff --cached --quiet; then
+      push_fixes "fix: batch auto-fixes (${COMMIT_EVERY} rounds)"
+    else
+      log "无累积变更，跳过提交"
+    fi
+  fi
+
+  # 4. 等待
   remaining=$((END_EPOCH - $(date +%s)))
   if [ "$remaining" -gt 0 ]; then
     mins=$((remaining / 60))
-    log "剩余 ${mins} 分钟，${POLL_INTERVAL}s 后下一轮..."
+    secs=$((remaining % 60))
+    log "剩余 ${mins}m${secs}s，第 ${ITERATION}/${COMMIT_EVERY} 轮，${POLL_INTERVAL}s 后下一轮..."
   fi
   sleep "$POLL_INTERVAL"
 done
