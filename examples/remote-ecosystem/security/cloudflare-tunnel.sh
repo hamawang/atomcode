@@ -149,9 +149,10 @@ cloudflared tunnel ingress validate 2>/dev/null && {
   exit 1
 }
 
-# 后台启动
-cloudflared tunnel run "${TUNNEL_NAME}" > /tmp/cloudflared.log 2>&1 &
+# 后台启动（使用 nohup + disown 防止终端关闭时 SIGHUP 终止）
+nohup cloudflared tunnel run "${TUNNEL_NAME}" > /tmp/cloudflared.log 2>&1 &
 TUNNEL_PID=$!
+disown "${TUNNEL_PID}" 2>/dev/null || true
 echo "   PID: ${TUNNEL_PID}"
 
 # 等待启动

@@ -114,22 +114,35 @@ echo "   ✅ Nginx 配置已生成: /tmp/nginx-${DOMAIN}.conf"
 
 # 部署配置
 if [[ "$OSTYPE" == "darwin"* ]]; then
-  cp "/tmp/nginx-${DOMAIN}.conf" "$CONF_PATH"
-  brew services restart nginx
+  # macOS: 先用纯 HTTP 临时配置启动 Nginx，以便 certbot webroot 验证
+  cat > "/tmp/nginx-${DOMAIN}-http-only.conf" << HTTP_NGINX
+server {
+    listen 80;
+    server_name ${DOMAIN};
+    root /tmp/letsencrypt;
+}
+HTTP_NGINX
+  cp "/tmp/nginx-${DOMAIN}-http-only.conf" "$CONF_PATH"
+  brew services restart nginx 2>/dev/null || true
 else
   sudo cp "/tmp/nginx-${DOMAIN}.conf" "$CONF_PATH"
   sudo ln -sf "$CONF_PATH" "/etc/nginx/sites-enabled/"
-  sudo nginx -t && sudo systemctl reload nginx
+  sudo nginx -t && sudo systemctl reload nginx 2>/dev/null || true
 fi
 
-# 申请 SSL 证书（配置部署后运行）
+# 申请 SSL 证书（此时 nginx 已在 80 端口响应 ACME 挑战）
 echo "🔒 申请 Let's Encrypt SSL 证书..."
+mkdir -p /tmp/letsencrypt
 if [[ "$OSTYPE" == "darwin"* ]]; then
-  # macOS: certbot 在 /opt/homebrew/bin/，且不支持 --nginx 插件
   certbot certonly --webroot -w /tmp/letsencrypt -d "${DOMAIN}" \
     --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
     echo "⚠️  certbot 申请失败，请手动运行: certbot certonly --webroot -w /tmp/letsencrypt -d ${DOMAIN}"
   }
+  # 证书就绪后，部署含 SSL 的完整配置并重启
+  if [ -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]; then
+    cp "/tmp/nginx-${DOMAIN}.conf" "$CONF_PATH"
+    brew services restart nginx
+  fi
 else
   sudo certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
     echo "⚠️  certbot 申请失败，请手动运行: sudo certbot --nginx -d ${DOMAIN}"
