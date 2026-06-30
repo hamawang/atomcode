@@ -19,8 +19,6 @@
     { "src": "/pwa-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
   ],
   "screenshots": [
-    { "src": "/screenshot-desktop.png", "sizes": "1280x800", "type": "image/png", "form_factor": "wide", "label": "桌面聊天界面" },
-    { "src": "/screenshot-mobile.png", "sizes": "390x844", "type": "image/png", "form_factor": "narrow", "label": "手机聊天界面" }
   ],
   "launch_handler": { "client_mode": "focus-existing" },
   "edge_side_panel": { "preferred_width": 400 }
