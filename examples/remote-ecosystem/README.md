@@ -420,8 +420,8 @@ if ! command -v cloudflared &> /dev/null; then
   if [[ "$OSTYPE" == "darwin"* ]]; then
     brew install cloudflare/cloudflare/cloudflared
   elif [[ "$OSTYPE" == "linux-gnu"* ]]; then
-    curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /usr/local/bin/cloudflared
-    chmod +x /usr/local/bin/cloudflared
+    curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared
+    sudo mv /tmp/cloudflared /usr/local/bin/ && sudo chmod +x /usr/local/bin/cloudflared
   else
     echo "❌ 不支持的操作系统: $OSTYPE"
     echo "请手动安装: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"

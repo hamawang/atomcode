@@ -181,7 +181,7 @@ class QwenAssistant:
 
 def _interactive(a: QwenAssistant) -> None:
     cmds = {
-        "/help": "显示帮助", "/exit": "退出", "/save": "保存会话",
+        "/help": "显示帮助", "/exit": "退出",
         "/list": "列出历史会话", "/load <id>": "加载历史会话",
         "/file <路径>": "分析文件", "/model <名>": "切换模型",
         "/clear": "清空上下文", "/call <消息>": "电话通知",
@@ -250,12 +250,14 @@ def main() -> None:
 
     a = QwenAssistant(model=args.model)
     if args.file:
-        a.analyze(args.file)
-        if args.call:
+        result = a.analyze(args.file)
+        if result.startswith("❌"):
+            print(result)
+        elif args.call:
             a.phone_notify("文件分析完成")
     elif args.prompt:
-        a.chat(" ".join(args.prompt), stream=not args.no_stream)
-        if args.call:
+        result = a.chat(" ".join(args.prompt), stream=not args.no_stream)
+        if not result.startswith("ERROR:") and args.call:
             a.phone_notify("分析完成")
     else:
         _interactive(a)

@@ -124,9 +124,17 @@ fi
 
 # 申请 SSL 证书（配置部署后运行）
 echo "🔒 申请 Let's Encrypt SSL 证书..."
-sudo certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
-  echo "⚠️  certbot 申请失败，请手动运行: sudo certbot --nginx -d ${DOMAIN}"
-}
+if [[ "$OSTYPE" == "darwin"* ]]; then
+  # macOS: certbot 在 /opt/homebrew/bin/，且不支持 --nginx 插件
+  certbot certonly --webroot -w /tmp/letsencrypt -d "${DOMAIN}" \
+    --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
+    echo "⚠️  certbot 申请失败，请手动运行: certbot certonly --webroot -w /tmp/letsencrypt -d ${DOMAIN}"
+  }
+else
+  sudo certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${CERT_EMAIL}" || {
+    echo "⚠️  certbot 申请失败，请手动运行: sudo certbot --nginx -d ${DOMAIN}"
+  }
+fi
 
 echo ""
 echo "🎉 Nginx 配置完成！"

@@ -35,6 +35,7 @@ import sqlite3
 import string
 import threading
 import time
+import urllib.parse
 import uuid
 from datetime import datetime, timezone
 from functools import wraps
@@ -97,7 +98,7 @@ class Config:
     AUTH_PORT: int = int(os.getenv("AUTH_PORT", "5000"))
     UPSTREAM_URL: str = os.getenv("UPSTREAM_URL", "http://localhost:8080")
     JWT_SECRET: str = os.getenv("JWT_SECRET", "")
-    JWT_EXPIRY_HOURS: int = 24
+    JWT_EXPIRY_HOURS: int = int(os.getenv("JWT_EXPIRY_HOURS", "24"))
     QR_EXPIRE_SEC: int = 300
     SMS_EXPIRE_SEC: int = 300
     SMS_RESEND_SEC: int = 60
@@ -259,11 +260,21 @@ def _check_csrf() -> Optional[Response]:
     # 无 Cookie（外部 API 调用）→ Origin/Referer 校验
     origin = request.headers.get("Origin", "")
     referer = request.headers.get("Referer", "")
-    host = request.host
-    if origin and not (origin.startswith("http://" + host) or origin.startswith("https://" + host)):
-        return jsonify({"error": "CSRF: Origin 不匹配"}), 403
-    if referer and host not in referer:
-        return jsonify({"error": "CSRF: Referer 不匹配"}), 403
+    host = request.host.split(":")[0]  # 去除端口号
+    if origin:
+        try:
+            o = urllib.parse.urlparse(origin)
+            if o.hostname != host:
+                return jsonify({"error": "CSRF: Origin 不匹配"}), 403
+        except Exception:
+            return jsonify({"error": "CSRF: Origin 解析失败"}), 403
+    if referer:
+        try:
+            r = urllib.parse.urlparse(referer)
+            if r.hostname != host:
+                return jsonify({"error": "CSRF: Referer 不匹配"}), 403
+        except Exception:
+            return jsonify({"error": "CSRF: Referer 解析失败"}), 403
     return None
 
 

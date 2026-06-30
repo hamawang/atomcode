@@ -48,6 +48,7 @@ class Config:
     NOTIFY_PHONE = os.getenv("NOTIFY_PHONE", "")
     WEBUI_URL = os.getenv("WEBUI_URL", "http://localhost:8080")
     DASHSCOPE_KEY = os.getenv("DASHSCOPE_API_KEY", "")
+    AUTH_TOKEN = os.getenv("PHONE_BRIDGE_AUTH_TOKEN", "")
 
 
 config = Config()
@@ -208,8 +209,20 @@ td{padding:6px 4px;border-bottom:1px solid #1a1b26}
 </body></html>""", tw=tw, al=al, qw=qw, rows=rows)
 
 
+def _require_auth():
+    """校验请求的 Authorization Header"""
+    if not config.AUTH_TOKEN:
+        return  # 未配置 AUTH_TOKEN 时不校验（兼容现有部署）
+    token = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+    if token != config.AUTH_TOKEN:
+        return jsonify({"ok": False, "err": "未授权"}), 401
+
+
 @app.route("/api/call/notify", methods=["POST"])
 def api_notify():
+    auth_err = _require_auth()
+    if auth_err:
+        return auth_err
     data = request.get_json(silent=True) or {}
     phone = data.get("phone", config.NOTIFY_PHONE)
     task = data.get("task", "未命名")
@@ -226,17 +239,24 @@ def api_notify():
                "info": f"AtomCode 通知：{detail or task}"}
     message = msg_map.get(status, f"AtomCode：{task}")
 
+    # 尝试 Twilio 通道
     sid = _twilio_call(phone, message, trace)
+    channel = "twilio"
     if not sid:
+        # Twilio 失败，回退到阿里云
         sid = _aliyun_call(phone, "TTS_000000", {"message": message[:100]}, trace) or ""
+        channel = "aliyun" if sid else "failed"
 
-    cid = _call_log("twilio" if sid else "failed", phone, message,
+    cid = _call_log(channel, phone, message,
                     "sent" if sid else "failed", sid or "", trace)
     return jsonify({"ok": bool(sid), "call_id": cid, "trace": trace, "sid": sid})
 
 
 @app.route("/api/call/analyze", methods=["POST"])
 def api_analyze():
+    auth_err = _require_auth()
+    if auth_err:
+        return auth_err
     data = request.get_json(silent=True) or {}
     phone = data.get("phone", config.NOTIFY_PHONE)
     code = data.get("code", "")
@@ -251,9 +271,12 @@ def api_analyze():
     summary = _qwen_summary(f"{context}\n\n{code[:2000]}", trace)
     message = f"代码分析完成：{summary}"
     sid = _twilio_call(phone, message, trace)
+    channel = "twilio"
     if not sid:
         sid = _aliyun_call(phone, "TTS_000000", {"message": message}, trace) or ""
-    cid = _call_log("twilio+ai" if sid else "failed", phone, message,
+        channel = "aliyun" if sid else "failed"
+    channel_ai = f"{channel}+ai" if sid else channel
+    cid = _call_log(channel_ai, phone, message,
                     "sent" if sid else "failed", sid or "", trace)
     return jsonify({"ok": bool(sid), "call_id": cid, "trace": trace, "analysis": summary})
 
@@ -265,6 +288,14 @@ def ivr_menu():
 
 @app.route("/ivr/handle", methods=["POST"])
 def ivr_handle():
+    # 校验 Twilio 签名（如果已配置 AUTH_TOKEN，表示生产环境）
+    if config.AUTH_TOKEN:
+        from twilio.request_validator import RequestValidator
+        validator = RequestValidator(config.AUTH_TOKEN)
+        url = request.url
+        signature = request.headers.get("X-Twilio-Signature", "")
+        if not validator.validate(url, request.form, signature):
+            return "Twilio 签名验证失败", 403
     from twilio.twiml.voice_response import VoiceResponse
     digit = request.form.get("Digits", "")
     resp = VoiceResponse()
