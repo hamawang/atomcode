@@ -724,7 +724,7 @@ def api_auth_verify():
 def api_admin_audit():
     """最近审计日志（生产环境需要额外认证）"""
     auth = request.args.get("secret", "")
-    expected = hashlib.sha256(config.JWT_SECRET.encode()).hexdigest()[:16]
+    expected = hashlib.sha256(config.JWT_SECRET.encode()).hexdigest()
     if not hmac.compare_digest(auth.encode(), expected.encode()):
         return jsonify({"error": "unauthorized"}), 403
 
