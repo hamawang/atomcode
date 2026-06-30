@@ -221,7 +221,10 @@ def _interactive(a: QwenAssistant) -> None:
         elif inp.startswith("/model "):
             m = inp[7:].strip()
             resolved = MODELS.get(m)
-            if resolved is None:
+        elif inp.startswith("/file "):
+            result = a.analyze(inp[6:].strip())
+            if result.startswith("❌"):
+                print(result)
                 print(f"⚠️ 未知模型名 '{m}'，可用: {', '.join(f'{k}({v})' for k,v in MODELS.items())}")
             else:
                 a.model = resolved
