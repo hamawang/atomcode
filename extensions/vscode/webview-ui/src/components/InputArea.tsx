@@ -59,6 +59,8 @@ export function InputArea() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileSearchRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const inputHistoryRef = useRef<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -193,15 +195,42 @@ export function InputArea() {
     setPendingImages([]);
     setAttachError(null);
     setShowSlash(false);
+    // Save to input history (skip duplicates of the last entry, cap at 100)
+    const history = inputHistoryRef.current;
+    if (trimmed && (history.length === 0 || history[history.length - 1] !== trimmed)) {
+      inputHistoryRef.current = [...history, trimmed].slice(-100);
+    }
+    setHistoryIndex(-1);
   }, [pendingImages, text, send]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (showSlash) return;
       if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); return; }
+
+      // Arrow Up/Down: navigate input history
+      const history = inputHistoryRef.current;
+      if (history.length === 0) return;
+
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const newIndex = historyIndex < history.length - 1 ? historyIndex + 1 : history.length - 1;
+        setHistoryIndex(newIndex);
+        setText(history[history.length - 1 - newIndex]);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        const newIndex = historyIndex - 1;
+        if (newIndex < 0) {
+          setHistoryIndex(-1);
+          setText('');
+        } else {
+          setHistoryIndex(newIndex);
+          setText(history[history.length - 1 - newIndex]);
+        }
+      }
     },
-    [handleSend, showSlash],
+    [handleSend, showSlash, historyIndex],
   );
 
   const handleSlashSelect = useCallback((command: string) => {
