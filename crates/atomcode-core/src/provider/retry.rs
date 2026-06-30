@@ -81,9 +81,25 @@ fn chain_has_transient_io(err: &(dyn std::error::Error + 'static)) -> bool {
 /// Parse `Retry-After` header as integer seconds. Returns `None` for absent,
 /// malformed, or HTTP-date formats (we currently don't support HTTP-date).
 fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    use std::time::SystemTime;
+    use chrono::DateTime;
+    
     let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
-    let secs: u64 = value.trim().parse().ok()?;
-    Some(Duration::from_secs(secs))
+    let trimmed = value.trim();
+    
+    // 1. 先尝试解析为整数秒
+    if let Ok(secs) = trimmed.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    
+    // 2. 尝试解析为 HTTP-date 格式（使用已有的 chrono）
+    if let Ok(dt) = DateTime::parse_http_date(trimmed) {
+        let now = SystemTime::now();
+        let target: SystemTime = dt.into();
+        return target.duration_since(now).ok();
+    }
+    
+    None
 }
 
 /// Compute exponential backoff with real ±25% jitter, capped at `max_delay`.
@@ -750,5 +766,21 @@ mod tests {
             "expected is_builder() error, got {:?}",
             err
         );
+    }
+
+    #[test]
+    fn parse_retry_after_http_date_format() {
+        let mut h = HeaderMap::new();
+        h.insert(RETRY_AFTER, HeaderValue::from_static("Wed, 21 Oct 2099 07:28:00 GMT"));
+        let duration = parse_retry_after(&h);
+        assert!(duration.is_some(), "HTTP-date format should parse successfully");
+        assert!(duration.unwrap() > Duration::from_secs(1000_000));
+    }
+
+    #[test]
+    fn parse_retry_after_seconds_format_still_works() {
+        let mut h = HeaderMap::new();
+        h.insert(RETRY_AFTER, HeaderValue::from_static("30"));
+        assert_eq!(parse_retry_after(&h), Some(Duration::from_secs(30)));
     }
 }
