@@ -47,7 +47,6 @@ class Config:
     NOTIFY_PHONE = os.getenv("NOTIFY_PHONE", "")
     WEBUI_URL = os.getenv("WEBUI_URL", "http://localhost:8080")
     DASHSCOPE_KEY = os.getenv("DASHSCOPE_API_KEY", "")
-    AUTH_TOKEN = os.getenv("PHONE_BRIDGE_AUTH", "")
 
 
 config = Config()

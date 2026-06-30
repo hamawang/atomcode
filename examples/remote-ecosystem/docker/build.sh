@@ -23,4 +23,4 @@ echo "   ✅ phone-bridge 构建完成"
 
 echo ""
 echo "🎉 全部构建完成！"
-echo "   启动: docker compose -f $SCRIPT_DIR/docker/docker-compose.yml up -d"
+echo "   启动: docker compose -f $SCRIPT_DIR/docker-compose.yml up -d"

@@ -139,7 +139,6 @@ app.secret_key = config.JWT_SECRET
 # =============================================================================
 
 _conn: Optional[sqlite3.Connection] = None
-_lock = threading.Lock()
 
 
 def get_db() -> sqlite3.Connection:
@@ -260,7 +259,7 @@ def _check_csrf() -> Optional[Response]:
     origin = request.headers.get("Origin", "")
     referer = request.headers.get("Referer", "")
     host = request.host
-    if origin and host not in origin:
+    if origin and not (origin.startswith("http://" + host) or origin.startswith("https://" + host)):
         return jsonify({"error": "CSRF: Origin 不匹配"}), 403
     if referer and host not in referer:
         return jsonify({"error": "CSRF: Referer 不匹配"}), 403
