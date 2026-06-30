@@ -11,7 +11,16 @@ self.addEventListener('install', (e) => {
         PRECACHE.map(url => cache.add(url).catch(err => console.warn('Precache failed for', url, err)))
       );
       const failed = results.filter(r => r.status === 'rejected').length;
-      if (failed) console.warn(`${failed}/${PRECACHE.length} precache entries failed`);
+      const results = await Promise.allSettled(
+        PRECACHE.map(url => cache.add(url))
+      );
+      const failed = results.filter(r => r.status === 'rejected').length;
+      if (failed) {
+        results.forEach((r, i) => {
+          if (r.status === 'rejected') console.warn('Precache failed for', PRECACHE[i], r.reason);
+        });
+        console.warn(`${failed}/${PRECACHE.length} precache entries failed`);
+      }
       return self.skipWaiting();
     })
   );
