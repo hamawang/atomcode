@@ -38,7 +38,7 @@ echo ""
 
 # ── 步骤 1: 安装 cloudflared ────────────────────────────────────────
 step=1
-log "[${step}/6] 安装 cloudflared..."
+log "[${step}/7] 安装 cloudflared..."
 
 if command -v cloudflared &>/dev/null; then
   ok "cloudflared 已安装 ($(cloudflared version))"
