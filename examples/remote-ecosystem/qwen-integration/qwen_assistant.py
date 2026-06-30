@@ -174,10 +174,6 @@ class QwenAssistant:
                               json={"phone": phone, "task": "千问分析", "status": "completed",
                                     "detail": message[:100]}, timeout=10,
                               headers={"Authorization": f"Bearer {os.getenv('PHONE_BRIDGE_AUTH_TOKEN', '')}"})
-            r = requests.post(f"http://localhost:{port}/api/call/notify",
-                              json={"phone": phone, "task": "千问分析", "status": "completed",
-                                    "detail": message[:100]}, timeout=10,
-                              headers={"Authorization": f"Bearer {os.getenv('PHONE_BRIDGE_AUTH_TOKEN', '')}"})
         except Exception as e:
             print(f"⚠️ 电话桥接不可用: {e}")
 
