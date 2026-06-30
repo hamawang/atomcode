@@ -120,7 +120,7 @@ bash security/cloudflare-tunnel.sh your.domain.com
 
 # 方案 B：frp 自建
 # docker compose -f docker/docker-compose.yml --profile frp up -d
-# bash security/frp/setup-client.sh
+# frpc -c security/frp/frpc.toml
 ```
 
 ---
