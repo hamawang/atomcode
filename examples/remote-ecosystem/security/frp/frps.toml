@@ -23,3 +23,4 @@ log.maxDays = 7
 # 传输
 transport.tcpMux = true
 transport.maxPoolCount = 50
+transport.tls.enable = true
