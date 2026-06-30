@@ -93,6 +93,7 @@ SQLITE_PATH.parent.mkdir(parents=True, exist_ok=True)
 class Config:
     """启动时验证全部配置，不满足则抛出 RuntimeError"""
 
+    AUTH_HOST: str = os.getenv("AUTH_HOST", "127.0.0.1")
     AUTH_PORT: int = int(os.getenv("AUTH_PORT", "5000"))
     UPSTREAM_URL: str = os.getenv("UPSTREAM_URL", "http://localhost:8080")
     JWT_SECRET: str = os.getenv("JWT_SECRET", "")
@@ -783,7 +784,7 @@ def main() -> None:
 ║  速率限制:   {config.RATE_LIMIT_RPM} 次/分/IP                             ║
 ╚══════════════════════════════════════════════════╝
     """)
-    app.run(host="0.0.0.0", port=config.AUTH_PORT, debug=False, threaded=True)
+    app.run(host=os.getenv("AUTH_HOST", "127.0.0.1"), port=config.AUTH_PORT, debug=False, threaded=True)
 
 
 if __name__ == "__main__":

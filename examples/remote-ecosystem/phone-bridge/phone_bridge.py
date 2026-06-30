@@ -38,6 +38,7 @@ DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 class Config:
     PORT = int(os.getenv("PHONE_BRIDGE_PORT", "6000"))
+    HOST = os.getenv("PHONE_BRIDGE_HOST", "127.0.0.1")
     TWILIO_SID = os.getenv("TWILIO_ACCOUNT_SID", "")
     TWILIO_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")
     TWILIO_FROM = os.getenv("TWILIO_PHONE", "")
@@ -303,4 +304,4 @@ if __name__ == "__main__":
 ║  千问:     {'✅' if config.DASHSCOPE_KEY else '⬜'}                              ║
 ╚════════════════════════════════════════════╝
     """)
-    app.run(host="0.0.0.0", port=config.PORT, debug=False, threaded=True)
+    app.run(host=os.getenv("PHONE_BRIDGE_HOST", "127.0.0.1"), port=config.PORT, debug=False, threaded=True)

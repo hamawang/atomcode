@@ -57,6 +57,11 @@ services:
       - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
       - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
       - TWILIO_PHONE_NUMBER=${TWILIO_PHONE_NUMBER:-}
+      # 阿里云短信（国内用户）
+      - ALIYUN_ACCESS_KEY=${ALIYUN_ACCESS_KEY:-}
+      - ALIYUN_SECRET_KEY=${ALIYUN_SECRET_KEY:-}
+      - ALIYUN_SMS_SIGN=${ALIYUN_SMS_SIGN:-AtomCode}
+      - ALIYUN_SMS_TEMPLATE=${ALIYUN_SMS_TEMPLATE:-}
     depends_on:
       daemon:
         condition: service_started
@@ -80,6 +85,10 @@ services:
       - NOTIFY_PHONE=${NOTIFY_PHONE:-}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - WEBUI_URL=http://daemon:8080
+      # 阿里云语音（国内用户）
+      - ALIYUN_ACCESS_KEY=${ALIYUN_ACCESS_KEY:-}
+      - ALIYUN_SECRET_KEY=${ALIYUN_SECRET_KEY:-}
+      - ALIYUN_VOICE_NUMBER=${ALIYUN_VOICE_NUMBER:-}
     depends_on:
       daemon:
         condition: service_started

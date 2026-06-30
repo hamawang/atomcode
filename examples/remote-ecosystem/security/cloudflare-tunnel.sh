@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 一键安装脚本: 部署 Cloudflare Tunnel + 自动配置
-# 用法: curl -fsSL https://你的域名/setup.sh | bash -s -- your-domain.com
+# 用法: curl -fsSL <URL> -o setup.sh && less setup.sh && bash setup.sh your-domain.com
 
 set -euo pipefail
 
@@ -115,9 +115,31 @@ ingress:
 EOF
 ok "配置文件已生成: ${CRED_DIR}/config.yml"
 
-# ── 步骤 6: 启动并验证 ──────────────────────────────────────────────
+# ── 步骤 6: 安装为系统服务（确保重启后自动启动） ──────────────
 step=6
-log "[${step}/6] 启动隧道..."
+log "[${step}/7] 安装系统服务..."
+
+if [[ "$OSTYPE" == "darwin"* ]]; then
+  if command -v brew &>/dev/null; then
+    brew services restart cloudflared 2>/dev/null && ok "brew services 已启动" || {
+      log "⚠️ brew services 启动失败，回退到手动启动"
+    }
+  else
+    cloudflared service install 2>/dev/null && ok "系统服务已安装" || {
+      log "⚠️ 服务安装失败，回退到后台进程"
+    }
+  fi
+elif [[ "$OSTYPE" == "linux-gnu"* ]]; then
+  cloudflared service install 2>/dev/null && ok "系统服务已安装 (systemd)" || {
+    log "⚠️ 服务安装失败，回退到后台进程"
+  }
+else
+  log "⚠️ 请手动配置系统自启动"
+fi
+
+# ── 步骤 7: 启动并验证 ──────────────────────────────────────────────
+step=7
+log "[${step}/7] 启动隧道..."
 
 # 测试配置
 cloudflared tunnel ingress validate 2>/dev/null && {
