@@ -167,14 +167,6 @@ class QwenAssistant:
         phone = phone or os.getenv("NOTIFY_PHONE", "")
         if not phone:
             print("⚠️ 未设置 NOTIFY_PHONE")
-            return
-        try:
-            port = os.getenv("PHONE_BRIDGE_PORT", "6000")
-            r = requests.post(f"http://localhost:{port}/api/call/notify",
-                              json={"phone": phone, "task": "千问分析", "status": "completed",
-                                    "detail": message[:100]}, timeout=10,
-                              headers={"Authorization": f"Bearer {os.getenv('PHONE_BRIDGE_AUTH_TOKEN', '')}"})
-        except Exception as e:
     def phone_notify(self, message: str, phone: str = "") -> None:
         phone = phone or os.getenv("NOTIFY_PHONE", "")
         if not phone:
