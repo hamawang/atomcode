@@ -222,11 +222,9 @@ def _interactive(a: QwenAssistant) -> None:
             else:
                 a.model = resolved
                 print(f"🔄 切换至 {a.model}")
-        elif inp.startswith("/file "):
             result = a.analyze(inp[6:].strip())
             if result.startswith("❌"):
                 print(result)
-        elif inp.startswith("/model "):
             m = inp[7:].strip()
             resolved = MODELS.get(m)
             if resolved is None:
