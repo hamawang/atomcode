@@ -103,7 +103,8 @@ def _twilio_call(phone: str, message: str, trace: str) -> Optional[str]:
         call = client.calls.create(
             twiml=str(resp), to=phone, from_=config.TWILIO_FROM,
             machine_detection="DetectMessageEnd",
-            status_callback=f"{request.url_root}api/call/status?trace={trace}" if request else None)
+            status_callback=f"{request.url_root.rstrip('/')}/api/call/status?trace={trace}"
+            if request else None)
         log.info("Twilio call %s → %s (%s)", call.sid, phone, trace[:12])
         return call.sid
     except Exception as e:

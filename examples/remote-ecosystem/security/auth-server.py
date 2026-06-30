@@ -47,6 +47,7 @@ from flask import (
     Flask,
     Response,
     jsonify,
+    make_response,
     redirect,
     render_template_string,
     request,
@@ -240,14 +241,29 @@ def rate_check(ip: str) -> bool:
 # =============================================================================
 
 def _check_csrf() -> Optional[Response]:
-    """CSRF 双 Token 验证（Cookie + Header/表单）"""
+    """CSRF 双 Token 验证（Cookie + Header/表单）
+    安全模式：有 Cookie 时强制校验，无 Cookie 时校验 Origin/Referer"""
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return None
+
     cookie = request.cookies.get("csrf_token")
-    header = request.headers.get("X-CSRF-Token", "")
-    form = request.form.get("csrf_token", "")
-    if not cookie or (header != cookie and form != cookie):
-        return jsonify({"error": "CSRF 校验失败"}), 403
+
+    # 有 Cookie → 双 Token 校验
+    if cookie:
+        header = request.headers.get("X-CSRF-Token", "")
+        form = request.form.get("csrf_token", "")
+        if header != cookie and form != cookie:
+            return jsonify({"error": "CSRF 校验失败"}), 403
+        return None
+
+    # 无 Cookie（外部 API 调用）→ Origin/Referer 校验
+    origin = request.headers.get("Origin", "")
+    referer = request.headers.get("Referer", "")
+    host = request.host
+    if origin and host not in origin:
+        return jsonify({"error": "CSRF: Origin 不匹配"}), 403
+    if referer and host not in referer:
+        return jsonify({"error": "CSRF: Referer 不匹配"}), 403
     return None
 
 
