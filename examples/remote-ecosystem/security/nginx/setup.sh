@@ -42,6 +42,10 @@ fi
 
 cat > "/tmp/nginx-${DOMAIN}.conf" << NGINX
 # AtomCode WebUI — SSL 反向代理
+
+# 速率限制（必须在 http 上下文）
+limit_req_zone \$binary_remote_addr zone=webui:10m rate=30r/s;
+
 server {
     listen 80;
     server_name ${DOMAIN};
@@ -64,9 +68,9 @@ server {
     add_header X-Frame-Options "DENY" always;
     add_header X-XSS-Protection "1; mode=block" always;
 
-    # 速率限制
-    limit_req_zone \$binary_remote_addr zone=webui:10m rate=30r/s;
-    limit_req zone=webui burst=50 nodelay;
+    # WebUI 反向代理
+    location / {
+        limit_req zone=webui burst=50 nodelay;
 
     # WebUI 反向代理
     location / {

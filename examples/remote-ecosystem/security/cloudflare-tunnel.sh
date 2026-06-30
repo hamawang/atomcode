@@ -32,6 +32,9 @@ echo "║  域名: ${DOMAIN}                              "
 echo "║  端口: ${LOCAL_PORT}                                       "
 echo "╚══════════════════════════════════════════════╝"
 echo ""
+echo "⚠️  安全提示: 建议先下载脚本审查后再执行"
+echo "   curl -fsSL <URL> -o setup.sh && less setup.sh && bash setup.sh your-domain.com"
+echo ""
 
 # ── 步骤 1: 安装 cloudflared ────────────────────────────────────────
 step=1
@@ -43,9 +46,11 @@ else
   if [[ "$OSTYPE" == "darwin"* ]]; then
     brew install cloudflare/cloudflare/cloudflared
   elif [[ "$OSTYPE" == "linux-gnu"* ]]; then
+    mkdir -p ~/.local/bin
     curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
-      -o /usr/local/bin/cloudflared
-    chmod +x /usr/local/bin/cloudflared
+      -o ~/.local/bin/cloudflared
+    chmod +x ~/.local/bin/cloudflared
+    echo "   ⚠️ 请确保 ~/.local/bin 在 PATH 中，或运行: sudo cp ~/.local/bin/cloudflared /usr/local/bin/"
   else
     err "不支持的系统: $OSTYPE"
     err "请手动安装: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"

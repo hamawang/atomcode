@@ -182,7 +182,7 @@ def index():
     c = get_db()
     recent = c.execute("SELECT * FROM calls ORDER BY ts DESC LIMIT 5").fetchall()
     rows = "<tr>" + "</tr><tr>".join(
-        f"<td>{r['ts']|int|string}</td><td>{r['channel']}</td><td>{r['phone'][-4:]}</td><td>{r['status']}</td>"
+        f"<td>{datetime.fromtimestamp(r['ts']).strftime('%H:%M:%S')}</td><td>{r['channel']}</td><td>{r['phone'][-4:]}</td><td>{r['status']}</td>"
         for r in recent
     ) + "</tr>" if recent else "<tr><td colspan='4'>暂无记录</td></tr>"
     return render_template_string("""<!DOCTYPE html><html lang="zh-CN"><head>

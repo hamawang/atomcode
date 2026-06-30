@@ -10,14 +10,14 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 echo "🔨 构建 AtomCode Remote Ecosystem 镜像..."
 
 docker build -t atomcode-auth-server:latest \
-  -f "$SCRIPT_DIR/docker/Dockerfile.auth" \
-  "$PROJECT_DIR/security"
+  -f "$SCRIPT_DIR/Dockerfile.auth" \
+  "$PROJECT_DIR"
 
 echo "   ✅ auth-server 构建完成"
 
 docker build -t atomcode-phone-bridge:latest \
-  -f "$SCRIPT_DIR/docker/Dockerfile.phone" \
-  "$PROJECT_DIR/phone-bridge"
+  -f "$SCRIPT_DIR/Dockerfile.phone" \
+  "$PROJECT_DIR"
 
 echo "   ✅ phone-bridge 构建完成"
 
