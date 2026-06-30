@@ -231,7 +231,18 @@ def _interactive(a: QwenAssistant) -> None:
             else:
                 a.model = resolved
                 print(f"🔄 切换至 {a.model}")
-        elif inp == "/clear":
+        elif inp.startswith("/file "):
+            result = a.analyze(inp[6:].strip())
+            if result.startswith("❌"):
+                print(result)
+        elif inp.startswith("/model "):
+            m = inp[7:].strip()
+            resolved = MODELS.get(m)
+            if resolved is None:
+                print(f"⚠️ 未知模型名 '{m}'，可用: {', '.join(f'{k}({v})' for k,v in MODELS.items())}")
+            else:
+                a.model = resolved
+                print(f"🔄 切换至 {a.model}")
             a.sid = uuid.uuid4().hex[:12]
             a.db.execute("INSERT INTO sessions (id, model, title, created_at) VALUES (?,?,?,?)",
                          (a.sid, a.model, "新会话", time.time()))
