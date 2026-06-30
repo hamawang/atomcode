@@ -27,15 +27,6 @@ which = "7"
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 
-# Use native-tls on Windows so corporate/internal CA certificates installed
-# in the system certificate store are trusted. (GH issue #514)
-[target.'cfg(windows)'.dependencies]
-reqwest = { version = "0.12", features = ["stream", "json", "native-tls", "blocking"], default-features = false }
-
-[target.'cfg(unix)'.dependencies]
-reqwest = { version = "0.12", features = ["stream", "json", "rustls-tls", "blocking"], default-features = false }
-libc = "0.2"
-
 # Semantic analysis
 tree-sitter = "0.26"
 tree-sitter-rust = "0.24"
@@ -91,6 +82,15 @@ distro-pm = []
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.55"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_Foundation"] }
+
+# Use native-tls on Windows so corporate/internal CA certificates
+# installed in the system certificate store are trusted. (GH issue #514)
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.12", features = ["stream", "json", "native-tls", "blocking"], default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+reqwest = { version = "0.12", features = ["stream", "json", "rustls-tls", "blocking"], default-features = false }
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
