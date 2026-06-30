@@ -6316,6 +6316,82 @@ mod tests {
     }
 
     #[test]
+    fn retained_inflight_tool_updates_spinner_after_input_prompt() {
+        // Regression test for the password-modal spinner freeze fix:
+        // InputPrompt (rendered by PasswordModal::draw) must NOT prevent
+        // subsequent Spinner ticks from updating the inflight tool row's
+        // frame icon and elapsed-time suffix.
+        //
+        // Real flow: tool starts → ToolCallInFlight → spinner ticks
+        // (Spinner) → password modal pops up (InputPrompt) → spinner
+        // ticks resume (Spinner). The last Spinner must still update the
+        // body row in place.
+        let (mut r, _buf) = new_capturing(80, 24);
+
+        // Step 1: Seed an inflight tool (simulates ToolCallStarted).
+        r.render(UiLine::ToolCallInFlight {
+            id: "call-1".into(),
+            name: "Bash".into(),
+            detail: "sudo apt upgrade --list".into(),
+        });
+
+        // Step 2: First spinner tick — shows frame + elapsed time.
+        r.render(UiLine::Spinner {
+            frame: "◐",
+            label: "Running Bash… · 5s".into(),
+        });
+        let initial = r.body_lines.last().expect("inflight row expected after first tick");
+        let initial_text: String = initial.iter().map(|c| c.ch).collect();
+        assert!(initial_text.contains("◐"), "first tick should show ◐; got: {initial_text:?}");
+        assert!(initial_text.contains("· 5s"), "first tick should show · 5s; got: {initial_text:?}");
+
+        // Step 3: Simulate the password modal drawing its InputPrompt
+        // (PasswordModal::draw → UiLine::InputPrompt). This is what
+        // happens when sudo asks for a password while a tool is in flight.
+        r.render(UiLine::InputPrompt {
+            buf: "Password: ••••".into(),
+            cursor_byte: 16,
+            menu: None,
+            status: status_basic(),
+            attachments: Vec::new(),
+        });
+
+        // Step 4: Next spinner tick with a DIFFERENT frame and UPDATED
+        // elapsed time — simulates what happens ~100ms later.
+        r.render(UiLine::Spinner {
+            frame: "◓",
+            label: "Running Bash… · 8s".into(),
+        });
+
+        // Step 5: Verify the body row shows the NEW frame and NEW
+        // elapsed time, proving InputPrompt did not corrupt the inflight
+        // tool state.
+        let last = r.body_lines.last().expect("inflight row expected after InputPrompt + Spinner");
+        let text: String = last.iter().map(|c| c.ch).collect();
+        assert!(
+            text.contains("◓"),
+            "should show updated spinner frame after InputPrompt; got: {text:?}"
+        );
+        assert!(
+            text.contains("· 8s"),
+            "should show updated elapsed time after InputPrompt; got: {text:?}"
+        );
+        assert!(
+            text.contains("Bash(sudo apt"),
+            "should preserve tool name and detail after InputPrompt; got: {text:?}"
+        );
+        // The old frame and old elapsed time must NOT still appear.
+        assert!(
+            !text.contains("◐"),
+            "old spinner frame ◐ leaked into updated row; got: {text:?}"
+        );
+        assert!(
+            !text.contains("· 5s"),
+            "old elapsed time · 5s leaked into updated row; got: {text:?}"
+        );
+    }
+
+    #[test]
     fn spinner_meta_suffix_extracts_after_first_separator() {
         assert_eq!(spinner_meta_suffix("Running Bash… · 12s"), " · 12s");
         // Effort now leads the metadata run and elapsed trails it; queue (when

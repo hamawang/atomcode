@@ -3775,12 +3775,28 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
             }
 
             // ── Spinner tick (from background task) ──
-            // Skip the spinner repaint while a capturing modal (the password
-            // prompt) is up — the spinner repaints the same footer/input
-            // region the modal draws, and would clobber the masked line.
-            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming)
-                && app.active_modal.as_ref().map_or(true, |m| !m.captures_all_keys()) => {
-                draw_spinner_now(&mut app.state, &app.buf, &ctx, renderer, app.message_queue.len(), app.menu.selected);
+            // Always fire in Streaming phase. When a capturing modal (password
+            // prompt) is NOT active, render the full StreamingBox footer. When
+            // it IS active, advance the spinner state + update the body row
+            // (so the ◓ animation and elapsed timer keep ticking) and then
+            // re-draw the modal's InputPrompt on top so the password prompt
+            // stays visible and the type-ahead buffer content never leaks.
+            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming) => {
+                if app.active_modal.as_ref().map_or(true, |m| !m.captures_all_keys()) {
+                    draw_spinner_now(&mut app.state, &app.buf, &ctx, renderer, app.message_queue.len(), app.menu.selected);
+                } else {
+                    let frame = app.state.tick_spinner();
+                    let effort = if reasoning_effort_applicable_on_provider(&ctx) {
+                        ctx.reasoning_effort.as_deref()
+                    } else {
+                        None
+                    };
+                    let label = format_spinner_label(&app.state, app.message_queue.len(), effort);
+                    renderer.render(UiLine::Spinner { frame, label });
+                    if let Some(m) = app.active_modal.as_ref() {
+                        m.draw(&app.buf, &app.state, &ctx, renderer);
+                    }
+                }
             }
 
             // ── Terminal input ──
@@ -4214,12 +4230,28 @@ pub async fn run_loop(mut ctx: LoopCtx, renderer: &mut dyn Renderer) -> Result<E
             }
 
             // ── Spinner tick (from background task) ──
-            // Skip the spinner repaint while a capturing modal (the password
-            // prompt) is up — the spinner repaints the same footer/input
-            // region the modal draws, and would clobber the masked line.
-            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming)
-                && app.active_modal.as_ref().map_or(true, |m| !m.captures_all_keys()) => {
-                draw_spinner_now(&mut app.state, &app.buf, &ctx, renderer, app.message_queue.len(), app.menu.selected);
+            // Always fire in Streaming phase. When a capturing modal (password
+            // prompt) is NOT active, render the full StreamingBox footer. When
+            // it IS active, advance the spinner state + update the body row
+            // (so the ◓ animation and elapsed timer keep ticking) and then
+            // re-draw the modal's InputPrompt on top so the password prompt
+            // stays visible and the type-ahead buffer content never leaks.
+            Some(()) = spin_rx.recv(), if matches!(app.state.phase, UiPhase::Streaming) => {
+                if app.active_modal.as_ref().map_or(true, |m| !m.captures_all_keys()) {
+                    draw_spinner_now(&mut app.state, &app.buf, &ctx, renderer, app.message_queue.len(), app.menu.selected);
+                } else {
+                    let frame = app.state.tick_spinner();
+                    let effort = if reasoning_effort_applicable_on_provider(&ctx) {
+                        ctx.reasoning_effort.as_deref()
+                    } else {
+                        None
+                    };
+                    let label = format_spinner_label(&app.state, app.message_queue.len(), effort);
+                    renderer.render(UiLine::Spinner { frame, label });
+                    if let Some(m) = app.active_modal.as_ref() {
+                        m.draw(&app.buf, &app.state, &ctx, renderer);
+                    }
+                }
             }
 
             // ── Terminal input ──
