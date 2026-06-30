@@ -173,7 +173,10 @@ class QwenAssistant:
             port = os.getenv("PHONE_BRIDGE_PORT", "6000")
             r = requests.post(f"http://localhost:{port}/api/call/notify",
                               json={"phone": phone, "task": "千问分析", "status": "completed",
-                                    "detail": message[:100]}, timeout=10)
+            r = requests.post(f"http://localhost:{port}/api/call/notify",
+                              json={"phone": phone, "task": "千问分析", "status": "completed",
+                                    "detail": message[:100]}, timeout=10,
+                              headers={"Authorization": f"Bearer {os.getenv('PHONE_BRIDGE_AUTH_TOKEN', '')}"})
             print("📞 电话通知已发送" if r.ok else f"⚠️ 通知失败: {r.text}")
         except Exception as e:
             print(f"⚠️ 电话桥接不可用: {e}")
