@@ -37,7 +37,7 @@ fi
 # 生成 Nginx 配置
 CONF_PATH="/etc/nginx/sites-available/${DOMAIN}"
 if [[ "$OSTYPE" == "darwin"* ]]; then
-  CONF_PATH="/opt/homebrew/etc/nginx/servers/${DOMAIN}.conf"
+  CONF_PATH="$(brew --prefix)/etc/nginx/servers/${DOMAIN}.conf"
 fi
 
 cat > "/tmp/nginx-${DOMAIN}.conf" << NGINX
