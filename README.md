@@ -419,31 +419,41 @@ Type `/` in the TUI to browse the full list with live completion; `/help` shows 
 
 ## Architecture
 
-AtomCode is a Rust workspace with four crates:
+AtomCode is a Rust workspace with the following crates:
 
 ```
 atomcode/
   crates/
-    atomcode-core/     # Headless library — no TUI dependency
-      agent/           # AgentLoop: autonomous tool-use loop
-      turn/            # TurnRunner, datalog, permission decider
-      config/          # Config loading, provider configs
-      conversation/    # Message types, windowed context
-      provider/        # LlmProvider trait + OpenAI/Claude/Ollama
-      tool/            # Tool trait + built-in tool implementations
-      session/         # Persistent sessions
-      skill.rs         # User-defined skills
+    atomcode-core/       # Headless engine — agent loop, tools, config, providers
+      agent/             # AgentLoop: autonomous tool-use loop
+      turn/              # TurnRunner, datalog, permission decider
+      config/            # Config loading, provider configs
+      conversation/      # Message types, windowed context
+      provider/          # LlmProvider trait + OpenAI/Claude/Ollama
+      tool/              # Tool trait + built-in tool implementations
+      session/           # Persistent sessions
+      skill.rs           # User-defined skills
 
-    atomcode-tuix/     # Terminal UI — retained-mode renderer (CC-style normal mode)
-      event_loop/      # App state machine, command dispatch
-      render/          # Cell-based renderer, diff, retained-mode frame loop
-      modals/          # Picker UIs (dir, model, session, provider, issue)
+    atomcode-kernel/     # L0 neutral agent kernel (design validation)
+    atomcode-capabilities/ # L1 capabilities: provider adapters, tools, MCP, skills
+    atomcode-coding/     # L2 coding specialization (self-correcting coding agent)
+    atomcode-review/     # L2 review specialization (read-only code-review agent)
+    atomcode-telemetry/  # Anonymous usage telemetry
 
-    atomcode-cli/      # Binary entry point (TUI + headless -p mode)
-      main.rs          # CLI args, first-run wizard, launch
-      auth/            # AtomGit OAuth client
+    atomcode-bridge/     # Engine bridge: legacy drivers ↔ new stack
+    atomcode-cli/        # Binary entry point (TUI + headless -p mode)
+      main.rs            # CLI args, first-run wizard, launch
+      auth/              # AtomGit OAuth client
+    atomcode-clix/       # Standalone new-stack CLI (`code`, `review` drivers)
+    atomcode-daemon/     # HTTP/SSE API server over atomcode-core
 
-    atomcode-daemon/   # HTTP/SSE API server over atomcode-core
+    atomcode-tuix/       # Terminal UI — retained-mode renderer (CC-style normal mode)
+      event_loop/        # App state machine, command dispatch
+      render/            # Cell-based renderer, diff, retained-mode frame loop
+      modals/            # Picker UIs (dir, model, session, provider, issue)
+
+    atomcode-askpass/    # GUI credential prompts (sudo, SSH, etc.)
+    atomcode-codingplan-crypto/ # Request-signing for CodingPlan (official build overlay)
 ```
 
 ### Design Principles

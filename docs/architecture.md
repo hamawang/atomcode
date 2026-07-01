@@ -4,10 +4,19 @@
 
 | Crate | Role |
 |-------|------|
-| **atomcode-core** | Agent 引擎 — 工具、上下文、语义分析、LLM 通信 |
+| **atomcode-core** | Agent 引擎 — agent 循环、工具、配置、provider、会话管理、技能系统 |
+| **atomcode-kernel** | L0 中立 agent 内核（设计验证 / spike） |
+| **atomcode-capabilities** | L1 能力层 — provider 适配器、工具、MCP、skills；仅依赖 kernel |
+| **atomcode-coding** | L2 编码特化 — 将中立内核 + 能力层组装为自修正编码 agent |
+| **atomcode-review** | L2 审查特化 — 将中立内核 + 能力层组装为只读代码审查 agent |
+| **atomcode-telemetry** | 匿名使用遥测收集 |
+| **atomcode-bridge** | 引擎桥接 — 将 atomcode-core 的驱动协议适配到新栈（kernel + capabilities + coding） |
+| **atomcode-cli** | CLI 入口 — 参数解析、首次运行向导、OAuth 登录 |
+| **atomcode-clix** | 独立新栈 CLI — `code` 驱动编码 agent、`review` 驱动审查 agent |
+| **atomcode-daemon** | 后台服务 — 基于 atomcode-core 的 HTTP/SSE API 服务 |
 | **atomcode-tuix** | 终端 UI — retained-mode 渲染、input、modal 选择器、命令分发 |
-| **atomcode-cli** | CLI 入口 — 参数解析、OAuth 登录 |
-| **atomcode-daemon** | 后台服务 — HTTP API 服务（独立部署） |
+| **atomcode-askpass** | GUI 凭据弹窗（sudo、SSH 等场景） |
+| **atomcode-codingplan-crypto** | CodingPlan 请求签名（正式构建覆写的占位 crate） |
 
 ---
 

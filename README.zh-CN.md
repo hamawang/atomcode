@@ -415,31 +415,41 @@ atomcode --prompt-file task.md
 
 ## 架构
 
-AtomCode 是一个 Rust workspace，由四个 crate 组成：
+AtomCode 是一个 Rust workspace，包含以下 crate：
 
 ```
 atomcode/
   crates/
-    atomcode-core/     # 无头核心库，不依赖 TUI
-      agent/           # AgentLoop：自主工具调用循环
-      turn/            # TurnRunner、datalog、权限决策器
-      config/          # 配置加载、provider 配置
-      conversation/    # 消息类型、窗口化上下文
-      provider/        # LlmProvider trait + OpenAI/Claude/Ollama
-      tool/            # Tool trait + 内置工具实现
-      session/         # 持久化会话
-      skill.rs         # 用户自定义 skill
+    atomcode-core/       # 无头核心引擎 — agent 循环、工具、配置、provider
+      agent/             # AgentLoop：自主工具调用循环
+      turn/              # TurnRunner、datalog、权限决策器
+      config/            # 配置加载、provider 配置
+      conversation/      # 消息类型、窗口化上下文
+      provider/          # LlmProvider trait + OpenAI/Claude/Ollama
+      tool/              # Tool trait + 内置工具实现
+      session/           # 持久化会话
+      skill.rs           # 用户自定义 skill
 
-    atomcode-tuix/     # 终端 UI — retained-mode 渲染器（CC 风格 normal mode）
-      event_loop/      # App 状态机、命令分发
-      render/          # cell-level 渲染器、diff、retained-mode 帧循环
-      modals/          # 各种 picker（dir、model、session、provider、issue）
+    atomcode-kernel/     # L0 中立 agent 内核（设计验证）
+    atomcode-capabilities/ # L1 能力层：provider 适配器、工具、MCP、skills
+    atomcode-coding/     # L2 编码特化（自修正编码 agent）
+    atomcode-review/     # L2 审查特化（只读代码审查 agent）
+    atomcode-telemetry/  # 匿名使用遥测
 
-    atomcode-cli/      # 可执行入口（TUI + headless -p 模式）
-      main.rs          # CLI 参数、首次运行向导、启动
-      auth/            # AtomGit OAuth 客户端
+    atomcode-bridge/     # 引擎桥接：旧驱动 ↔ 新栈
+    atomcode-cli/        # 可执行入口（TUI + headless -p 模式）
+      main.rs            # CLI 参数、首次运行向导、启动
+      auth/              # AtomGit OAuth 客户端
+    atomcode-clix/       # 独立新栈 CLI（`code`、`review` 驱动）
+    atomcode-daemon/     # 基于 atomcode-core 的 HTTP/SSE API 服务
 
-    atomcode-daemon/   # 基于 atomcode-core 的 HTTP/SSE API 服务
+    atomcode-tuix/       # 终端 UI — retained-mode 渲染器（CC 风格 normal mode）
+      event_loop/        # App 状态机、命令分发
+      render/            # cell-level 渲染器、diff、retained-mode 帧循环
+      modals/            # 各种 picker（dir、model、session、provider、issue）
+
+    atomcode-askpass/    # GUI 凭据弹窗（sudo、SSH 等）
+    atomcode-codingplan-crypto/ # CodingPlan 请求签名（正式构建覆写）
 ```
 
 ### 设计原则
