@@ -561,8 +561,8 @@ fn run(
                 InputEvent::Paste(p)
             }
             Event::Resize(w, h) => {
-                crate::tuix_trace!("RD", "resize {}x{} (debounced)", w, h);
                 let (w, h) = debounce_resize(w, h);
+                crate::tuix_trace!("RD", "resize {}x{} (debounced)", w, h);
                 InputEvent::Resize(w, h)
             }
             Event::Mouse(m) => match mouse_input_event(m) {
