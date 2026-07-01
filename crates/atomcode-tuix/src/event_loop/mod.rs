@@ -7525,6 +7525,24 @@ fn goal_total_separator_label(
     )
 }
 
+fn goal_completion_banner(reason: &str) -> Option<String> {
+    if reason.contains("cancelled") {
+        // Cancel already gets its own UiLine via TurnCancelled — skip to avoid
+        // double banner.
+        return None;
+    }
+    let stopped = reason.contains("cleared by user")
+        || reason.contains("evaluator unavailable")
+        || reason.starts_with("ended:")
+        || reason.starts_with("stopped:")
+        || reason.starts_with("evaluator failed:");
+    if stopped {
+        Some(format!("  ⚠ Goal stopped: {reason}\n"))
+    } else {
+        Some(format!("  ✓ Goal met: {reason}\n"))
+    }
+}
+
 fn flush_pending_separator(
     state: &mut UiState,
     renderer: &mut dyn Renderer,
@@ -7575,7 +7593,7 @@ fn flush_pending_separator(
 
 #[cfg(test)]
 mod goal_separator_tests {
-    use super::goal_total_separator_label;
+    use super::{goal_completion_banner, goal_total_separator_label};
 
     #[test]
     fn goal_total_separator_uses_rounds_totals_and_readable_duration() {
@@ -7591,6 +7609,31 @@ mod goal_separator_tests {
             goal_total_separator_label(std::time::Duration::from_millis(900), 0, 0),
             "Goal total · 1 round · 0s · 0 tokens"
         );
+    }
+
+    #[test]
+    fn goal_completion_banner_marks_non_success_terminal_reasons_as_stopped() {
+        assert_eq!(
+            goal_completion_banner("finished all requested work"),
+            Some("  ✓ Goal met: finished all requested work\n".to_string())
+        );
+        assert_eq!(
+            goal_completion_banner("stopped: round limit"),
+            Some("  ⚠ Goal stopped: stopped: round limit\n".to_string())
+        );
+        assert_eq!(
+            goal_completion_banner("ended: PromptRejected"),
+            Some("  ⚠ Goal stopped: ended: PromptRejected\n".to_string())
+        );
+        assert_eq!(
+            goal_completion_banner("evaluator failed: malformed verdict"),
+            Some("  ⚠ Goal stopped: evaluator failed: malformed verdict\n".to_string())
+        );
+        assert_eq!(
+            goal_completion_banner("evaluator unavailable: no provider"),
+            Some("  ⚠ Goal stopped: evaluator unavailable: no provider\n".to_string())
+        );
+        assert_eq!(goal_completion_banner("cancelled by user"), None);
     }
 }
 
@@ -8928,18 +8971,7 @@ fn handle_agent_event(
                 // so the completion handler owns the final goal total line.
                 if state.goal_condition.is_some() {
                     if let Some(reason) = last_reason.as_deref() {
-                        let banner = if reason.contains("cancelled") {
-                            // Cancel already gets its own UiLine via
-                            // TurnCancelled — skip to avoid double banner.
-                            None
-                        } else if reason.contains("evaluator unavailable")
-                            || reason.contains("cleared by user")
-                        {
-                            Some(format!("  ⚠ Goal stopped: {reason}\n"))
-                        } else {
-                            Some(format!("  ✓ Goal met: {reason}\n"))
-                        };
-                        if let Some(line) = banner {
+                        if let Some(line) = goal_completion_banner(reason) {
                             renderer.render(UiLine::CommandOutput(line));
                             renderer.flush();
                         }
