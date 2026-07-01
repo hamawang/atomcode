@@ -167,6 +167,12 @@ fn is_dev_mode() -> bool {
     std::env::args().skip(1).any(|a| a == "--dev")
 }
 
+fn is_plain_output_mode() -> bool {
+    std::env::var_os("ATOMCODE_PLAIN")
+        .map(|value| !value.is_empty())
+        .unwrap_or(false)
+}
+
 /// True when the currently-running binary's filename ends in `.bak`.
 /// `self_update::replace_binary` renames the previous version to
 /// `atomcode.bak` (or `atomcode.exe.bak`) during an upgrade so the user
@@ -981,7 +987,9 @@ async fn async_main() {
                 }
             }
             Err(e) => {
-                eprintln!("Note: pending upgrade could not be applied ({}). Continuing with current version.", e);
+                if !is_plain_output_mode() {
+                    eprintln!("Note: pending upgrade could not be applied ({}). Continuing with current version.", e);
+                }
             }
         }
     } // end `if !is_backup`
