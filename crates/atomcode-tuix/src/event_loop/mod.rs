@@ -9729,12 +9729,13 @@ fn format_spinner_label(state: &UiState, queue_len: usize, reasoning_effort: Opt
     // (The mid-stream "· esc to cancel" stall hint was removed by request — esc
     // still cancels, it's just no longer advertised in the spinner. The stall
     // machinery (`stream_stalled`) stays for the compaction-slow variant.)
-    // Phase elapsed (NOT total turn elapsed) — `Pondering… 8s`,
-    // `Running ReadFile… 4s`. CC behaviour: timer resets on every phase
-    // transition so the user reads "this thing has been running for N
-    // seconds", not "the whole turn so far is 1301s". LAST, so its per-frame
-    // width changes never shift anything after it.
-    if let Some(d) = state.phase_elapsed() {
+    // Turn elapsed (cumulative, NOT per-phase) — `Pondering… 8s`,
+    // `Running ReadFile… 12s`. Cumulative turn time means the timer
+    // monotonically increases across tool calls within the same turn:
+    // `read_file` → 3s, `grep` → 5s (3+2), `bash` → 10s (3+2+5),
+    // instead of resetting per tool call (3→2→5, Issue #7).
+    // LAST, so its per-frame width changes never shift anything before it.
+    if let Some(d) = state.turn_elapsed() {
         out.push_str(&format!(" · {}", crate::render::fmt_dur(d)));
     }
     out
