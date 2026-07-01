@@ -43,14 +43,28 @@ impl VerifyCadenceHook {
 
 /// Scan the conversation: returns the tool_call_id of the most recent successful edit
 /// IF it has no successful `bash` after it (i.e. unverified), else `None`.
+///
+/// ONLY scans messages from the CURRENT task (after the last non-synthetic user
+/// message). This prevents verification nudges from crossing task boundaries:
+/// edits in a previous completed task no longer trigger verification after a new
+/// task starts (see Issue #8).
 fn unverified_edit_id(convo: &Conversation) -> Option<String> {
+    // Find the start of the current task: the last non-synthetic (genuine) user
+    // message. Only scan messages from this point onward, so edits from previous
+    // completed tasks are not considered unverified in the current task.
+    let task_start = convo
+        .messages
+        .iter()
+        .rposition(|m| m.role == Role::User && !m.synthetic)
+        .unwrap_or(0);
+
     // Tool-call ids are assigned by the assistant message that precedes the matching
     // tool-result message, so a single forward pass can resolve a result's tool name.
     let mut names: HashMap<&str, &str> = HashMap::new();
     let mut last_edit_id: Option<String> = None;
     let mut bash_after_edit = false;
 
-    for msg in &convo.messages {
+    for msg in &convo.messages[task_start..] {
         match msg.role {
             Role::Assistant => {
                 for tc in &msg.tool_calls {
@@ -198,5 +212,41 @@ mod tests {
         convo.messages.push(assistant_call("e2", "edit_file"));
         convo.messages.push(tool_result("e2", false));
         assert!(hook.offer_continuation(&convo).await.is_some(), "a fresh unverified edit re-triggers");
+    }
+
+    #[tokio::test]
+    async fn edits_from_previous_task_do_not_nudge_across_task_boundary() {
+        // Simulates Issue #8: Task A makes unverified edits, then Task B (a new
+        // non-synthetic user message) runs without edits. The verification nudge
+        // must NOT fire for Task A's edits.
+        let msgs = vec![
+            // --- Task A: edit without verification ---
+            Message::user("build a game"),
+            assistant_call("e1", "edit_file"),
+            tool_result("e1", false),
+            // --- Task A completion marker (synthetic summary) ---
+            Message::synthetic_user("✓ Shipped · 1 rounds · 0 tools · 12.3s"),
+            // --- Task B: new user message, no code edits ---
+            Message::user("analyze my week and write a report"),
+            assistant_call("r1", "bash"),
+            tool_result("r1", false),
+        ];
+        let hook = VerifyCadenceHook::new();
+        let nudge = hook.offer_continuation(&Conversation { messages: msgs, ..Default::default() }).await;
+        assert!(nudge.is_none(), "edits from previous task must not trigger nudge in new task");
+    }
+
+    #[tokio::test]
+    async fn edits_within_same_task_still_nudge_after_task_boundary_fix() {
+        // Regression: after the task-boundary fix, edits within the current task
+        // (after the last non-synthetic user message) must still trigger the nudge.
+        let msgs = vec![
+            Message::user("build a game"),
+            assistant_call("e1", "edit_file"),
+            tool_result("e1", false),
+        ];
+        let hook = VerifyCadenceHook::new();
+        let nudge = hook.offer_continuation(&Conversation { messages: msgs, ..Default::default() }).await;
+        assert!(nudge.is_some(), "unverified edits within the current task must still nudge");
     }
 }
