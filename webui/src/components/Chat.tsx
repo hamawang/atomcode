@@ -1777,6 +1777,9 @@ function UserMessageView({ msg }: { msg: Message }) {
         {/* 技能/文档型内容本就是 markdown（注入的 SKILL.md），渲染它；
             普通用户消息保持逐字纯文本（不把用户输入当 markdown 解析）。 */}
         {skillTitle ? <Markdown content={text} /> : text}
+        {/* 用户消息复制按钮：闭合 issue #937 的"用户消息下面增加复制功能"。
+            折叠态徽章下不显示（那只是技能名，复制无意义）。 */}
+        {text && <CopyButton text={text} class="user-copy-button" />}
       </div>
     </div>
   );

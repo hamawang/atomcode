@@ -320,6 +320,33 @@ body {
 .user-message-bubble.is-markdown > :first-child { margin-top: 0; }
 .user-message-bubble.is-markdown > :last-child { margin-bottom: 0; }
 
+/* 用户消息复制按钮：右对齐贴气泡右下角，与助手侧的 .msg-copy-button
+   同族样式（变量/透明度/hover 行为一致），仅对齐方向不同。 */
+.user-copy-button {
+  margin-top: 6px;
+  margin-left: auto;
+  opacity: 0.55;
+  transition: opacity 0.15s, background 0.15s;
+  background: var(--app-secondary-background);
+  border: 1px solid var(--app-input-border);
+  border-radius: var(--corner-radius-small);
+  padding: 3px 8px;
+  cursor: pointer;
+  color: var(--app-secondary-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.user-copy-button:hover {
+  opacity: 1;
+  background: var(--app-ghost-button-hover-background);
+  color: var(--app-primary-foreground);
+}
+
 /* 排队中的用户消息：弱化显示，附「排队中」标签与撤回按钮。 */
 .user-message-wrapper.queued .user-message-bubble {
   opacity: 0.7;
