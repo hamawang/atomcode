@@ -63,9 +63,17 @@ where
         }
 
         fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
-            v.trim()
-                .parse::<usize>()
-                .map_err(serde::de::Error::custom)
+            let s = v.trim();
+            match s.parse::<usize>() {
+                Ok(value) => Ok(value),
+                Err(_) => {
+                    let value = s.parse::<f64>().map_err(serde::de::Error::custom)?;
+                    if value < 0.0 || value.is_nan() {
+                        return Err(serde::de::Error::custom("negative or NaN value not allowed"));
+                    }
+                    Ok(value as usize)
+                }
+            }
         }
     }
 
@@ -578,6 +586,21 @@ mod tests {
             "path-not-found must remain success=false — output: {}",
             result.output
         );
+    }
+
+    #[tokio::test]
+    async fn grep_accepts_float_string_limits() {
+        let workspace = TempDir::new().unwrap();
+        std::fs::write(workspace.path().join("a.rs"), "fn alpha() {}\n").unwrap();
+        let ctx = ToolContext::new(workspace.path().to_path_buf());
+        let args = r#"{"pattern":"alpha","max_results":"1.0","context":"0.0"}"#;
+        let result = GrepTool.execute(args, &ctx).await.unwrap();
+        assert!(
+            result.success,
+            "grep should accept numeric strings with decimal points. Output: {}",
+            result.output
+        );
+        assert!(result.output.contains("alpha"));
     }
 
     // Default path "." resolves to the workspace itself — must auto-approve.
