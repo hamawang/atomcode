@@ -787,6 +787,8 @@ pub enum Msg<'a> {
     GoalNoActive,
     /// Confirmation line after `/goal clear` (and its aliases).
     GoalCleared,
+    /// Default reason shown when a goal has never been evaluated yet.
+    GoalNotEvaluated,
 
     /// Surfaced when the user pastes/attaches an image but the active
     /// model can't accept images AND no `vision_preprocessor_provider`
@@ -964,6 +966,18 @@ pub enum Msg<'a> {
     /// build can't sign requests for. Points the user at the official binary
     /// or a plain OpenAI-compatible endpoint.
     GatewayAuthUnavailable { base_url: &'a str },
+
+    // ── /goal command status line ──
+    /// Entire multi-line status line for an active goal. Labels are
+    /// locale-dependent but the data fields are the same across locales.
+    GoalStatusLine {
+        condition: &'a str,
+        round: u32,
+        mins: u64,
+        secs: u64,
+        tokens: u64,
+        reason: &'a str,
+    },
 
     // ── streaming liveness (atomcode-tuix spinner) ──
     /// Spinner hint shown when a streaming response has gone silent past the stall

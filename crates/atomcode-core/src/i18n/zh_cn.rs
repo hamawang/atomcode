@@ -935,6 +935,7 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
         Msg::GoalNoActive =>
             "  当前没有进行中的目标。\n  用法：/goal <条件>   |   /goal help\n".into(),
         Msg::GoalCleared => "  已清除目标。\n".into(),
+        Msg::GoalNotEvaluated => "（尚未评估）".into(),
         Msg::ModelNoImageSupport { model } => format!(
             "当前模型 \"{}\" 不支持图片输入，且未配置 vision_preprocessor_provider。\
              请用 /model 切换到支持视觉的模型，或在配置中设置 vision_preprocessor_provider。",
@@ -1077,6 +1078,13 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
                 "provider base_url「{base_url}」是 AtomGit 网关，当前构建无法对其鉴权。请使用官方版本，\
                  或将该 provider 指向带 api_key 的标准 OpenAI 兼容端点。"
             ).into(),
+
+        // ── /goal 命令状态行 ──
+        Msg::GoalStatusLine { condition, round, mins, secs, tokens, reason } =>
+            format!(
+                "目标：{condition}\n轮次：{round}\n耗时：{mins}分{secs}秒\n已用 Token：{tokens}\n上次评估：{reason}"
+            ).into(),
+
         Msg::StreamStalled => "响应较慢 · esc 取消".into(),
     }
 }
