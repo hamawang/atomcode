@@ -5,11 +5,24 @@ import { SlashPicker } from './SlashPicker';
 import { ModelSelector } from './ModelSelector';
 import { postMessage } from '../vscode';
 import { ImageData, SkillInfo } from '../state/types';
+import { useT } from '../i18n';
+import {
+  detectAtMentionRange,
+  ensureActiveDescendantVisible,
+  replaceAtMention,
+} from '../utils/atMention';
 
 interface WorkspaceFile {
   path: string;
   fileName: string;
   relativePath: string;
+}
+
+interface WorkspacePath {
+  path: string;
+  fileName: string;
+  relativePath: string;
+  isDir: boolean;
 }
 
 const MAX_IMAGES = 6;
@@ -42,6 +55,7 @@ function imageDataUrl(img: ImageData): string {
 
 export function InputArea() {
   const { state, send, stop, dispatch } = useChatContext();
+  const t = useT();
   const [text, setText] = useState('');
   const [showSlash, setShowSlash] = useState(false);
   const [slashFilter, setSlashFilter] = useState('');
@@ -49,8 +63,12 @@ export function InputArea() {
   const [slashLoading, setSlashLoading] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showFilePicker, setShowFilePicker] = useState(false);
+  const [showAtPicker, setShowAtPicker] = useState(false);
   const [fileQuery, setFileQuery] = useState('');
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFile[]>([]);
+  const [atQuery, setAtQuery] = useState('');
+  const [atItems, setAtItems] = useState<WorkspacePath[]>([]);
+  const [atIndex, setAtIndex] = useState(0);
   const [pendingImages, setPendingImages] = useState<ImageData[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const inputBoxRef = useRef<HTMLDivElement>(null);
@@ -58,6 +76,7 @@ export function InputArea() {
   const containerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileSearchRef = useRef<HTMLInputElement>(null);
+  const atListRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -72,6 +91,10 @@ export function InputArea() {
       if (e.data?.type === 'focusInput') textareaRef.current?.focus();
       if (e.data?.type === 'workspaceFiles') {
         setWorkspaceFiles(e.data.files || []);
+      }
+      if (e.data?.type === 'workspacePaths') {
+        setAtItems(e.data.paths || []);
+        setAtIndex(0);
       }
       if (e.data?.type === 'skills') {
         setSlashSkills(e.data.skills || []);
@@ -109,7 +132,7 @@ export function InputArea() {
   // Close pickers when clicking outside their relevant areas
   // Capture phase so no child handler can stop this from firing
   useEffect(() => {
-    if (!showFilePicker && !showSlash && !showAttachMenu) return;
+    if (!showFilePicker && !showSlash && !showAttachMenu && !showAtPicker) return;
     if (showFilePicker) {
       requestAnimationFrame(() => fileSearchRef.current?.focus());
     }
@@ -131,13 +154,25 @@ export function InputArea() {
       if (showSlash && inputBoxRef.current && !inputBoxRef.current.contains(target)) {
         setShowSlash(false);
       }
+      if (showAtPicker && inputBoxRef.current && !inputBoxRef.current.contains(target)) {
+        setShowAtPicker(false);
+      }
       if (showAttachMenu && attachMenuRef.current && !attachMenuRef.current.contains(target)) {
         setShowAttachMenu(false);
       }
     }
     document.addEventListener('mousedown', closePickers, true);
     return () => document.removeEventListener('mousedown', closePickers, true);
-  }, [showAttachMenu, showFilePicker, showSlash]);
+  }, [showAtPicker, showAttachMenu, showFilePicker, showSlash]);
+
+  useEffect(() => {
+    if (!showAtPicker) return;
+    requestAnimationFrame(() => {
+      const container = atListRef.current;
+      const active = container?.querySelector<HTMLButtonElement>('.file-picker-item.active');
+      if (container && active) ensureActiveDescendantVisible(container, active);
+    });
+  }, [atIndex, atItems.length, showAtPicker]);
 
   const ensureSlashSkills = useCallback(() => {
     if (slashSkills !== null || slashLoading) return;
@@ -148,12 +183,29 @@ export function InputArea() {
   const handleChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
     setText(val);
+    const cursor = e.target.selectionStart ?? val.length;
     if (/^\/\S*$/.test(val)) {
       setSlashFilter(val.slice(1).split(/\s/)[0]);
       setShowSlash(true);
+      setShowAtPicker(false);
       ensureSlashSkills();
     } else {
-      setShowSlash(false);
+      const range = detectAtMentionRange(val, cursor);
+      if (!range) {
+        setShowSlash(false);
+        setShowAtPicker(false);
+        return;
+      }
+      const query = range.token;
+      if (query.length <= 120) {
+        setShowSlash(false);
+        setShowAtPicker(true);
+        setAtQuery(query);
+        setAtIndex(0);
+        postMessage({ type: 'searchWorkspacePaths', query });
+      } else {
+        setShowAtPicker(false);
+      }
     }
   }, [ensureSlashSkills]);
 
@@ -176,14 +228,14 @@ export function InputArea() {
     const images = Array.from(files).filter((file) => file.type.startsWith('image/'));
     if (images.length === 0) return;
     const oversized = images.some((file) => file.size > MAX_IMAGE_BYTES);
-    setAttachError(oversized ? `Images must be under ${MAX_IMAGE_MB} MB.` : null);
+    setAttachError(oversized ? t('input.imageTooLarge', { mb: MAX_IMAGE_MB }) : null);
     const allowed = images.filter((file) => file.size <= MAX_IMAGE_BYTES);
     if (allowed.length === 0) return;
     const parsed = (await Promise.all(allowed.map(fileToImageData))).filter(
       (img): img is ImageData => img !== null,
     );
     setPendingImages((prev) => [...prev, ...parsed].slice(0, MAX_IMAGES));
-  }, []);
+  }, [t]);
 
   const handleSend = useCallback(() => {
     const trimmed = text.trim();
@@ -195,13 +247,52 @@ export function InputArea() {
     setShowSlash(false);
   }, [pendingImages, text, send]);
 
+  const selectAtItem = useCallback((item: WorkspacePath) => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const range = detectAtMentionRange(text, el.selectionStart ?? text.length);
+    if (!range) return;
+    const next = replaceAtMention(text, range, item.relativePath);
+    setText(next.text);
+    setShowAtPicker(false);
+    setAtQuery('');
+    setAtItems([]);
+    requestAnimationFrame(() => {
+      const current = textareaRef.current;
+      if (!current) return;
+      current.focus();
+      current.setSelectionRange(next.cursor, next.cursor);
+    });
+  }, [text]);
+
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (showSlash) return;
+      if (showAtPicker) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setAtIndex((index) => Math.min(index + 1, atItems.length - 1));
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setAtIndex((index) => Math.max(index - 1, 0));
+          return;
+        }
+        if ((e.key === 'Enter' || e.key === 'Tab') && atItems.length > 0) {
+          e.preventDefault();
+          selectAtItem(atItems[Math.min(atIndex, atItems.length - 1)]);
+          return;
+        }
+        if (e.key === 'Escape') {
+          setShowAtPicker(false);
+          return;
+        }
+      }
       if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
     },
-    [handleSend, showSlash],
+    [atIndex, atItems, handleSend, selectAtItem, showAtPicker, showSlash],
   );
 
   const handleSlashSelect = useCallback((command: string) => {
@@ -296,23 +387,53 @@ export function InputArea() {
             onClose={() => setShowSlash(false)}
           />
         )}
+        {showAtPicker && (
+          <div className="file-picker at-mention-picker">
+            <div className="file-picker-list" ref={atListRef}>
+              {atItems.length === 0 ? (
+                <div className="file-picker-empty">
+                  {atQuery ? t('input.noMatchingFiles') : t('input.typeToSearchFiles')}
+                </div>
+              ) : (
+                atItems.map((item, index) => (
+                  <button
+                    key={item.relativePath}
+                    type="button"
+                    className={`file-picker-item ${index === atIndex ? 'active' : ''}`}
+                    onMouseEnter={() => setAtIndex(index)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      selectAtItem(item);
+                    }}
+                  >
+                    <span className="file-picker-item-icon">{item.isDir ? '📁' : '📄'}</span>
+                    <span className="file-picker-item-body">
+                      <span className="file-picker-item-name">{item.relativePath}</span>
+                      <span className="file-picker-item-path">{item.isDir ? t('input.folder') : item.fileName}</span>
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
         {showAttachMenu && (
           <div className="attach-menu-popover" ref={attachMenuRef}>
             <button type="button" className="attach-menu-item" onClick={pickPath}>
               <span className="attach-menu-icon">#</span>
-              <span>Insert path</span>
+              <span>{t('input.insertPath')}</span>
             </button>
             <button type="button" className="attach-menu-item" onClick={pickContextFile}>
               <span className="attach-menu-icon">+</span>
-              <span>Choose file</span>
+              <span>{t('input.chooseFile')}</span>
             </button>
             <button type="button" className="attach-menu-item" onClick={openFilePicker}>
               <span className="attach-menu-icon">@</span>
-              <span>Search workspace</span>
+              <span>{t('input.searchWorkspace')}</span>
             </button>
             <button type="button" className="attach-menu-item" onClick={openImagePicker}>
               <span className="attach-menu-icon">□</span>
-              <span>Upload image</span>
+              <span>{t('input.uploadImage')}</span>
             </button>
           </div>
         )}
@@ -322,14 +443,14 @@ export function InputArea() {
               ref={fileSearchRef}
               className="file-picker-search"
               type="text"
-              placeholder="Search project files..."
+              placeholder={t('input.searchProjectFiles')}
               value={fileQuery}
               onChange={(e) => handleFileSearch(e.target.value)}
             />
             <div className="file-picker-list">
               {workspaceFiles.length === 0 ? (
                 <div className="file-picker-empty">
-                  {fileQuery ? 'No matching files' : 'Type to search workspace files'}
+                  {fileQuery ? t('input.noMatchingFiles') : t('input.typeToSearchFiles')}
                 </div>
               ) : (
                 workspaceFiles.map((f) => (
@@ -353,7 +474,7 @@ export function InputArea() {
         {attachError && (
           <div className="input-attach-error" role="alert">
             <span>{attachError}</span>
-            <button type="button" onClick={() => setAttachError(null)} aria-label="Dismiss">×</button>
+            <button type="button" onClick={() => setAttachError(null)} aria-label={t('input.dismiss')}>×</button>
           </div>
         )}
         {pendingImages.length > 0 && (
@@ -363,8 +484,8 @@ export function InputArea() {
                 <img src={imageDataUrl(img)} alt="" />
                 <button
                   type="button"
-                  aria-label="Remove image"
-                  title="Remove image"
+                  aria-label={t('input.removeImage')}
+                  title={t('input.removeImage')}
                   onClick={() => setPendingImages((prev) => prev.filter((_, i) => i !== index))}
                 >
                   ×
@@ -404,7 +525,7 @@ export function InputArea() {
           onChange={handleChange}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          placeholder="Type a message..."
+          placeholder={t('input.placeholder')}
           rows={1}
         />
         <input
@@ -419,32 +540,32 @@ export function InputArea() {
           }}
         />
         <div className="input-footer">
-          <button className="footer-slash-btn" onClick={handleSlashButton} title="Commands">
+          <button className="footer-slash-btn" onClick={handleSlashButton} title={t('input.commands')}>
             /
           </button>
-          <button className="footer-attach-btn" onClick={handleAttachClick} title="Attach file">
+          <button className="footer-attach-btn" onClick={handleAttachClick} title={t('input.attachFile')}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
             </svg>
           </button>
           <span className="footer-spacer" />
-          {state.tokenCount && <span className="footer-tokens">{formatTokenCount(state.tokenCount.total)}</span>}
+          {state.tokenCount && <span className="footer-tokens">{formatTokenCount(state.tokenCount.total, t)}</span>}
           <ModelSelector placement="up" onOpen={() => setShowSlash(false)} />
           {state.isGenerating ? (
             <>
               {hasText && (
-                <button className="btn-send" onClick={handleSend} title="Queue message">
+                <button className="btn-send" onClick={handleSend} title={t('input.queueMessage')}>
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="19" x2="12" y2="5" /><polyline points="5 12 12 5 19 12" />
                   </svg>
                 </button>
               )}
-              <button className="btn-stop" onClick={stop} title="Stop">
+              <button className="btn-stop" onClick={stop} title={t('input.stop')}>
                 <div style={{ width: 8, height: 8, background: 'currentColor', borderRadius: 1 }} />
               </button>
             </>
           ) : (
-            <button className="btn-send" onClick={handleSend} disabled={!hasText} title="Send">
+            <button className="btn-send" onClick={handleSend} disabled={!hasText} title={t('input.send')}>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                 <line x1="12" y1="19" x2="12" y2="5" /><polyline points="5 12 12 5 19 12" />
               </svg>
