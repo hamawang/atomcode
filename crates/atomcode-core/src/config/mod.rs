@@ -829,8 +829,8 @@ impl Config {
                         path.display()
                     )
                 })?;
-                eprintln!(
-                    "Warning: duplicate provider key(s) {:?} in {}; kept the last definition",
+                tracing::warn!(
+                    "duplicate provider key(s) {:?} in {}; kept the last definition",
                     removed,
                     path.display()
                 );
