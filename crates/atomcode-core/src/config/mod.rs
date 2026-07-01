@@ -482,7 +482,7 @@ fn dedup_provider_tables(content: &str) -> (String, Vec<String>) {
         .iter()
         .enumerate()
         .filter(|(_, l)| {
-            let t = l.trim();
+            let t = strip_toml_line_comment(l.trim());
             t.starts_with('[') && !t.starts_with("[[") && t.ends_with(']')
         })
         .map(|(i, _)| i)
@@ -494,11 +494,11 @@ fn dedup_provider_tables(content: &str) -> (String, Vec<String>) {
     // 直接表头块,会随之一起删除。
     let mut provider_blocks: Vec<(String, usize, usize)> = Vec::new();
     for (idx, &hline) in table_header_lines.iter().enumerate() {
-        let trimmed = lines[hline].trim();
+        let trimmed = strip_toml_line_comment(lines[hline].trim());
         let inner = &trimmed[1..trimmed.len() - 1];
         let parts: Vec<&str> = inner.split('.').collect();
         if parts.len() == 2 && parts[0].trim() == "providers" {
-            let key = parts[1].trim().trim_matches('"').to_string();
+            let key = unquote_toml_key(parts[1]).to_string();
             let end = table_header_lines
                 .get(idx + 1)
                 .copied()
@@ -537,6 +537,31 @@ fn dedup_provider_tables(content: &str) -> (String, Vec<String>) {
         }
     }
     (result, removed_keys)
+}
+
+/// 剥离 TOML 行末注释(`# ...`)。尽力而为的文本处理,不区分 `#` 是否
+/// 落在引号字符串内 —— 实践中 `[providers.X]` 表头行极少包含 `#`。
+fn strip_toml_line_comment(line: &str) -> &str {
+    match line.find('#') {
+        Some(pos) => line[..pos].trim_end(),
+        None => line,
+    }
+}
+
+/// 去除 TOML 表头 key 片段两侧的引号:basic string `"..."` 或 literal
+/// string `'...'`。裸 key(如 `foo`)原样返回;仅当首尾字符配对为同种
+/// 引号时才剥离,避免误删裸 key 中恰好出现的引号字符。
+fn unquote_toml_key(part: &str) -> &str {
+    let p = part.trim();
+    let b = p.as_bytes();
+    if b.len() >= 2
+        && ((b[0] == b'"' && b[b.len() - 1] == b'"')
+            || (b[0] == b'\'' && b[b.len() - 1] == b'\''))
+    {
+        &p[1..p.len() - 1]
+    } else {
+        p
+    }
 }
 
 fn default_true() -> bool {
@@ -1147,6 +1172,88 @@ model = "gpt-4o"
         let (deduped, removed) = dedup_provider_tables(content);
         assert!(removed.is_empty());
         assert_eq!(deduped, content);
+    }
+
+    #[test]
+    fn dedup_provider_tables_handles_literal_string_key() {
+        // 单引号 literal key `[providers.'foo']` 与裸 key `[providers.foo]`
+        // 应识别为同一 key,去重保留最后一次定义。
+        let content = r#"default_provider = "foo"
+
+[providers.'foo']
+type = "openai"
+model = "gpt-4o"
+
+[providers.foo]
+type = "claude"
+model = "claude-3"
+"#;
+        let (deduped, removed) = dedup_provider_tables(content);
+        assert_eq!(removed, vec!["foo".to_string()]);
+        // Only one provider block remains under key "foo".
+        let parsed: Config = toml::from_str(&deduped).unwrap();
+        assert_eq!(parsed.providers.len(), 1);
+        assert_eq!(parsed.providers["foo"].provider_type, "claude");
+    }
+
+    #[test]
+    fn dedup_provider_tables_handles_double_quoted_key() {
+        // 双引号 basic string key `[providers."foo"]` 与裸 key 等价。
+        let content = r#"default_provider = "foo"
+
+[providers.foo]
+type = "openai"
+model = "gpt-4o"
+
+[providers."foo"]
+type = "claude"
+model = "claude-3"
+"#;
+        let (deduped, removed) = dedup_provider_tables(content);
+        assert_eq!(removed, vec!["foo".to_string()]);
+        let parsed: Config = toml::from_str(&deduped).unwrap();
+        assert_eq!(parsed.providers.len(), 1);
+        assert_eq!(parsed.providers["foo"].provider_type, "claude");
+    }
+
+    #[test]
+    fn dedup_provider_tables_handles_inline_comment_on_header() {
+        // 表头行末带 `# comment` 注释,仍应被识别为表头并正确去重。
+        let content = r#"default_provider = "foo"
+
+[providers.foo]  # first def
+type = "openai"
+model = "gpt-4o"
+
+[providers.foo]  # second def
+type = "claude"
+model = "claude-3"
+"#;
+        let (deduped, removed) = dedup_provider_tables(content);
+        assert_eq!(removed, vec!["foo".to_string()]);
+        let parsed: Config = toml::from_str(&deduped).unwrap();
+        assert_eq!(parsed.providers.len(), 1);
+        assert_eq!(parsed.providers["foo"].provider_type, "claude");
+    }
+
+    #[test]
+    fn unquote_toml_key_handles_bare_quoted_and_mixed() {
+        assert_eq!(unquote_toml_key("foo"), "foo");
+        assert_eq!(unquote_toml_key("\"foo\""), "foo");
+        assert_eq!(unquote_toml_key("'foo'"), "foo");
+        // 不配对时不剥离。
+        assert_eq!(unquote_toml_key("\"foo'"), "\"foo'");
+        assert_eq!(unquote_toml_key("'foo\""), "'foo\"");
+        // 空字符串安全。
+        assert_eq!(unquote_toml_key(""), "");
+    }
+
+    #[test]
+    fn strip_toml_line_comment_removes_trailing_hash() {
+        assert_eq!(strip_toml_line_comment("a # c"), "a");
+        assert_eq!(strip_toml_line_comment("a# c"), "a");
+        assert_eq!(strip_toml_line_comment("nocomment"), "nocomment");
+        assert_eq!(strip_toml_line_comment("  spaced  # x"), "  spaced");
     }
 
     #[test]
