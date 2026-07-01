@@ -413,7 +413,9 @@ fn normalize_path(path: &Path) -> PathBuf {
                 let can_pop = normalized
                     .components()
                     .next_back()
-                    .is_some_and(|last| matches!(last, Component::Normal(_)));
+                    .is_some_and(|last| {
+                        matches!(last, Component::Normal(_)) && last.as_os_str() != ".."
+                    });
                 if can_pop {
                     normalized.pop();
                 } else if normalized.as_os_str().is_empty() {
