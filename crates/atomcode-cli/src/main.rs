@@ -870,7 +870,15 @@ async fn async_main() {
                 }
             }
             Err(e) => {
-                eprintln!("Note: pending upgrade could not be applied ({}). Continuing with current version.", e);
+                // PlainRenderer 模式（ATOMCODE_PLAIN=1）：跳过 stderr
+                // 输出，避免和 stdout 流式输出交错污染启动画面。
+                if std::env::var("ATOMCODE_PLAIN")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .is_none()
+                {
+                    eprintln!("Note: pending upgrade could not be applied ({}). Continuing with current version.", e);
+                }
             }
         }
     } // end `if !is_backup`
