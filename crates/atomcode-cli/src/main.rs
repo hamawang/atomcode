@@ -167,6 +167,15 @@ fn is_dev_mode() -> bool {
     std::env::args().skip(1).any(|a| a == "--dev")
 }
 
+fn is_plain_mode_value(value: Option<&str>) -> bool {
+    value.filter(|v| !v.is_empty()).is_some()
+}
+
+fn is_plain_mode_requested() -> bool {
+    let value = std::env::var("ATOMCODE_PLAIN").ok();
+    is_plain_mode_value(value.as_deref())
+}
+
 /// True when the currently-running binary's filename ends in `.bak`.
 /// `self_update::replace_binary` renames the previous version to
 /// `atomcode.bak` (or `atomcode.exe.bak`) during an upgrade so the user
@@ -296,6 +305,9 @@ fn should_try_sync_upgrade() -> bool {
         return false;
     }
     if is_dev_mode() {
+        return false;
+    }
+    if is_plain_mode_requested() {
         return false;
     }
 
@@ -981,7 +993,12 @@ async fn async_main() {
                 }
             }
             Err(e) => {
-                eprintln!("Note: pending upgrade could not be applied ({}). Continuing with current version.", e);
+                if !is_plain_mode_requested() {
+                    eprintln!(
+                        "Note: pending upgrade could not be applied ({}). Continuing with current version.",
+                        e
+                    );
+                }
             }
         }
     } // end `if !is_backup`
@@ -3314,7 +3331,7 @@ fn is_auth_gap_error(msg: &str) -> bool {
 mod tests {
     use super::{
         bridge_config_from, close_thinking_chunk, format_thinking_chunk, is_auth_gap_error,
-        resolve_working_dir, truncate_log_line,
+        is_plain_mode_value, resolve_working_dir, truncate_log_line,
     };
     use std::path::PathBuf;
 
@@ -3356,6 +3373,14 @@ mod tests {
         assert_eq!(ov.model, "direct-model");
         assert_eq!(ov.api_key, "sk-direct");
         assert_eq!(ov.reasoning_history.as_deref(), Some("exclude"));
+    }
+
+    #[test]
+    fn plain_mode_value_requires_non_empty_env() {
+        assert!(!is_plain_mode_value(None));
+        assert!(!is_plain_mode_value(Some("")));
+        assert!(is_plain_mode_value(Some("1")));
+        assert!(is_plain_mode_value(Some("true")));
     }
 
     #[test]
