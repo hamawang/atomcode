@@ -475,7 +475,7 @@ fn spawn_system_notification(title: String, body: String) {
                 .spawn();
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             let _ = Command::new("notify-send")
                 .arg(&title)
@@ -511,6 +511,24 @@ fn spawn_system_notification(title: String, body: String) {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn();
+        }
+
+        #[cfg(target_env = "ohos")]
+        {
+            // KaihongOS/OHOS: try notify-send if available, fall back to terminal bell
+            let result = Command::new("notify-send")
+                .arg(&title)
+                .arg(&body)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            if result.is_err() {
+                // Fallback: emit terminal bell
+                let _ = std::io::Write::write_all(
+                    &mut std::io::stdout(),
+                    b"\x07",
+                );
+            }
         }
     });
 }

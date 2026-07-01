@@ -567,7 +567,7 @@ pub fn open_browser(url: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub fn open_browser(url: &str) -> Result<()> {
     std::process::Command::new("xdg-open")
         .arg(url)
@@ -588,7 +588,29 @@ pub fn open_browser(url: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+#[cfg(target_env = "ohos")]
+pub fn open_browser(url: &str) -> Result<()> {
+    // KaihongOS/OHOS: try xdg-open (may be available), fall back to aa open
+    let result = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if result.is_ok() {
+        return Ok(());
+    }
+    // Fallback: HarmonyOS Ability launcher
+    std::process::Command::new("aa")
+        .arg("open")
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("Failed to open browser on OHOS")?;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows", target_env = "ohos")))]
 pub fn open_browser(_url: &str) -> Result<()> {
     anyhow::bail!("Unsupported platform for browser auto-open");
 }

@@ -68,6 +68,7 @@ PLATFORMS=(
   "linux-x64:linux:x64"
   "win32-x64:win32:x64"
   "ohos-arm64:ohos:arm64"
+  "ohos-x64:ohos:x64"
 )
 
 publish_platform() {
@@ -133,7 +134,8 @@ pkg.optionalDependencies = {
   '@atomgit.com/atomcode-linux-arm64': 'npm:@atomgit.com/atomcode@$VERSION-linux-arm64',
   '@atomgit.com/atomcode-linux-x64': 'npm:@atomgit.com/atomcode@$VERSION-linux-x64',
   '@atomgit.com/atomcode-win32-x64': 'npm:@atomgit.com/atomcode@$VERSION-win32-x64',
-  '@atomgit.com/atomcode-ohos-arm64': 'npm:@atomgit.com/atomcode@$VERSION-ohos-arm64'
+  '@atomgit.com/atomcode-ohos-arm64': 'npm:@atomgit.com/atomcode@$VERSION-ohos-arm64',
+  '@atomgit.com/atomcode-ohos-x64': 'npm:@atomgit.com/atomcode@$VERSION-ohos-x64'
 };
 fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
 "

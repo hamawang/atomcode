@@ -87,6 +87,10 @@ pub fn path_is_sensitive(path: &Path) -> bool {
     #[cfg(target_os = "windows")]
     const SYSTEM_PROTECTED_PREFIXES: &[&str] =
         &[r"C:\Windows", r"C:\Program Files", r"C:\Program Files (x86)", r"C:\ProgramData", r"C:\PerfLogs"];
+    #[cfg(target_env = "ohos")]
+    const OHOS_PROTECTED_PREFIXES: &[&str] = &[
+        "/system", "/chipset", "/vendor", "/data",
+    ];
     #[cfg(not(target_os = "windows"))]
     const SYSTEM_PROTECTED_EXCEPTIONS: &[&str] = &[
         "/usr/local", "/private/usr/local", "/Applications", "/Library", "/var/folders",
@@ -103,6 +107,10 @@ pub fn path_is_sensitive(path: &Path) -> bool {
 
     let has_protected_prefix =
         SYSTEM_PROTECTED_PREFIXES.iter().any(|p| path == Path::new(p) || path.starts_with(p));
+    #[cfg(target_env = "ohos")]
+    let has_protected_prefix =
+        has_protected_prefix
+            || OHOS_PROTECTED_PREFIXES.iter().any(|p| path == Path::new(p) || path.starts_with(p));
     let has_exception_prefix =
         SYSTEM_PROTECTED_EXCEPTIONS.iter().any(|p| path == Path::new(p) || path.starts_with(p));
     if has_protected_prefix && !has_exception_prefix {
