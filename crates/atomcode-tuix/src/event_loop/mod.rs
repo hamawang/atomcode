@@ -7525,6 +7525,21 @@ fn goal_total_separator_label(
     )
 }
 
+fn take_goal_total_separator_label(
+    state: &mut UiState,
+    duration: std::time::Duration,
+    tokens_used: u64,
+    round: u32,
+) -> Option<String> {
+    // Goal totals close a completed turn. Cancel/ClearGoal can emit
+    // GoalUpdate(active=false) before a TurnComplete exists; in that case the
+    // cancellation line owns the boundary and we avoid a premature separator.
+    state
+        .pending_separator
+        .take()
+        .map(|_| goal_total_separator_label(duration, tokens_used, round))
+}
+
 fn goal_completion_banner(reason: &str) -> Option<String> {
     let reason_lower = reason.to_ascii_lowercase();
     if reason_lower.contains("cancelled") {
@@ -7552,11 +7567,10 @@ fn flush_pending_separator(
     // Goal completion is a multi-turn lifecycle boundary. Do not reuse the
     // final turn's tool/duration stats here; show goal-level totals instead.
     if let Some((duration, tokens_used, round)) = goal_total {
-        state.pending_separator.take();
-        renderer.render(UiLine::TurnSeparator {
-            label: goal_total_separator_label(duration, tokens_used, round),
-        });
-        renderer.flush();
+        if let Some(label) = take_goal_total_separator_label(state, duration, tokens_used, round) {
+            renderer.render(UiLine::TurnSeparator { label });
+            renderer.flush();
+        }
         return;
     }
 
@@ -7594,7 +7608,8 @@ fn flush_pending_separator(
 
 #[cfg(test)]
 mod goal_separator_tests {
-    use super::{goal_completion_banner, goal_total_separator_label};
+    use super::{goal_completion_banner, goal_total_separator_label, take_goal_total_separator_label};
+    use crate::state::UiState;
 
     #[test]
     fn goal_total_separator_uses_rounds_totals_and_readable_duration() {
@@ -7608,7 +7623,7 @@ mod goal_separator_tests {
         );
         assert_eq!(
             goal_total_separator_label(std::time::Duration::from_millis(900), 0, 0),
-            "Goal total · 1 round · 900ms · 0 tokens"
+            "Goal total · 1 round · 0s · 0 tokens"
         );
     }
 
@@ -7636,6 +7651,40 @@ mod goal_separator_tests {
         );
         assert_eq!(goal_completion_banner("cancelled by user"), None);
         assert_eq!(goal_completion_banner("ended: Cancelled"), None);
+    }
+
+    #[test]
+    fn goal_total_separator_requires_completed_turn_separator() {
+        let mut state = UiState::new();
+        assert_eq!(
+            take_goal_total_separator_label(
+                &mut state,
+                std::time::Duration::from_secs(3),
+                100,
+                0
+            ),
+            None
+        );
+
+        state.pending_separator = Some(crate::state::PendingSeparator {
+            duration: std::time::Duration::from_secs(1),
+            turn_count: 1,
+            tool_call_count: 0,
+            total_tokens: 100,
+            was_goal_round: true,
+            errored: false,
+            cached_pct: None,
+        });
+        assert_eq!(
+            take_goal_total_separator_label(
+                &mut state,
+                std::time::Duration::from_secs(3),
+                100,
+                0
+            ),
+            Some("Goal total · 1 round · 3s · 100 tokens".to_string())
+        );
+        assert!(state.pending_separator.is_none());
     }
 }
 

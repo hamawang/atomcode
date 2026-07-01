@@ -547,12 +547,8 @@ pub fn fmt_dur(d: Duration) -> String {
 }
 
 /// Convert a Duration to the readable form used by turn separators:
-/// `900ms` / `23s` / `2m 5s` / `2h 2m 3s`.
+/// `0s` / `23s` / `2m 5s` / `2h 2m 3s`.
 pub fn fmt_separator_dur(d: Duration) -> String {
-    let ms = d.as_millis();
-    if ms < 1000 {
-        return format!("{ms}ms");
-    }
     let total = d.as_secs();
     let h = total / 3600;
     let m = (total % 3600) / 60;
@@ -598,7 +594,7 @@ mod tests {
 
     #[test]
     fn fmt_separator_dur_uses_readable_units() {
-        assert_eq!(fmt_separator_dur(Duration::from_millis(900)), "900ms");
+        assert_eq!(fmt_separator_dur(Duration::from_millis(900)), "0s");
         assert_eq!(fmt_separator_dur(Duration::from_secs(23)), "23s");
         assert_eq!(fmt_separator_dur(Duration::from_secs(125)), "2m 5s");
         assert_eq!(fmt_separator_dur(Duration::from_secs(7_323)), "2h 2m 3s");
