@@ -236,7 +236,11 @@ fn find_frontmatter_close(after_open: &str) -> Option<(usize, usize)> {
         .find("\n---\n")
         .map(|p| (p, 5usize))
         .or_else(|| after_open.find("\n---\r\n").map(|p| (p, 6)))
-        .or_else(|| after_open.strip_suffix("\n---").map(|_| (after_open.len() - 4, 4)))
+        .or_else(|| {
+            after_open
+                .strip_suffix("\n---")
+                .map(|_| (after_open.len() - 4, 4))
+        })
         .or_else(|| {
             after_open
                 .strip_suffix("\n---\r")
@@ -430,7 +434,7 @@ impl SkillRegistry {
         self.skills.clear();
         let mut warnings: Vec<String> = Vec::new();
 
-        // System home directory (for Claude Code compat paths)
+        // System home directory (Claude Code compat + AgentSkills)
         let system_home = crate::tool::real_home_dir();
 
         // AtomCode config dir (respects ATOMCODE_HOME env var; defaults to
@@ -449,24 +453,68 @@ impl SkillRegistry {
 
         // Load system home paths (Claude Code compat + AgentSkills)
         if let Some(ref home) = system_home {
-            self.load_flat_commands(&home.join(".claude").join("commands"), LOOSE_NS, &mut warnings);
-            self.load_flat_commands(&home.join(".agents").join("commands"), LOOSE_NS, &mut warnings);
-            self.load_skills_dir(&home.join(".claude").join("skills"), LOOSE_NS, &mut warnings);
-            self.load_skills_dir(&home.join(".agents").join("skills"), LOOSE_NS, &mut warnings);
+            self.load_flat_commands(
+                &home.join(".claude").join("commands"),
+                LOOSE_NS,
+                &mut warnings,
+            );
+            self.load_flat_commands(
+                &home.join(".agents").join("commands"),
+                LOOSE_NS,
+                &mut warnings,
+            );
+            self.load_skills_dir(
+                &home.join(".claude").join("skills"),
+                LOOSE_NS,
+                &mut warnings,
+            );
+            self.load_skills_dir(
+                &home.join(".agents").join("skills"),
+                LOOSE_NS,
+                &mut warnings,
+            );
         }
 
         // Load atomcode native paths from the unified config dir (no .agents —
         // those are loaded from system home and project dir only).
-        self.load_flat_commands(&atomcode_config_dir.join("commands"), LOOSE_NS, &mut warnings);
+        self.load_flat_commands(
+            &atomcode_config_dir.join("commands"),
+            LOOSE_NS,
+            &mut warnings,
+        );
         self.load_skills_dir(&atomcode_config_dir.join("skills"), LOOSE_NS, &mut warnings);
 
         // Project-level skills (always from working dir)
-        self.load_flat_commands(&working_dir.join(".claude").join("commands"), LOOSE_NS, &mut warnings);
-        self.load_flat_commands(&working_dir.join(".agents").join("commands"), LOOSE_NS, &mut warnings);
-        self.load_flat_commands(&working_dir.join(".atomcode").join("commands"), LOOSE_NS, &mut warnings);
-        self.load_skills_dir(&working_dir.join(".claude").join("skills"), LOOSE_NS, &mut warnings);
-        self.load_skills_dir(&working_dir.join(".agents").join("skills"), LOOSE_NS, &mut warnings);
-        self.load_skills_dir(&working_dir.join(".atomcode").join("skills"), LOOSE_NS, &mut warnings);
+        self.load_flat_commands(
+            &working_dir.join(".claude").join("commands"),
+            LOOSE_NS,
+            &mut warnings,
+        );
+        self.load_flat_commands(
+            &working_dir.join(".agents").join("commands"),
+            LOOSE_NS,
+            &mut warnings,
+        );
+        self.load_flat_commands(
+            &working_dir.join(".atomcode").join("commands"),
+            LOOSE_NS,
+            &mut warnings,
+        );
+        self.load_skills_dir(
+            &working_dir.join(".claude").join("skills"),
+            LOOSE_NS,
+            &mut warnings,
+        );
+        self.load_skills_dir(
+            &working_dir.join(".agents").join("skills"),
+            LOOSE_NS,
+            &mut warnings,
+        );
+        self.load_skills_dir(
+            &working_dir.join(".atomcode").join("skills"),
+            LOOSE_NS,
+            &mut warnings,
+        );
 
         // Plugin layer — installed plugins contribute namespaced skills.
         for assets in crate::plugin::loader::iter_installed_plugin_assets() {
@@ -539,7 +587,12 @@ impl SkillRegistry {
     // -----------------------------------------------------------------------
 
     /// Load all `.md` files from a flat `commands/` directory.
-    fn load_flat_commands(&mut self, dir: &Path, namespace: Option<&str>, warnings: &mut Vec<String>) {
+    fn load_flat_commands(
+        &mut self,
+        dir: &Path,
+        namespace: Option<&str>,
+        warnings: &mut Vec<String>,
+    ) {
         if !dir.is_dir() {
             return;
         }
@@ -928,7 +981,10 @@ mod tests {
         let got_all: Vec<&str> = reg.all().map(|s| s.name.as_str()).collect();
         let mut want_all = got_all.clone();
         want_all.sort_unstable();
-        assert_eq!(got_all, want_all, "all() iteration must be deterministic too");
+        assert_eq!(
+            got_all, want_all,
+            "all() iteration must be deterministic too"
+        );
     }
 
     #[test]
@@ -1001,7 +1057,10 @@ mod tests {
         let working = tempfile::tempdir().unwrap();
         let mut reg = SkillRegistry::new();
         reg.reload(working.path());
-        assert!(reg.get("p:hello").is_some(), "expected namespaced plugin skill");
+        assert!(
+            reg.get("p:hello").is_some(),
+            "expected namespaced plugin skill"
+        );
 
         std::env::remove_var("ATOMCODE_HOME");
     }
@@ -1035,7 +1094,10 @@ mod tests {
         let mut reg = SkillRegistry::new();
         reg.reload(working.path());
 
-        assert!(reg.get("skills:home-skill").is_some(), "expected home .agents skill");
+        assert!(
+            reg.get("skills:home-skill").is_some(),
+            "expected home .agents skill"
+        );
         assert!(
             reg.get("skills:project-skill").is_some(),
             "expected project .agents skill"
@@ -1073,7 +1135,10 @@ mod tests {
         let mut reg = SkillRegistry::new();
         reg.reload(working.path());
 
-        assert!(reg.get("skills:home-note").is_some(), "expected home .agents command");
+        assert!(
+            reg.get("skills:home-note").is_some(),
+            "expected home .agents command"
+        );
         assert!(
             reg.get("skills:project-note").is_some(),
             "expected project .agents command"
@@ -1138,8 +1203,14 @@ mod tests {
         let mut warnings = Vec::new();
         reg.load_skills_dir(tmp.path(), Some("test"), &mut warnings);
 
-        assert!(reg.get("test:hybrid").is_some(), "self SKILL.md should load");
-        assert!(reg.get("test:sub-skill").is_some(), "subdirectory SKILL.md should load");
+        assert!(
+            reg.get("test:hybrid").is_some(),
+            "self SKILL.md should load"
+        );
+        assert!(
+            reg.get("test:sub-skill").is_some(),
+            "subdirectory SKILL.md should load"
+        );
     }
 
     /// A grouping directory without its own SKILL.md should still have its
@@ -1171,7 +1242,10 @@ mod tests {
         let mut warnings = Vec::new();
         reg.load_skills_dir(tmp.path(), Some("test"), &mut warnings);
 
-        assert!(reg.get("test:a-skill").is_some(), "depth-1 skill should load");
+        assert!(
+            reg.get("test:a-skill").is_some(),
+            "depth-1 skill should load"
+        );
         assert!(
             reg.get("test:sub-skill").is_some(),
             "nested skill under a grouping directory should load"
@@ -1214,7 +1288,8 @@ mod tests {
         let mut reg = SkillRegistry::new();
         reg.reload(working.path());
         assert!(
-            reg.get("andrej-karpathy-skills:karpathy-guidelines").is_some(),
+            reg.get("andrej-karpathy-skills:karpathy-guidelines")
+                .is_some(),
             "CC array plugin: skill should be loaded from direct skill directory"
         );
 
@@ -1241,7 +1316,11 @@ mod tests {
         let mut warnings = Vec::new();
         reg.load_skills_dir(tmp.path(), Some("MyPlugin"), &mut warnings);
 
-        assert!(warnings.is_empty(), "uppercase skill name should not produce warnings: {:?}", warnings);
+        assert!(
+            warnings.is_empty(),
+            "uppercase skill name should not produce warnings: {:?}",
+            warnings
+        );
         // Internal storage key must be all-lowercase
         assert!(
             reg.get("myplugin:ascend-model-verification").is_some(),
@@ -1318,7 +1397,11 @@ mod tests {
         let mut warnings = Vec::new();
         reg.load_skills_dir(tmp.path(), Some("MyPlugin"), &mut warnings);
 
-        assert!(warnings.is_empty(), "slash in skill name should not produce warnings: {:?}", warnings);
+        assert!(
+            warnings.is_empty(),
+            "slash in skill name should not produce warnings: {:?}",
+            warnings
+        );
         // `/` is normalized to `-` in the storage key
         assert!(
             reg.get("myplugin:ssh-dev-suite-long-task").is_some(),
@@ -1334,7 +1417,10 @@ mod tests {
     #[test]
     fn test_normalize_skill_name() {
         assert_eq!(normalize_skill_name("Foo"), "foo");
-        assert_eq!(normalize_skill_name("ssh-dev-suite/long-task"), "ssh-dev-suite-long-task");
+        assert_eq!(
+            normalize_skill_name("ssh-dev-suite/long-task"),
+            "ssh-dev-suite-long-task"
+        );
         assert_eq!(normalize_skill_name("MySkill/SubName"), "myskill-subname");
         assert_eq!(normalize_skill_name("hello"), "hello");
         assert_eq!(normalize_skill_name("A/B/C"), "a-b-c");
