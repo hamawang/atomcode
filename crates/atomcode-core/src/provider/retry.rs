@@ -268,7 +268,12 @@ where
                 return Err(e);
             }
         };
-        // TODO: trace marker when atomcode-core gets a trace macro
+        tracing::trace!(
+            attempt,
+            url = %req.url(),
+            method = %req.method(),
+            "sending provider request"
+        );
         match client.execute(req).await {
             Ok(resp) => {
                 let status = resp.status();
