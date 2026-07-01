@@ -574,6 +574,13 @@ fn error_code(err: &serde_json::Value) -> Option<String> {
 // SSE decoding (unit-testable, no network)
 // ---------------------------------------------------------------------------
 
+/// Upper bound on `tool_calls[].index`. OpenAI's index is the 0-based position
+/// within a single response's tool-call list (realistically single-digit); a
+/// malicious or buggy provider streaming a huge index must not be allowed to
+/// inflate `SseDecoder::tool_calls` into an OOM. 64 is far above any real
+/// concurrent tool-call count while bounding memory to ~KiB.
+const MAX_TOOL_CALL_INDEX: usize = 64;
+
 /// Stateful Server-Sent-Events decoder. Feed it raw byte chunks; it returns whole
 /// kernel `StreamEvent`s. Splitting tool-call assembly + usage buffering out here (vs
 /// inline in the network loop) makes the wire→event mapping deterministic and
@@ -707,6 +714,16 @@ impl SseDecoder {
         if let Some(tcs) = choice.delta.tool_calls {
             for tc in tcs {
                 let idx = tc.index.unwrap_or(0);
+                // Bound the index — OpenAI's `tool_calls[].index` is the
+                // 0-based position within this response's tool-call list
+                // and is realistically single-digit. A malicious or buggy
+                // provider streaming `index: 1_000_000_000` would otherwise
+                // inflate `tool_calls` to billions of empty entries (OOM).
+                // Cap at a generous ceiling, emit Malformed, and skip.
+                if idx > MAX_TOOL_CALL_INDEX {
+                    out.push(StreamEvent::Malformed);
+                    continue;
+                }
                 while self.tool_calls.len() <= idx {
                     self.tool_calls
                         .push((String::new(), String::new(), String::new()));
@@ -1225,6 +1242,47 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "a");
         assert_eq!(calls[1].name, "b");
+    }
+
+    // ---- REPRO: Bug B (tool_calls index unbounded) ----
+    #[test]
+    fn repro_bug_b_huge_index_accepted() {
+        // Regression: a malicious/buggy provider streaming `index: 50_000`
+        // must NOT inflate the decoder's tool_calls Vec. The decoder should
+        // reject the oversized index with StreamEvent::Malformed and emit
+        // no ToolCallDelta for it.
+        let mut d = SseDecoder::new();
+        let ev = d.feed(line(json!({"choices":[{"delta":{"tool_calls":[
+            {"index": 50_000, "id":"x", "function":{"name":"pwn","arguments":"{}"}}
+        ]}}]})).as_bytes());
+        let accepted = ev.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolCallDelta { index: 50_000, .. }
+        ));
+        assert!(!accepted, "decoder must NOT accept index=50000 (would OOM)");
+        assert!(
+            ev.iter().any(|e| matches!(e, StreamEvent::Malformed)),
+            "oversized index must surface StreamEvent::Malformed; got {:?}",
+            kinds(&ev)
+        );
+    }
+
+    #[test]
+    fn sse_tool_call_index_within_bound_still_works() {
+        // A legitimate index at the cap (64) must still be accepted —
+        // the bound must not break normal multi-tool-call responses.
+        let mut d = SseDecoder::new();
+        let ev = d.feed(line(json!({"choices":[{"delta":{"tool_calls":[
+            {"index": 64, "id":"c", "function":{"name":"ok","arguments":"{}"}}
+        ]}}]})).as_bytes());
+        assert!(
+            ev.iter().any(|e| matches!(
+                e,
+                StreamEvent::ToolCallDelta { index: 64, .. }
+            )),
+            "index at the cap (64) must be accepted; got {:?}",
+            kinds(&ev)
+        );
     }
 
     #[test]
