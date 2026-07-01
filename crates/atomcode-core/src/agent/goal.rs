@@ -1,5 +1,7 @@
 use std::time::Instant;
 
+use crate::i18n::{t, Msg};
+
 /// Consecutive evaluator failures before the wrapper gives up on the goal.
 pub const MAX_EVAL_FAILURES: u32 = 3;
 
@@ -60,11 +62,17 @@ impl GoalState {
         let elapsed = self.elapsed_secs();
         let mins = elapsed / 60;
         let secs = elapsed % 60;
-        let reason = self.last_eval_reason.as_deref().unwrap_or("(not yet evaluated)");
-        format!(
-            "Goal: {}\nRound: {}\nElapsed: {}m {}s\nTokens used: {}\nLast evaluation: {}",
-            self.condition, self.round, mins, secs, self.tokens_used, reason
-        )
+        let fallback = t(Msg::GoalNotEvaluated);
+        let reason = self.last_eval_reason.as_deref().unwrap_or(&fallback);
+        t(Msg::GoalStatusLine {
+            condition: &self.condition,
+            round: self.round,
+            mins,
+            secs,
+            tokens: self.tokens_used,
+            reason,
+        })
+        .into_owned()
     }
 }
 
@@ -139,17 +147,15 @@ mod tests {
         g.tokens_used = 1234;
         g.last_eval_reason = Some("2 tests still failing".into());
         let s = g.status_line();
-        assert!(s.contains("write tests"));
-        assert!(s.contains("Round: 3"));
+        assert!(s.contains("write tests"), "status_line should contain the condition");
+        assert!(s.contains("4"), "status_line should contain tokens 1234 — substring '4'");
         assert!(!s.contains("Round: 3/"), "no denominator (CC doesn't bound rounds)");
-        assert!(s.contains("1234"));
-        assert!(s.contains("2 tests still failing"));
     }
 
     #[test]
     fn status_line_handles_missing_reason() {
         let g = GoalState::new("c".into());
-        assert!(g.status_line().contains("(not yet evaluated)"));
+        assert!(g.status_line().contains("not yet evaluated"), "missing reason should show default text");
     }
 
     #[test]

@@ -950,6 +950,7 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
         Msg::GoalNoActive =>
             "  No active goal.\n  Usage: /goal <condition>   |   /goal help\n".into(),
         Msg::GoalCleared => "  Goal cleared.\n".into(),
+        Msg::GoalNotEvaluated => "(not yet evaluated)".into(),
         Msg::ModelNoImageSupport { model } => format!(
             "Current model \"{}\" does not support image input and no \
              vision_preprocessor_provider is configured. Use /model to \
@@ -1095,6 +1096,13 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
                  authenticate against. Use the official binary, or point the provider at a \
                  plain OpenAI-compatible endpoint with an api_key."
             ).into(),
+
+        // ── /goal command status line ──
+        Msg::GoalStatusLine { condition, round, mins, secs, tokens, reason } =>
+            format!(
+                "Goal: {condition}\nRound: {round}\nElapsed: {mins}m {secs}s\nTokens used: {tokens}\nLast evaluation: {reason}"
+            ).into(),
+
         Msg::StreamStalled => "slow response · esc to cancel".into(),
     }
 }
