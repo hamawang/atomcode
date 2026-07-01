@@ -7503,9 +7503,23 @@ fn turn_summary_label(
     }
 }
 
-fn goal_total_separator_label(duration: std::time::Duration, tokens_used: u64) -> String {
+fn goal_total_round_label(round: u32) -> String {
+    let rounds = round.saturating_add(1);
+    if rounds == 1 {
+        "1 round".to_string()
+    } else {
+        format!("{rounds} rounds")
+    }
+}
+
+fn goal_total_separator_label(
+    duration: std::time::Duration,
+    tokens_used: u64,
+    round: u32,
+) -> String {
     format!(
-        "Goal total · {} · {} tokens",
+        "Goal total · {} · {} · {} tokens",
+        goal_total_round_label(round),
         crate::render::fmt_separator_dur(duration),
         crate::i18n::fmt_tokens(tokens_used as usize),
     )
@@ -7514,14 +7528,14 @@ fn goal_total_separator_label(duration: std::time::Duration, tokens_used: u64) -
 fn flush_pending_separator(
     state: &mut UiState,
     renderer: &mut dyn Renderer,
-    goal_total: Option<(std::time::Duration, u64)>,
+    goal_total: Option<(std::time::Duration, u64, u32)>,
 ) {
     // Goal completion is a multi-turn lifecycle boundary. Do not reuse the
     // final turn's tool/duration stats here; show goal-level totals instead.
-    if let Some((duration, tokens_used)) = goal_total {
+    if let Some((duration, tokens_used, round)) = goal_total {
         state.pending_separator.take();
         renderer.render(UiLine::TurnSeparator {
-            label: goal_total_separator_label(duration, tokens_used),
+            label: goal_total_separator_label(duration, tokens_used, round),
         });
         renderer.flush();
         return;
@@ -7564,18 +7578,18 @@ mod goal_separator_tests {
     use super::goal_total_separator_label;
 
     #[test]
-    fn goal_total_separator_uses_goal_totals_and_readable_duration() {
+    fn goal_total_separator_uses_rounds_totals_and_readable_duration() {
         assert_eq!(
-            goal_total_separator_label(std::time::Duration::from_secs(7_323), 38_420),
-            "Goal total · 2h 2m 3s · 38.42K tokens"
+            goal_total_separator_label(std::time::Duration::from_secs(7_323), 38_420, 2),
+            "Goal total · 3 rounds · 2h 2m 3s · 38.42K tokens"
         );
         assert_eq!(
-            goal_total_separator_label(std::time::Duration::from_secs(125), 950),
-            "Goal total · 2m 5s · 950 tokens"
+            goal_total_separator_label(std::time::Duration::from_secs(125), 950, 0),
+            "Goal total · 1 round · 2m 5s · 950 tokens"
         );
         assert_eq!(
-            goal_total_separator_label(std::time::Duration::from_millis(900), 0),
-            "Goal total · 0s · 0 tokens"
+            goal_total_separator_label(std::time::Duration::from_millis(900), 0, 0),
+            "Goal total · 1 round · 0s · 0 tokens"
         );
     }
 }
@@ -8946,7 +8960,7 @@ fn handle_agent_event(
                 state.goal_tokens_used = 0;
                 // Now close the goal with a total line instead of replaying
                 // the final turn's per-turn separator.
-                flush_pending_separator(state, renderer, Some((duration, tokens)));
+                flush_pending_separator(state, renderer, Some((duration, tokens, round)));
             }
         }
         AgentEvent::ToolBatchCompleted {
