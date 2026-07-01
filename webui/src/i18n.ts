@@ -47,6 +47,11 @@ const zh = {
   'sidebar.itemMenu': '更多操作',
   'sidebar.rename': '重命名',
   'sidebar.delete': '删除',
+  'sidebar.export': '导出为 Markdown',
+
+  // Export
+  'export.failed': '导出失败：{msg}',
+  'export.noMessages': '此会话暂无消息，无法导出。',
 
   // Rename dialog
   'rename.title': '重命名会话',
@@ -269,6 +274,10 @@ const en: Record<MsgKey, string> = {
   'sidebar.itemMenu': 'More actions',
   'sidebar.rename': 'Rename',
   'sidebar.delete': 'Delete',
+  'sidebar.export': 'Export as Markdown',
+
+  'export.failed': 'Export failed: {msg}',
+  'export.noMessages': 'This session has no messages to export.',
 
   'rename.title': 'Rename session',
   'rename.placeholder': 'Session name',

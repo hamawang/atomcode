@@ -1400,10 +1400,24 @@ fn repair_tool_args(s: &str) -> String {
 ///   - Trailing slash: "https://api.example.com/v1/" → "https://api.example.com/v1/chat/completions"
 ///   - Already has endpoint: "https://api.example.com/v1/chat/completions" → kept as-is
 ///   - Missing /v1: "https://api.example.com" → "https://api.example.com/chat/completions"
+///   - Missing scheme: "localhost:10001" → "http://localhost:10001/chat/completions"
+///     (local llama.cpp / vLLM / Ollama-style deployments; reqwest rejects a
+///      scheme-less URL with "URL scheme is not allowed", so we prepend http://
+///      when no `://` is present. https:// is never assumed — a bare host is
+///      almost always a localhost/LAN endpoint.)
 fn normalize_base_url(base: &str) -> String {
     let base = base.trim_end_matches('/');
-    if base.ends_with("/chat/completions") {
+    // Prepend http:// when the user wrote a bare host (e.g. "localhost:10001"
+    // or "192.168.1.5:8080"). Detect by absence of "://". A scheme-less URL
+    // would otherwise fail at reqwest::Url::parse with "relative URL without a
+    // base" / "URL scheme is not allowed".
+    let base = if base.contains("://") {
         base.to_string()
+    } else {
+        format!("http://{base}")
+    };
+    if base.ends_with("/chat/completions") {
+        base
     } else {
         format!("{}/chat/completions", base)
     }
@@ -2379,6 +2393,54 @@ mod tests {
     fn sum_message_content_chars_safe_on_missing_messages() {
         let body = serde_json::json!({"model": "x"});
         assert_eq!(sum_message_content_chars(&body), 0);
+    }
+
+    // ── normalize_base_url: scheme + path fixups ──
+
+    #[test]
+    fn normalize_base_url_bare_host_gets_http_scheme() {
+        // Regression for issue "URL scheme is not allowed": a user typing
+        // just `localhost:10001` (no http://) used to crash at
+        // reqwest::Url::parse. We now prepend http:// for scheme-less hosts.
+        assert_eq!(
+            normalize_base_url("localhost:10001"),
+            "http://localhost:10001/chat/completions"
+        );
+        assert_eq!(
+            normalize_base_url("192.168.1.5:8080"),
+            "http://192.168.1.5:8080/chat/completions"
+        );
+    }
+
+    #[test]
+    fn normalize_base_url_preserves_explicit_scheme() {
+        // An explicit https:// must NOT be rewritten to http:// — that would
+        // break TLS-pinned cloud gateways.
+        assert_eq!(
+            normalize_base_url("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_base_url("http://127.0.0.1:8000/v1"),
+            "http://127.0.0.1:8000/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn normalize_base_url_keeps_full_endpoint() {
+        // Already-complete URL is kept verbatim (no double /chat/completions).
+        assert_eq!(
+            normalize_base_url("https://api.example.com/v1/chat/completions"),
+            "https://api.example.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn normalize_base_url_strips_trailing_slash() {
+        assert_eq!(
+            normalize_base_url("https://api.example.com/v1/"),
+            "https://api.example.com/v1/chat/completions"
+        );
     }
 
     // ── abrupt-close gateway-error discriminator ───────────────────

@@ -267,6 +267,136 @@ export async function deleteSession(
   if (!resp.ok) throw new Error(`delete failed: ${resp.status}`);
 }
 
+// --- Session export (Markdown) ---
+
+/**
+ * 将一个会话导出为 Markdown 文件并触发浏览器下载。
+ *
+ * 走纯前端路径：复用 `getSession` 拉取消息列表，本地拼装 markdown，
+ * 用 `<a download>` 触发下载。后端零改动，最稳。
+ *
+ * 消息渲染约定：
+ *   - user / assistant → 二级标题 + 原文（已是 markdown，保留代码块）
+ *   - tool             → `<details>` 折叠（工具名 + 摘要 + 完整输出）
+ *   - system           → 一行引用前缀，避免占大量篇幅
+ *   - 末尾追加元信息（会话名 / 工作目录 / 创建时间 / 消息数）
+ *
+ * 失败时抛 Error，调用方负责提示（翻译 key `export.failed`）。
+ * 会话无消息时抛特定 message，调用方按 `export.noMessages` 提示。
+ */
+export async function exportSessionAsMarkdown(
+  projectHash: string,
+  sessionId: string,
+): Promise<void> {
+  const detail = await getSession(projectHash, sessionId);
+  if (!detail.messages || detail.messages.length === 0) {
+    throw new Error('NO_MESSAGES');
+  }
+
+  // 只导出对话框里能看到的：user / assistant / tool。跳过 system
+  // （系统提示词是给模型的内部指令，用户在对话里看不到，不应出现在导出里）。
+  const visible = detail.messages.filter((m) => m.role !== 'system');
+  if (visible.length === 0) {
+    throw new Error('NO_MESSAGES');
+  }
+
+  const lines: string[] = [];
+  const title = (detail.name || sessionId.slice(0, 8)).trim() || 'session';
+  lines.push(`# ${title}`);
+  lines.push('');
+  lines.push(renderMetaLine(detail));
+  lines.push('');
+  lines.push('---');
+  lines.push('');
+
+  for (const msg of visible) {
+    lines.push(renderMessage(msg));
+    lines.push('');
+  }
+
+  const md = lines.join('\n');
+  const filename = buildExportFilename(title, detail.created_at);
+  triggerDownload(filename, md, 'text/markdown;charset=utf-8');
+}
+
+/** 会话元信息行：工作目录 + 创建时间 + 消息数。 */
+function renderMetaLine(detail: SessionDetail): string {
+  const parts: string[] = [];
+  if (detail.working_dir) parts.push(`working_dir: \`${detail.working_dir}\``);
+  if (detail.created_at) {
+    const d = new Date(detail.created_at * 1000);
+    parts.push(`created: ${d.toLocaleString()}`);
+  }
+  if (detail.message_count) parts.push(`messages: ${detail.message_count}`);
+  return `> ${parts.join(' · ')}`;
+}
+
+/** 单条消息 → markdown 段。 */
+function renderMessage(msg: SessionMessage): string {
+  const content = (msg.content ?? '').trim();
+  switch (msg.role) {
+    case 'user':
+      return `## 👤 User\n\n${content || '_（空消息）_'}`;
+    case 'assistant': {
+      let body = content || '_（无文本，仅工具调用）_';
+      if (msg.tool_calls && msg.tool_calls.length > 0) {
+        body += '\n\n' + renderToolCalls(msg.tool_calls);
+      }
+      return `## 🤖 Assistant\n\n${body}`;
+    }
+    case 'tool': {
+      const tr = msg.tool_result;
+      const summary = tr?.summary || content.split('\n')[0] || '';
+      const ok = tr?.success ? '✓' : '✗';
+      const head = tr ? `🔧 Tool ${ok} · ${summary}` : `🔧 Tool`;
+      // 完整输出放进 <details>，避免刷屏但保留可追溯性。
+      const full = content ? `\n\n<details><summary>output</summary>\n\n\`\`\`\n${content}\n\`\`\`\n\n</details>` : '';
+      return `## ${head}${full}`;
+    }
+    case 'system':
+    default:
+      return `## 📋 System\n\n> ${content.replace(/\n/g, '\n> ')}`;
+  }
+}
+
+/** 工具调用列表 → 折叠的代码块。 */
+function renderToolCalls(calls: ToolCallInfo[]): string {
+  const items = calls
+    .map((c) => `- **${c.name}** · ${c.display || c.arguments}`)
+    .join('\n');
+  return `<details><summary>tool calls (${calls.length})</summary>\n\n${items}\n\n</details>`;
+}
+
+/** 文件名：`{title}_{YYYY-MM-DD}.md`，非法字符替换为下划线。 */
+function buildExportFilename(title: string, createdAt: number): string {
+  const safe = title.replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_').slice(0, 80) || 'session';
+  let date = '';
+  try {
+    const d = new Date(createdAt * 1000);
+    if (!isNaN(d.getTime())) {
+      date = `_${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+  } catch { /* ignore */ }
+  return `${safe}${date}.md`;
+}
+
+/** 触发浏览器下载：Blob + 临时 <a>。 */
+function triggerDownload(filename: string, content: string, mime: string): void {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  // 延迟清理，避免某些浏览器在 click 后立即 revoke 导致下载被取消。
+  setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 0);
+}
+
 // --- Config types ---
 
 export interface ProviderInfo {

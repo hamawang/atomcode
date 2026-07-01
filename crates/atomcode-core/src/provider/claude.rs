@@ -556,13 +556,22 @@ impl LlmProvider for ClaudeProvider {
 ///   - Already complete: `http://host/v1/messages` → kept as-is
 ///   - Has `/v1`: `http://host/v1` or `http://host/v1/` → `http://host/v1/messages`
 ///   - Bare host: `http://host:8000` → `http://host:8000/v1/messages`
+///   - Missing scheme: `localhost:8000` → `http://localhost:8000/v1/messages`
+///     (same rationale as `normalize_base_url` in openai.rs — reqwest rejects a
+///      scheme-less URL; we prepend `http://` for bare hosts.)
 ///
 /// This lets local Claude-compatible servers (e.g. oMLX) work without forcing
 /// the user to type the full path in the config.
 fn normalize_claude_base_url(base: &str) -> String {
     let base = base.trim_end_matches('/');
-    if base.ends_with("/v1/messages") {
+    // Prepend http:// for bare hosts (no "://") — same fix as the OpenAI path.
+    let base = if base.contains("://") {
         base.to_string()
+    } else {
+        format!("http://{base}")
+    };
+    if base.ends_with("/v1/messages") {
+        base
     } else if base.ends_with("/v1") {
         format!("{}/messages", base)
     } else {
@@ -608,6 +617,17 @@ mod tests {
         assert_eq!(
             normalize_claude_base_url("https://api.anthropic.com"),
             "https://api.anthropic.com/v1/messages"
+        );
+    }
+
+    #[test]
+    fn normalize_claude_base_url_bare_host_gets_http_scheme() {
+        // Same fix as the OpenAI path: scheme-less hosts used to crash at
+        // reqwest::Url::parse. We prepend http:// (never https:// — a bare
+        // host is almost always a local Claude-compatible server like oMLX).
+        assert_eq!(
+            normalize_claude_base_url("localhost:8000"),
+            "http://localhost:8000/v1/messages"
         );
     }
 

@@ -7,7 +7,7 @@ import { createPortal } from 'preact/compat';
 import { listSessions, getSkills, getMcpStatus, SkillInfo, McpStatusInfo, SessionMetaWithProject } from '../api';
 import { useT, useSettings, SettingsSection, Theme } from '../settings';
 import { MsgKey, Lang } from '../i18n';
-import { RenameDialog, DeleteDialog } from './SessionDialogs';
+import { RenameDialog, DeleteDialog, ExportDialog } from './SessionDialogs';
 import { useAuth } from './LoginButton';
 
 interface SidebarProps {
@@ -166,6 +166,15 @@ function PencilIcon() {
   );
 }
 
+/** Download / export glyph (arrow into tray). */
+function ExportIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M8 2v7M5 6l3 3 3-3M3 12.5h10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
 function TrashIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -302,6 +311,7 @@ export function Sidebar({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [renameTarget, setRenameTarget] = useState<SessionMetaWithProject | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionMetaWithProject | null>(null);
+  const [exportTarget, setExportTarget] = useState<SessionMetaWithProject | null>(null);
   // Settings menu (3 entries → each opens its own dialog), fixed-anchored above the button.
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [settingsSub, setSettingsSub] = useState<'theme' | 'language' | null>(null);
@@ -360,9 +370,9 @@ export function Sidebar({
       return;
     }
     const right = window.innerWidth - rect.right;
-    // 2 rows (rename + delete); estimate generously so we flip up a touch
+    // 3 rows (rename + export + delete); estimate generously so we flip up a touch
     // early rather than let the last item clip off the bottom edge.
-    const MENU_EST_HEIGHT = 96;
+    const MENU_EST_HEIGHT = 132;
     const spaceBelow = window.innerHeight - rect.bottom;
     if (spaceBelow < MENU_EST_HEIGHT + 8) {
       // Not enough room below → open upward, anchored above the kebab.
@@ -1079,6 +1089,16 @@ export function Sidebar({
             <span>{t('sidebar.rename')}</span>
           </button>
           <button
+            class="item-menu-row"
+            onClick={() => {
+              setExportTarget(menuSession);
+              setMenuFor(null);
+            }}
+          >
+            <ExportIcon />
+            <span>{t('sidebar.export')}</span>
+          </button>
+          <button
             class="item-menu-row danger"
             onClick={() => {
               setDeleteTarget(menuSession);
@@ -1105,6 +1125,13 @@ export function Sidebar({
           session={deleteTarget}
           onClose={() => setDeleteTarget(null)}
           onDone={() => handleDeleted(deleteTarget.id)}
+        />,
+        document.body,
+      )}
+      {exportTarget && createPortal(
+        <ExportDialog
+          session={exportTarget}
+          onClose={() => setExportTarget(null)}
         />,
         document.body,
       )}

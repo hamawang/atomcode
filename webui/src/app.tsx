@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Chat } from './components/Chat';
 import { Sidebar } from './components/Sidebar';
 import { ThemeDialog, LanguageDialog, ModelConfigDialog, RemoteAccessDialog } from './components/SettingsDialogs';
-import { RenameDialog, DeleteDialog } from './components/SessionDialogs';
+import { RenameDialog, DeleteDialog, ExportDialog } from './components/SessionDialogs';
 import { CwdPicker } from './components/CwdPicker';
 import { PermissionCard } from './components/PermissionCard';
 import { resolvePendingAfterDecision } from './lib/pendingPermission';
@@ -45,7 +45,7 @@ export function App() {
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   // 表头会话菜单改用 fixed 定位，避免被祖先 overflow/层叠裁剪；记录锚点坐标。
   const [headerMenuPos, setHeaderMenuPos] = useState<{ top: number; left: number } | null>(null);
-  const [headerDialog, setHeaderDialog] = useState<'rename' | 'delete' | null>(null);
+  const [headerDialog, setHeaderDialog] = useState<'rename' | 'delete' | 'export' | null>(null);
   const headerMenuRef = useRef<HTMLDivElement>(null);
   // Chat reports whether it is showing the centered landing (empty) state, so the
   // session-title header can hide on landing (matching the design's full-bleed hero).
@@ -344,6 +344,15 @@ export function App() {
                   <span>{t('sidebar.rename')}</span>
                 </button>
                 <button
+                  class="item-menu-row"
+                  onClick={() => {
+                    setHeaderMenuOpen(false);
+                    setHeaderDialog('export');
+                  }}
+                >
+                  <span>{t('sidebar.export')}</span>
+                </button>
+                <button
                   class="item-menu-row danger"
                   onClick={() => {
                     setHeaderMenuOpen(false);
@@ -418,6 +427,12 @@ export function App() {
             handleSessionDeleted(activeSession.id);
             setSessionListVersion((v) => v + 1);
           }}
+        />
+      )}
+      {headerDialog === 'export' && activeSession && (
+        <ExportDialog
+          session={activeSession}
+          onClose={() => setHeaderDialog(null)}
         />
       )}
     </div>
