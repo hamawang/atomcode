@@ -445,7 +445,19 @@ fn normalize_path(path: &Path) -> PathBuf {
                         normalized.push(component.as_os_str());
                     }
                 }
-            }
+                if can_pop {
+                    normalized.pop();
+                } else if normalized.as_os_str().is_empty() {
+                    normalized.push(component.as_os_str());
+                } else {
+                    let last_is_root = normalized
+                        .components()
+                        .next_back()
+                        .is_some_and(|c| matches!(c, Component::RootDir | Component::Prefix(_)));
+                    if !last_is_root {
+                        normalized.push(component.as_os_str());
+                    }
+                }
             Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
                 normalized.push(component.as_os_str());
             }
