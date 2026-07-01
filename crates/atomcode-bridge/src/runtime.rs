@@ -1513,7 +1513,7 @@ impl Bridge {
                             }
                         }
                     }
-                    self.finish_turn(reason, messages);
+                    unreachable!("all GoalDisposition arms return");
                 } else if let Some(nth) = self.pending_undo.take() {
                     self.do_undo(snapshot.messages, nth).await;
                 } else {

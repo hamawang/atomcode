@@ -7607,7 +7607,7 @@ mod goal_separator_tests {
         );
         assert_eq!(
             goal_total_separator_label(std::time::Duration::from_millis(900), 0, 0),
-            "Goal total · 1 round · 0s · 0 tokens"
+            "Goal total · 1 round · 900ms · 0 tokens"
         );
     }
 
