@@ -1236,12 +1236,21 @@ fn check_destructive_command(command: &str) -> Option<String> {
                 let after = &cmd_lower[pos + pat.len()..];
                 // Handle both quoted and unquoted scripts
                 let script = if after.starts_with('"') || after.starts_with("'") {
-                    // Extract quoted content
+                    // Extract quoted content. `after` begins with the quote char,
+                    // so the script body starts at that char's byte length (1 for
+                    // ASCII quotes). Use char_indices to land on a char boundary —
+                    // a naive `after[1..]` panics when the byte after the quote is a
+                    // multibyte UTF-8 char (e.g. `bash -c "中…"`), and a naive
+                    // `after[1..end + 1]` confuses the substring offset with an
+                    // offset into `after`.
                     let quote = after.chars().next()?;
-                    if let Some(end) = after[1..].find(quote) {
-                        after[1..end + 1].to_string()
-                    } else {
-                        after[1..].to_string()
+                    let body_start = quote.len_utf8();
+                    match after[body_start..].find(quote) {
+                        Some(rel) => {
+                            let body_end = body_start + rel;
+                            after[body_start..body_end].to_string()
+                        }
+                        None => after[body_start..].to_string(),
                     }
                 } else {
                     // Unquoted - take until end or next shell operator
