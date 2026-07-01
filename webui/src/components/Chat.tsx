@@ -1779,7 +1779,7 @@ function UserMessageView({ msg }: { msg: Message }) {
         {skillTitle ? <Markdown content={text} /> : text}
         {/* 用户消息复制按钮：闭合 issue #937 的"用户消息下面增加复制功能"。
             折叠态徽章下不显示（那只是技能名，复制无意义）。 */}
-        {text && <CopyButton text={text} class="user-copy-button" />}
+        {text && <CopyButton text={text} class="user-copy-button" titleKey="chat.copyTitleUser" />}
       </div>
     </div>
   );

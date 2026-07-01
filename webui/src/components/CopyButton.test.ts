@@ -6,7 +6,6 @@ import { copyToClipboard } from '../lib/clipboard.ts';
 // stub `navigator.clipboard` on globalThis.navigator (a read-only getter in
 // Node ≥21, hence defineProperty) and restore it after each test.
 let written: string[] = [];
-let shouldReject = false;
 
 function setClipboard(stub: { writeText: (s: string) => Promise<void> } | null) {
   // `navigator` is a read-only getter on globalThis in Node ≥21; reach the
@@ -25,12 +24,8 @@ function setClipboard(stub: { writeText: (s: string) => Promise<void> } | null) 
 
 test('copyToClipboard writes the text and returns true', async () => {
   written = [];
-  shouldReject = false;
   setClipboard({
-    writeText: async (s: string) => {
-      if (shouldReject) throw new Error('denied');
-      written.push(s);
-    },
+    writeText: async (s: string) => { written.push(s); },
   });
   const ok = await copyToClipboard('# Hello\nworld');
   assert.equal(ok, true);
