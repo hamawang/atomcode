@@ -452,7 +452,8 @@ impl SkillRegistry {
             self.load_flat_commands(&home.join(".claude").join("commands"), LOOSE_NS, &mut warnings);
             self.load_flat_commands(&home.join(".agents").join("commands"), LOOSE_NS, &mut warnings);
             self.load_skills_dir(&home.join(".claude").join("skills"), LOOSE_NS, &mut warnings);
-        }
+            self.load_skills_dir(&home.join(".claude").join("skills"), LOOSE_NS, &mut warnings);
+            self.load_skills_dir(&home.join(".agents").join("skills"), LOOSE_NS, &mut warnings);
 
         // Load atomcode native paths from the unified config dir.
         self.load_flat_commands(&atomcode_config_dir.join("commands"), LOOSE_NS, &mut warnings);
