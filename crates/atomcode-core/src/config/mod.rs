@@ -499,8 +499,8 @@ fn dedup_provider_tables(content: &str) -> (String, Vec<String>) {
     for (idx, &hline) in table_header_lines.iter().enumerate() {
         let trimmed = strip_toml_line_comment(lines[hline].trim());
         let inner = &trimmed[1..trimmed.len() - 1];
-        let parts: Vec<&str> = inner.split('.').collect();
-        if parts.len() == 2 && parts[0].trim() == "providers" {
+        let parts: Vec<&str> = split_dotted_path(inner);
+        if parts.len() == 2 && parts[0] == "providers" {
             let key = unquote_toml_key(parts[1]).to_string();
             let end = table_header_lines
                 .get(idx + 1)
@@ -565,6 +565,39 @@ fn unquote_toml_key(part: &str) -> &str {
     } else {
         p
     }
+}
+
+/// 按 `.` 分割 TOML dotted key 路径,跳过引号(单/双)内的点号。
+/// 例如 `providers."foo.bar".sub` → `["providers", "\"foo.bar\"", "sub"]`。
+/// 这比 `str::split('.')` 更正确 —— 后者会把引号内的 `"foo.bar"`
+/// 错切成 `'"foo'` 与 `'bar"'`,使带点号的引号 key 被漏检。
+fn split_dotted_path(path: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let bytes = path.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1; // 跳过闭合引号
+                }
+            }
+            b'.' => {
+                parts.push(path[start..i].trim());
+                start = i + 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    parts.push(path[start..].trim());
+    parts
 }
 
 fn default_true() -> bool {
@@ -1290,6 +1323,48 @@ model = "claude-3"
         assert_eq!(strip_toml_line_comment("a# c"), "a");
         assert_eq!(strip_toml_line_comment("nocomment"), "nocomment");
         assert_eq!(strip_toml_line_comment("  spaced  # x"), "  spaced");
+    }
+
+    #[test]
+    fn split_dotted_path_skips_dots_inside_quotes() {
+        assert_eq!(split_dotted_path("providers.foo"), ["providers", "foo"]);
+        assert_eq!(
+            split_dotted_path("providers.\"foo.bar\""),
+            ["providers", "\"foo.bar\""]
+        );
+        assert_eq!(
+            split_dotted_path("providers.'foo.bar'"),
+            ["providers", "'foo.bar'"]
+        );
+        // 三段子表路径保持完整
+        assert_eq!(
+            split_dotted_path("providers.\"foo.bar\".sub"),
+            ["providers", "\"foo.bar\"", "sub"]
+        );
+        // 空路径
+        assert_eq!(split_dotted_path(""), [""]);
+    }
+
+    #[test]
+    fn dedup_provider_tables_handles_quoted_dotted_key() {
+        // 引号内含点号的 key `[providers."foo.bar"]` 此前会被 split('.')
+        // 错切成 3 段而漏检,现用 split_dotted_path 正确识别为单段 key。
+        let content = r#"default_provider = "foo.bar"
+
+[providers."foo.bar"]
+type = "openai"
+model = "gpt-4o"
+
+[providers."foo.bar"]
+type = "claude"
+model = "claude-3"
+"#;
+        let (deduped, removed) = dedup_provider_tables(content);
+        assert_eq!(removed, vec!["foo.bar".to_string()]);
+        let parsed: Config = toml::from_str(&deduped).expect("should parse");
+        assert_eq!(parsed.providers.len(), 1);
+        assert_eq!(parsed.providers["foo.bar"].provider_type, "claude");
+        assert_eq!(parsed.providers["foo.bar"].model, "claude-3");
     }
 
     #[test]
