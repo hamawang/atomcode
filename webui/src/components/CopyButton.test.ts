@@ -48,11 +48,9 @@ test('copyToClipboard returns false for empty text (no clipboard call)', async (
 });
 
 test('copyToClipboard returns false when clipboard rejects (permissions/insecure context)', async () => {
-  shouldReject = true;
   setClipboard({ writeText: async () => { throw new Error('denied'); } });
   const ok = await copyToClipboard('some reply');
   assert.equal(ok, false, 'a rejected clipboard write must surface as failure');
-  shouldReject = false;
   setClipboard(null);
 });
 

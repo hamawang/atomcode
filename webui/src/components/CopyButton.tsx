@@ -1,6 +1,6 @@
-import { useState, useCallback } from 'preact/hooks';
+import { useState, useCallback, useRef, useEffect } from 'preact/hooks';
 import { useT } from '../settings';
-import { copyToClipboard } from '../lib/clipboard.ts';
+import { copyToClipboard } from '../lib/clipboard';
 
 interface CopyButtonProps {
   /** Markdown text to copy to the clipboard on click. */
@@ -18,13 +18,28 @@ interface CopyButtonProps {
 export function CopyButton({ text, class: extra }: CopyButtonProps) {
   const t = useT();
   const [copied, setCopied] = useState(false);
+  // Persist the "Copied" reset timer across renders so rapid re-clicks clear
+  // the previous timer before setting a new one — otherwise the first timer
+  // fires early and the confirmation vanishes before the full 1.2s elapses.
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    // Clear any pending timer on unmount to avoid setting state after teardown.
+    return () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, []);
 
   const onClick = useCallback(async (e: MouseEvent) => {
     e.stopPropagation();
     const ok = await copyToClipboard(text);
     if (!ok) return;
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 1200);
   }, [text]);
 
   return (
@@ -32,7 +47,7 @@ export function CopyButton({ text, class: extra }: CopyButtonProps) {
       type="button"
       class={'msg-copy-button' + (extra ? ' ' + extra : '')}
       title={t('chat.copyTitle')}
-      aria-label={t('chat.copy')}
+      aria-label={copied ? t('chat.copied') : t('chat.copy')}
       onClick={onClick}
     >
       {copied ? t('chat.copied') : t('chat.copy')}

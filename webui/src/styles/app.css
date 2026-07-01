@@ -321,10 +321,13 @@ body {
 .user-message-bubble.is-markdown > :last-child { margin-bottom: 0; }
 
 /* 用户消息复制按钮：右对齐贴气泡右下角，与助手侧的 .msg-copy-button
-   同族样式（变量/透明度/hover 行为一致），仅对齐方向不同。 */
+   同族样式（变量/透明度/hover 行为一致），仅对齐方向不同。
+   用 block-level flex 而非 inline-flex，否则 margin-left:auto 对
+   inline-level 元素计算值为 0，无法把按钮推到气泡右边缘。 */
 .user-copy-button {
   margin-top: 6px;
   margin-left: auto;
+  width: fit-content;
   opacity: 0.55;
   transition: opacity 0.15s, background 0.15s;
   background: var(--app-secondary-background);
@@ -443,7 +446,8 @@ body {
    per-code-block .copy-button, but positioned at the tail of the reply. */
 .msg-copy-button {
   margin-top: 6px;
-  align-self: flex-start;
+  /* align-self omitted: parent .timeline-message already sets
+     align-items: flex-start, so children align left by default. */
   opacity: 0.55;
   transition: opacity 0.15s, background 0.15s;
   background: var(--app-secondary-background);
