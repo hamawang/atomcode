@@ -482,7 +482,10 @@ fn run(
                         InputEvent::Key(k)
                     }
                     Event::Paste(p) => InputEvent::Paste(p),
-                    Event::Resize(w, h) => InputEvent::Resize(w, h),
+                    Event::Resize(w, h) => {
+                        let (w, h) = debounce_resize(w, h);
+                        InputEvent::Resize(w, h)
+                    }
                     Event::Mouse(m) => match mouse_input_event(m) {
                         Some(ev) => ev,
                         None => continue,
@@ -558,7 +561,8 @@ fn run(
                 InputEvent::Paste(p)
             }
             Event::Resize(w, h) => {
-                crate::tuix_trace!("RD", "resize {}x{}", w, h);
+                crate::tuix_trace!("RD", "resize {}x{} (debounced)", w, h);
+                let (w, h) = debounce_resize(w, h);
                 InputEvent::Resize(w, h)
             }
             Event::Mouse(m) => match mouse_input_event(m) {
@@ -578,6 +582,43 @@ fn run(
             return;
         }
     }
+}
+
+/// Drains any additional `Event::Resize` events within a brief
+/// debounce window, returning only the final dimensions.
+///
+/// SIGWINCH fires in bursts during a window drag (30+ events in
+/// 200ms). Without coalescing, each event is sent through the
+/// (unbounded) input channel, and the consumer's coalesce-at-dispatch
+/// in `handle_input` can't keep up — the channel buffer grows
+/// without bound and memory spikes into multiple GB.
+///
+/// This function polls crossterm's event queue for up to 50ms after
+/// the first resize, collapsing every queued `Resize` into one
+/// `(cols, rows)` pair. Non-Resize events that break the window are
+/// returned to crossterm's internal queue via `unread` so the main
+/// loop sees them on the next `poll()`.
+fn debounce_resize(mut cols: u16, mut rows: u16) -> (u16, u16) {
+    let deadline = std::time::Instant::now() + Duration::from_millis(50);
+    while std::time::Instant::now() < deadline {
+        match event::poll(Duration::from_millis(5)) {
+            Ok(true) => {}
+            _ => break,
+        }
+        match event::read() {
+            Ok(Event::Resize(w, h)) => {
+                cols = w;
+                rows = h;
+            }
+            // Non-Resize: put it back so the main loop picks it up.
+            Ok(other) => {
+                let _ = event::unread(other);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    (cols, rows)
 }
 
 fn mouse_input_event(m: crossterm::event::MouseEvent) -> Option<InputEvent> {
