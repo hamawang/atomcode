@@ -89,7 +89,7 @@ pub fn path_is_sensitive(path: &Path) -> bool {
         &[r"C:\Windows", r"C:\Program Files", r"C:\Program Files (x86)", r"C:\ProgramData", r"C:\PerfLogs"];
     #[cfg(target_env = "ohos")]
     const OHOS_PROTECTED_PREFIXES: &[&str] = &[
-        "/system", "/chipset", "/vendor", "/data",
+        "/system", "/chipset", "/vendor",
     ];
     #[cfg(not(target_os = "windows"))]
     const SYSTEM_PROTECTED_EXCEPTIONS: &[&str] = &[

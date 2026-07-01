@@ -561,7 +561,6 @@ fn is_sensitive_path(path: &Path) -> bool {
         "/system",
         "/chipset",
         "/vendor",
-        "/data",
     ];
     #[cfg(not(target_os = "windows"))]
     const SYSTEM_PROTECTED_EXCEPTIONS: &[&str] = &[
