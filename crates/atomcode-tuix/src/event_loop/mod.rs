@@ -7526,16 +7526,17 @@ fn goal_total_separator_label(
 }
 
 fn goal_completion_banner(reason: &str) -> Option<String> {
-    if reason.contains("cancelled") {
+    let reason_lower = reason.to_ascii_lowercase();
+    if reason_lower.contains("cancelled") {
         // Cancel already gets its own UiLine via TurnCancelled — skip to avoid
         // double banner.
         return None;
     }
-    let stopped = reason.contains("cleared by user")
-        || reason.contains("evaluator unavailable")
-        || reason.starts_with("ended:")
-        || reason.starts_with("stopped:")
-        || reason.starts_with("evaluator failed:");
+    let stopped = reason_lower.contains("cleared by user")
+        || reason_lower.contains("evaluator unavailable")
+        || reason_lower.starts_with("ended:")
+        || reason_lower.starts_with("stopped:")
+        || reason_lower.starts_with("evaluator failed:");
     if stopped {
         Some(format!("  ⚠ Goal stopped: {reason}\n"))
     } else {
@@ -7634,6 +7635,7 @@ mod goal_separator_tests {
             Some("  ⚠ Goal stopped: evaluator unavailable: no provider\n".to_string())
         );
         assert_eq!(goal_completion_banner("cancelled by user"), None);
+        assert_eq!(goal_completion_banner("ended: Cancelled"), None);
     }
 }
 

@@ -2960,6 +2960,7 @@ impl AgentLoop {
                     }
                     self.turn_tokens += tokens;
                     self.total_tokens += tokens;
+                    add_goal_turn_tokens(&mut self.goal, tokens);
                     // Log the final assistant text to datalog (TUI used to do this —
                     // absorbed here now that TUI's duplicate TurnLog was removed).
                     if !text.trim().is_empty() {
@@ -3101,6 +3102,7 @@ impl AgentLoop {
                 } => {
                     self.turn_tokens += tokens;
                     self.total_tokens += tokens;
+                    add_goal_turn_tokens(&mut self.goal, tokens);
                     self.tool_call_count += tool_count;
                     // Track silent rounds: model used tools without explaining anything.
                     let had_text = text.as_ref().map(|t| !t.trim().is_empty()).unwrap_or(false);
@@ -4346,6 +4348,12 @@ fn build_post_compress_state(
     ))
 }
 
+fn add_goal_turn_tokens(goal: &mut goal::GoalState, tokens: usize) {
+    if goal.active {
+        goal.add_tokens(u64::try_from(tokens).unwrap_or(u64::MAX));
+    }
+}
+
 /// Format a token count for user-facing banners: `9800` → `"9.8K"`,
 /// `137` → `"137"`. Mirrors the `k(...)` closure in the TUI's
 /// `format_context_report` so `/compact` output reads the same units
@@ -4355,6 +4363,29 @@ fn fmt_k_tokens(t: usize) -> String {
         format!("{:.1}K", t as f64 / 1000.0)
     } else {
         format!("{}", t)
+    }
+}
+
+#[cfg(test)]
+mod goal_token_tests {
+    use super::{add_goal_turn_tokens, goal};
+
+    #[test]
+    fn active_goal_accumulates_main_turn_tokens() {
+        let mut goal = goal::GoalState::new("ship".to_string());
+
+        add_goal_turn_tokens(&mut goal, 123);
+
+        assert_eq!(goal.tokens_used, 123);
+    }
+
+    #[test]
+    fn inactive_goal_does_not_accumulate_main_turn_tokens() {
+        let mut goal = goal::GoalState::default();
+
+        add_goal_turn_tokens(&mut goal, 123);
+
+        assert_eq!(goal.tokens_used, 0);
     }
 }
 
