@@ -334,6 +334,8 @@ pub struct UiState {
     pub goal_round: u32,
     /// When the goal was started, for elapsed-time display.
     pub goal_started_at: Option<std::time::Instant>,
+    /// Tokens consumed by the active goal, including model rounds and evaluator calls.
+    pub goal_tokens_used: u64,
     /// Per-turn stats buffered from the most recent `TurnComplete`. The
     /// separator line is NOT rendered immediately so that — if the next
     /// event happens to be `GoalUpdate(active=false)` (the goal just
@@ -453,6 +455,7 @@ impl UiState {
             goal_condition: None,
             goal_round: 0,
             goal_started_at: None,
+            goal_tokens_used: 0,
             pending_separator: None,
         }
     }
@@ -746,6 +749,17 @@ impl UiState {
         if self.active_tool_batches.is_empty() {
             self.phase_started_at = Some(std::time::Instant::now());
         }
+    }
+
+    pub fn on_goal_evaluating(&mut self) {
+        // The bridge keeps the turn open while the /goal evaluator runs between
+        // model rounds. Treat it as live foreground work so the footer and
+        // cancellation path stay active instead of looking idle.
+        if matches!(self.phase, UiPhase::Idle) {
+            self.phase = UiPhase::Streaming;
+        }
+        self.spinner_label = "Evaluating goal".to_string();
+        self.phase_started_at = Some(std::time::Instant::now());
     }
 
     /// Begin a fork dispatch. Stores the per-task descriptors so the UI
@@ -1159,6 +1173,20 @@ mod tests {
         assert_eq!(s.phase, UiPhase::Approval);
         s.on_thinking();
         assert_eq!(s.phase, UiPhase::Approval);
+    }
+
+    #[test]
+    fn goal_evaluating_restores_streaming_from_idle() {
+        // The bridge holds the turn open while the /goal evaluator runs after a
+        // model round. The UI must stay busy so the footer does not look idle.
+        let mut s = UiState::new();
+        s.on_submit();
+        s.on_turn_complete();
+        assert_eq!(s.phase, UiPhase::Idle);
+        s.on_goal_evaluating();
+        assert_eq!(s.phase, UiPhase::Streaming);
+        assert_eq!(s.spinner_label, "Evaluating goal");
+        assert!(s.phase_started_at.is_some());
     }
 
     #[test]

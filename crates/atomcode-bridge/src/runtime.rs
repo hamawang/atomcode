@@ -416,6 +416,7 @@ impl Bridge {
         let prev = self.goal.as_ref().and_then(|g| g.last_eval_reason.clone());
         let summary = summarize_for_goal(&messages, prev.as_deref());
         self.pending_goal = Some((reason, messages));
+        self.emit(CoreEv::PhaseChange(AgentPhase::EvaluatingGoal));
         let cancel = self.goal_cancel.clone();
         let tx = self.goal_eval_tx.clone();
         tokio::spawn(async move {
@@ -445,11 +446,11 @@ impl Bridge {
                     g.active = false;
                     g.last_eval_reason = Some(verdict);
                 }
+                self.finish_turn(reason, messages);
                 if let Some(g) = self.goal.take() {
                     let ev = goal_update_ev(&g);
                     self.emit(ev);
                 }
-                self.finish_turn(reason, messages);
             }
             GoalResult::NotMet { reason: verdict } => {
                 let cond = match self.goal.as_mut() {
@@ -486,11 +487,11 @@ impl Bridge {
                         g.active = false;
                         g.last_eval_reason = Some(format!("evaluator failed: {e}"));
                     }
+                    self.finish_turn(reason, messages);
                     if let Some(g) = self.goal.take() {
                         let ev = goal_update_ev(&g);
                         self.emit(ev);
                     }
-                    self.finish_turn(reason, messages);
                 } else {
                     let cond = self.goal.as_ref().unwrap().condition.clone();
                     if let Some(g) = self.goal.as_mut() {
@@ -1418,8 +1419,11 @@ impl Bridge {
             }
             KEv::Usage(meta) => {
                 self.stats.rounds += 1;
-                self.stats.total_tokens +=
-                    (meta.tokens.prompt + meta.tokens.completion) as usize;
+                let round_tokens = (meta.tokens.prompt + meta.tokens.completion) as usize;
+                self.stats.total_tokens += round_tokens;
+                if let Some(g) = self.goal.as_mut().filter(|g| g.active) {
+                    g.add_tokens(round_tokens as u64);
+                }
                 self.emit(CoreEv::TokenUsage(convert::usage_to_core(&meta.tokens)));
                 self.last_usage = Some(meta);
                 self.emit_context_stats();
@@ -1481,13 +1485,13 @@ impl Bridge {
                                     g.active = false;
                                     g.last_eval_reason = Some(format!("stopped: {why}"));
                                 }
+                                self.finish_turn(reason, messages);
                                 if let Some(g) = self.goal.take() {
                                     self.emit(goal_update_ev(&g));
                                 }
                                 self.emit(CoreEv::Warning(format!(
                                     "goal stopped: {why} — goal not met; run /goal again to continue"
                                 )));
-                                self.finish_turn(reason, messages);
                                 return;
                             }
                             GoalDisposition::EndTurn => {
@@ -1501,10 +1505,11 @@ impl Bridge {
                                     g.active = false;
                                     g.last_eval_reason = Some(format!("ended: {reason:?}"));
                                 }
+                                self.finish_turn(reason, messages);
                                 if let Some(g) = self.goal.take() {
                                     self.emit(goal_update_ev(&g));
                                 }
-                                // fall through to finish_turn below
+                                return;
                             }
                         }
                     }
@@ -1617,6 +1622,7 @@ fn goal_update_ev(g: &GoalState) -> CoreEv {
         active: g.active,
         round: g.round,
         elapsed_secs: g.elapsed_secs(),
+        tokens_used: g.tokens_used,
         condition: g.condition.clone(),
         last_reason: g.last_eval_reason.clone(),
     }
@@ -2537,7 +2543,8 @@ mod cancel_tests {
 
 #[cfg(test)]
 mod goal_disposition_tests {
-    use super::{goal_turn_disposition, GoalDisposition};
+    use super::{goal_turn_disposition, goal_update_ev, CoreEv, GoalDisposition};
+    use atomcode_core::agent::goal::GoalState;
 
     #[test]
     fn goal_disposition_classifies_stop_reasons() {
@@ -2554,6 +2561,18 @@ mod goal_disposition_tests {
         // caps / exhaustion override the reason
         assert!(matches!(goal_turn_disposition(Stopped, Some("round limit"), false), GoalDisposition::StopGoal("round limit")));
         assert!(matches!(goal_turn_disposition(Stopped, None, true), GoalDisposition::StopGoal(_)));
+    }
+
+    #[test]
+    fn goal_update_includes_token_usage() {
+        let mut goal = GoalState::new("finish the requested task".to_string());
+        goal.add_tokens(42);
+
+        let CoreEv::GoalUpdate { tokens_used, .. } = goal_update_ev(&goal) else {
+            panic!("expected GoalUpdate event");
+        };
+
+        assert_eq!(tokens_used, 42);
     }
 }
 

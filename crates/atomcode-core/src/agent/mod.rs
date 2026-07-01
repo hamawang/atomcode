@@ -414,6 +414,7 @@ pub enum AgentEvent {
         active: bool,
         round: u32,
         elapsed_secs: u64,
+        tokens_used: u64,
         condition: String,
         last_reason: Option<String>,
     },
@@ -481,6 +482,7 @@ pub enum AgentPhase {
     Idle,
     Thinking,            // LLM generating text
     CallingTool(String), // Executing a tool (with name)
+    EvaluatingGoal,      // Running the /goal evaluator between rounds
     WaitingApproval,     // Waiting for user to approve
 }
 
@@ -3660,6 +3662,7 @@ impl AgentLoop {
             active,
             round: self.goal.round,
             elapsed_secs: self.goal.elapsed_secs(),
+            tokens_used: self.goal.tokens_used,
             condition: self.goal.condition.clone(),
             last_reason,
         });

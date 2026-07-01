@@ -7465,12 +7465,6 @@ pub(super) fn handle_upgrade_event(
     renderer.flush();
 }
 
-/// Flush a buffered turn-end separator. `as_goal_end=true` is used when the
-/// caller is about to render (or just rendered) a `✓ Goal met` / `⚠ Goal
-/// stopped` banner immediately above; in that case the separator drops the
-/// `↻ goal round N` / `✓ done · N rounds` prefix and shows just the stats —
-/// the verdict banner already told the user what happened, the line below
-/// only needs the cost & duration. No-op when no separator is pending.
 /// Normal (non-goal) turn-end separator label — i18n, and Error-aware
 /// (✗ "stopped" on an errored turn vs the celebratory ✓ "done" otherwise).
 /// Shared by the immediate-render path (no active goal) and the deferred
@@ -7509,22 +7503,37 @@ fn turn_summary_label(
     }
 }
 
-fn flush_pending_separator(state: &mut UiState, renderer: &mut dyn Renderer, as_goal_end: bool) {
+fn goal_total_separator_label(duration: std::time::Duration, tokens_used: u64) -> String {
+    format!(
+        "Goal total · {} · {} tokens",
+        crate::render::fmt_separator_dur(duration),
+        crate::i18n::fmt_tokens(tokens_used as usize),
+    )
+}
+
+fn flush_pending_separator(
+    state: &mut UiState,
+    renderer: &mut dyn Renderer,
+    goal_total: Option<(std::time::Duration, u64)>,
+) {
+    // Goal completion is a multi-turn lifecycle boundary. Do not reuse the
+    // final turn's tool/duration stats here; show goal-level totals instead.
+    if let Some((duration, tokens_used)) = goal_total {
+        state.pending_separator.take();
+        renderer.render(UiLine::TurnSeparator {
+            label: goal_total_separator_label(duration, tokens_used),
+        });
+        renderer.flush();
+        return;
+    }
+
     let Some(ps) = state.pending_separator.take() else { return };
-    let dur = crate::render::fmt_dur(ps.duration);
+    let dur = crate::render::fmt_separator_dur(ps.duration);
     let cached = ps
         .cached_pct
         .map(|p| format!(" · {p}% cached"))
         .unwrap_or_default();
-    let label = if as_goal_end {
-        format!(
-            "{} tools · {} · {} tokens{}",
-            ps.tool_call_count,
-            dur,
-            crate::i18n::fmt_tokens(ps.total_tokens),
-            cached,
-        )
-    } else if ps.was_goal_round {
+    let label = if ps.was_goal_round {
         format!(
             "↻ goal round {} · {} tools · {} · {} tokens{}",
             state.goal_round.max(1),
@@ -7548,6 +7557,27 @@ fn flush_pending_separator(state: &mut UiState, renderer: &mut dyn Renderer, as_
     };
     renderer.render(UiLine::TurnSeparator { label });
     renderer.flush();
+}
+
+#[cfg(test)]
+mod goal_separator_tests {
+    use super::goal_total_separator_label;
+
+    #[test]
+    fn goal_total_separator_uses_goal_totals_and_readable_duration() {
+        assert_eq!(
+            goal_total_separator_label(std::time::Duration::from_secs(7_323), 38_420),
+            "Goal total · 2h 2m 3s · 38.42K tokens"
+        );
+        assert_eq!(
+            goal_total_separator_label(std::time::Duration::from_secs(125), 950),
+            "Goal total · 2m 5s · 950 tokens"
+        );
+        assert_eq!(
+            goal_total_separator_label(std::time::Duration::from_millis(900), 0),
+            "Goal total · 0s · 0 tokens"
+        );
+    }
 }
 
 /// If an approval prompt is still showing when the agent moves on (a tool result arrives,
@@ -7768,8 +7798,7 @@ fn handle_agent_event(
     // this whitelist exists to prevent.
     //
     // `GoalUpdate(active=false)` is intentionally absent here — its
-    // handler renders the banner and then flushes the separator itself
-    // (with a stripped, stats-only label).
+    // handler renders the banner and then flushes the goal-total separator.
     let should_flush_now = matches!(
         &ev,
         AgentEvent::TextDelta(_)
@@ -7785,7 +7814,7 @@ fn handle_agent_event(
             | AgentEvent::Error { .. }
     );
     if should_flush_now {
-        flush_pending_separator(state, renderer, /* as_goal_end */ false);
+        flush_pending_separator(state, renderer, None);
     }
 
     match ev {
@@ -8199,6 +8228,7 @@ fn handle_agent_event(
             redraw_idle_plain(buf, state, ctx, renderer);
         }
         AgentEvent::PhaseChange(AgentPhase::Thinking) => state.on_thinking(),
+        AgentEvent::PhaseChange(AgentPhase::EvaluatingGoal) => state.on_goal_evaluating(),
         AgentEvent::PhaseChange(AgentPhase::CallingTool(name)) => {
             state.on_tool_call_streaming(&display_tool_name(&name));
         }
@@ -8260,7 +8290,7 @@ fn handle_agent_event(
             };
             if state.goal_condition.is_some() {
                 // A /goal is active: DEFER the separator so the next event can
-                // choose its form — a `✓ Goal met` banner ABOVE a stats-only
+                // choose its form — a `✓ Goal met` banner ABOVE a goal-total
                 // line when the goal ends (GoalUpdate active=false), or the
                 // `↻ goal round N` banner mid-goal (flushed by should_flush_now).
                 // `errored` rides along as a defensive fallback.
@@ -8278,7 +8308,7 @@ fn handle_agent_event(
                 // as before the /goal merge — the line lands at the bottom of
                 // the turn that just finished instead of waiting for the next
                 // event. Same i18n + Error-aware label as the deferred path.
-                let dur = crate::render::fmt_dur(duration);
+                let dur = crate::render::fmt_separator_dur(duration);
                 let label = turn_summary_label(
                     state,
                     errored,
@@ -8860,21 +8890,28 @@ fn handle_agent_event(
             // of flickering 0→N→0.
             state.on_tool_batch_started();
         }
-        AgentEvent::GoalUpdate { active, round, condition, last_reason, .. } => {
+        AgentEvent::GoalUpdate {
+            active,
+            round,
+            elapsed_secs,
+            tokens_used,
+            condition,
+            last_reason,
+        } => {
             if active {
                 state.goal_condition = Some(condition);
                 state.goal_round = round;
+                state.goal_tokens_used = tokens_used;
                 if state.goal_started_at.is_none() {
                     state.goal_started_at = Some(std::time::Instant::now());
                 }
             } else {
                 // Goal ended. Render order: banner (CommandOutput, bypasses
-                // markdown) ABOVE a stats-only separator. The user wanted
+                // markdown) ABOVE a goal-total separator. The user wanted
                 // the verdict to read top-down: assistant output → ✓ Goal
                 // met → quiet horizontal line with timing. The earlier
                 // TurnComplete buffered its stats into `pending_separator`
-                // precisely so we could re-render them in this stripped
-                // form here.
+                // so the completion handler owns the final goal total line.
                 if state.goal_condition.is_some() {
                     if let Some(reason) = last_reason.as_deref() {
                         let banner = if reason.contains("cancelled") {
@@ -8894,13 +8931,22 @@ fn handle_agent_event(
                         }
                     }
                 }
+                let duration = if elapsed_secs > 0 {
+                    std::time::Duration::from_secs(elapsed_secs)
+                } else {
+                    state
+                        .goal_started_at
+                        .map(|started| started.elapsed())
+                        .unwrap_or_default()
+                };
+                let tokens = tokens_used.max(state.goal_tokens_used);
                 state.goal_condition = None;
                 state.goal_round = 0;
                 state.goal_started_at = None;
-                // Now flush the buffered separator as a stats-only line —
-                // the verdict above already conveys what happened, the
-                // separator just visually closes the turn.
-                flush_pending_separator(state, renderer, /* as_goal_end */ true);
+                state.goal_tokens_used = 0;
+                // Now close the goal with a total line instead of replaying
+                // the final turn's per-turn separator.
+                flush_pending_separator(state, renderer, Some((duration, tokens)));
             }
         }
         AgentEvent::ToolBatchCompleted {

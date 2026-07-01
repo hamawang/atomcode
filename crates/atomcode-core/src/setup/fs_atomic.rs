@@ -56,7 +56,7 @@ pub fn atomic_write(path: &Path, content: &[u8], mode: u32) -> Result<()> {
     let dir = File::open(parent)
         .with_context(|| format!("atomic_write: open parent dir {}", parent.display()))?;
     #[cfg(windows)]
-    let dir = {
+    let _dir = {
         use std::os::windows::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
             .read(true)

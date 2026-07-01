@@ -546,6 +546,22 @@ pub fn fmt_dur(d: Duration) -> String {
     }
 }
 
+/// Convert a Duration to the readable form used by turn separators:
+/// `23s` / `2m 5s` / `2h 2m 3s`.
+pub fn fmt_separator_dur(d: Duration) -> String {
+    let total = d.as_secs();
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}h {m}m {s}s")
+    } else if m > 0 {
+        format!("{m}m {s}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,6 +590,14 @@ mod tests {
         // hour scale shows all three components
         assert_eq!(fmt_dur(Duration::from_secs(3600)), "1h0m0s");
         assert_eq!(fmt_dur(Duration::from_secs(3661)), "1h1m1s");
+    }
+
+    #[test]
+    fn fmt_separator_dur_uses_readable_units() {
+        assert_eq!(fmt_separator_dur(Duration::from_millis(900)), "0s");
+        assert_eq!(fmt_separator_dur(Duration::from_secs(23)), "23s");
+        assert_eq!(fmt_separator_dur(Duration::from_secs(125)), "2m 5s");
+        assert_eq!(fmt_separator_dur(Duration::from_secs(7_323)), "2h 2m 3s");
     }
 
     fn two_column() -> MenuKind {
