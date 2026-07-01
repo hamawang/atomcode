@@ -68,7 +68,7 @@ where
                 Ok(value) => Ok(value),
                 Err(_) => {
                     let value = s.parse::<f64>().map_err(serde::de::Error::custom)?;
-                    if value < 0.0 || value.is_nan() {
+                    if value < 0.0 || value.is_nan() || value.is_infinite() {
                         return Err(serde::de::Error::custom("negative or NaN value not allowed"));
                     }
                     Ok(value as usize)
