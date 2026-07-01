@@ -412,6 +412,33 @@ body {
   white-space: pre-wrap;
 }
 
+/* Per-assistant-message "copy markdown" button — same family as the
+   per-code-block .copy-button, but positioned at the tail of the reply. */
+.msg-copy-button {
+  margin-top: 6px;
+  align-self: flex-start;
+  opacity: 0.55;
+  transition: opacity 0.15s, background 0.15s;
+  background: var(--app-secondary-background);
+  border: 1px solid var(--app-input-border);
+  border-radius: var(--corner-radius-small);
+  padding: 3px 8px;
+  cursor: pointer;
+  color: var(--app-secondary-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.msg-copy-button:hover {
+  opacity: 1;
+  background: var(--app-ghost-button-hover-background);
+  color: var(--app-primary-foreground);
+}
+
 /* Rate-limit pause card — neutral dark card, deliberately NOT red/amber.
    Signals a temporary provider-side pause; completed work is preserved. */
 .rate-limited-notice {

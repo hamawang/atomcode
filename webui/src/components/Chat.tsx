@@ -10,6 +10,7 @@ import { ModelSelector } from './ModelSelector';
 import { AttachMenu } from './AttachMenu';
 import { FilePicker } from './FilePicker';
 import { PermissionCard } from './PermissionCard';
+import { CopyButton } from './CopyButton';
 import { useT } from '../settings';
 import { upsertToolPart, type ToolRow, type MsgPart } from '../lib/toolRows';
 
@@ -1632,6 +1633,9 @@ export function Chat({ sessionId, onSessionId, cwd, onPermission, onPermissionRe
                       matching the TUI. Consecutive tools share one tool-list. */}
                   {renderAssistantParts(msg.parts)}
                   {streaming && <span class="streaming-cursor" />}
+                  {/* Copy affordance for completed replies with text content.
+                      Hidden while streaming, on error turns, and on empty/tool-only turns. */}
+                  {!streaming && text && <CopyButton text={text} />}
                 </>
               )}
             </div>
