@@ -464,6 +464,81 @@ fn migrate_legacy_lsp_default(cfg: &mut Config) {
     }
 }
 
+/// 容错预处理:扫描 config.toml 文本,对重复的 `[providers.X]` 直接表头,
+/// 保留**最后一次**出现的块,删除前面的整块。
+///
+/// TOML 规范禁止重复定义同一个表,`toml::from_str` 遇到重复的
+/// `[providers.X]` 会直接整体解析失败。调用方在 `Config::load` 失败时
+/// 回退到 `Config::default()` —— 其 `providers` 是空的 HashMap,表现为
+/// "provider 为空"。本函数在解析失败后做文本级去重,让配置仍能加载。
+///
+/// 返回 `(去重后的文本, 被去重的 key 列表)`。若无重复,返回原文本和空列表。
+fn dedup_provider_tables(content: &str) -> (String, Vec<String>) {
+    let lines: Vec<&str> = content.lines().collect();
+
+    // 收集所有"直接表头"行索引(`[xxx]`),排除 `[[array of tables]]`。
+    // 表头行 trim 后以 `[` 开头、以 `]` 结尾;值行(`k = [...]`)不以此开头。
+    let table_header_lines: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| {
+            let t = l.trim();
+            t.starts_with('[') && !t.starts_with("[[") && t.ends_with(']')
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    // 对每个 `[providers.KEY]` 直接表头(路径恰好两段),记录 (key, 块起始, 块结束)。
+    // 块范围 = 从该表头到下一个表头行(不含),或文件末尾。这样重复块连同其
+    // 键值对都会被整体移除;`[providers.foo.sub]` 子表归属到紧邻它的前一个
+    // 直接表头块,会随之一起删除。
+    let mut provider_blocks: Vec<(String, usize, usize)> = Vec::new();
+    for (idx, &hline) in table_header_lines.iter().enumerate() {
+        let trimmed = lines[hline].trim();
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let parts: Vec<&str> = inner.split('.').collect();
+        if parts.len() == 2 && parts[0].trim() == "providers" {
+            let key = parts[1].trim().trim_matches('"').to_string();
+            let end = table_header_lines
+                .get(idx + 1)
+                .copied()
+                .unwrap_or(lines.len());
+            provider_blocks.push((key, hline, end));
+        }
+    }
+
+    // 保留每个 key 的最后一次出现,把前面的块标记为待删除。
+    let mut last_idx: HashMap<String, usize> = HashMap::new();
+    for (i, (key, _, _)) in provider_blocks.iter().enumerate() {
+        last_idx.insert(key.clone(), i);
+    }
+    let mut removed_keys: Vec<String> = Vec::new();
+    let mut skip_lines: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for (i, (key, start, end)) in provider_blocks.iter().enumerate() {
+        if last_idx[key] != i {
+            for l in *start..*end {
+                skip_lines.insert(l);
+            }
+            if !removed_keys.iter().any(|k| k == key) {
+                removed_keys.push(key.clone());
+            }
+        }
+    }
+
+    if skip_lines.is_empty() {
+        return (content.to_string(), Vec::new());
+    }
+
+    let mut result = String::with_capacity(content.len());
+    for (i, line) in lines.iter().enumerate() {
+        if !skip_lines.contains(&i) {
+            result.push_str(line);
+            result.push('\n');
+        }
+    }
+    (result, removed_keys)
+}
+
 fn default_true() -> bool {
     true
 }
@@ -671,10 +746,37 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read config: {}", path.display()))?;
-        let mut config: Config = toml::from_str(&content)
-            .with_context(|| format!("Failed to parse config: {}", path.display()))?;
-        migrate_legacy_lsp_default(&mut config);
-        Ok(config)
+        match toml::from_str::<Config>(&content) {
+            Ok(mut config) => {
+                migrate_legacy_lsp_default(&mut config);
+                Ok(config)
+            }
+            Err(first_err) => {
+                // 容错:重复的 `[providers.X]` 表会让 toml 整体解析失败,
+                // 调用方回退到 Config::default() 导致 providers 为空。
+                // 文本级去重(保留最后一次定义)后重试一次。
+                let (deduped, removed) = dedup_provider_tables(&content);
+                if removed.is_empty() {
+                    return Err(first_err).with_context(|| {
+                        format!("Failed to parse config: {}", path.display())
+                    });
+                }
+                let mut config: Config = toml::from_str(&deduped).with_context(|| {
+                    format!(
+                        "Failed to parse config (after dedup {:?}): {}",
+                        removed,
+                        path.display()
+                    )
+                })?;
+                eprintln!(
+                    "Warning: duplicate provider key(s) {:?} in {}; kept the last definition",
+                    removed,
+                    path.display()
+                );
+                migrate_legacy_lsp_default(&mut config);
+                Ok(config)
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -963,6 +1065,88 @@ mod tests {
             Some("http://localhost:11434")
         );
         assert!(config.providers["ollama"].api_key.is_none());
+    }
+
+    #[test]
+    fn load_recovers_from_duplicate_provider_key() {
+        // 回归:重复的 `[providers.foo]` 表头会让 toml 整体解析失败,
+        // 调用方回退到 Config::default() 导致 providers 为空。
+        // Config::load 现在文本级去重(保留最后一次定义)后重试。
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let dup_toml = r#"
+            default_provider = "foo"
+
+            [providers.foo]
+            type = "openai"
+            model = "gpt-4o"
+            api_key = "sk-first"
+
+            [providers.foo]
+            type = "claude"
+            model = "claude-3"
+            api_key = "sk-second"
+
+            [providers.bar]
+            type = "ollama"
+            model = "llama3"
+        "#;
+        std::fs::write(tmp.path(), dup_toml).unwrap();
+
+        let config = Config::load(tmp.path()).expect("should recover from dup key");
+        assert_eq!(config.default_provider, "foo");
+        // foo deduped to last block (claude); bar untouched → 2 providers total
+        assert_eq!(config.providers.len(), 2);
+        assert_eq!(config.providers["foo"].provider_type, "claude");
+        assert_eq!(config.providers["foo"].model, "claude-3");
+        assert_eq!(
+            config.providers["foo"].api_key.as_deref(),
+            Some("sk-second")
+        );
+        assert_eq!(config.providers["bar"].provider_type, "ollama");
+        assert_eq!(config.providers["bar"].model, "llama3");
+    }
+
+    #[test]
+    fn dedup_provider_tables_keeps_last_and_reports_removed() {
+        let content = r#"default_provider = "foo"
+
+[providers.foo]
+type = "openai"
+model = "gpt-4o"
+
+[providers.bar]
+type = "ollama"
+model = "llama3"
+
+[providers.foo]
+type = "claude"
+model = "claude-3"
+"#;
+        let (deduped, removed) = dedup_provider_tables(content);
+        assert_eq!(removed, vec!["foo".to_string()]);
+        // Only one `[providers.foo]` remains, pointing at the last block.
+        let count = deduped.matches("[providers.foo]").count();
+        assert_eq!(count, 1);
+        // bar untouched.
+        assert!(deduped.contains("[providers.bar]"));
+        // The kept foo is the claude one.
+        let parsed: Config = toml::from_str(&deduped).unwrap();
+        assert_eq!(parsed.providers["foo"].provider_type, "claude");
+        assert_eq!(parsed.providers["foo"].model, "claude-3");
+        assert_eq!(parsed.providers["bar"].provider_type, "ollama");
+    }
+
+    #[test]
+    fn dedup_provider_tables_noop_when_no_duplicates() {
+        let content = r#"default_provider = "foo"
+
+[providers.foo]
+type = "openai"
+model = "gpt-4o"
+"#;
+        let (deduped, removed) = dedup_provider_tables(content);
+        assert!(removed.is_empty());
+        assert_eq!(deduped, content);
     }
 
     #[test]
