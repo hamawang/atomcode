@@ -932,7 +932,15 @@ async fn run() -> Result<i32> {
     // First-run notice: only show when telemetry would be active.
     if resolved.state.is_enabled() {
         if let Ok(true) = notice::should_show_and_mark(&resolved.atomcode_dir) {
-            eprintln!("{}", notice::NOTICE_TEXT);
+            // PlainRenderer 模式：跳过 stderr 输出，避免污染启动画面。
+            // 标记文件已创建，后续运行不会再触发通知。
+            if std::env::var("ATOMCODE_PLAIN")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .is_none()
+            {
+                eprintln!("{}", notice::NOTICE_TEXT);
+            }
         }
     }
 
