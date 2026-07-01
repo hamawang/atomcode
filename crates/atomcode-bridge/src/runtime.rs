@@ -1513,7 +1513,7 @@ impl Bridge {
                             }
                         }
                     }
-                    unreachable!("all GoalDisposition arms return");
+                    self.finish_turn(reason, messages);
                 } else if let Some(nth) = self.pending_undo.take() {
                     self.do_undo(snapshot.messages, nth).await;
                 } else {
@@ -2543,8 +2543,15 @@ mod cancel_tests {
 
 #[cfg(test)]
 mod goal_disposition_tests {
-    use super::{goal_turn_disposition, goal_update_ev, CoreEv, GoalDisposition};
+    use super::{
+        goal_turn_disposition, goal_update_ev, Bridge, CoreEv, GoalDisposition, PrepareOptions,
+        SessionMode, TurnStats,
+    };
     use atomcode_core::agent::goal::GoalState;
+    use atomcode_coding::{prepare, CodingAgentConfig};
+    use atomcode_kernel::event::{AgentEvent as KEv, StopReason};
+    use atomcode_kernel::message::SessionSnapshot;
+    use tokio::sync::mpsc;
 
     #[test]
     fn goal_disposition_classifies_stop_reasons() {
@@ -2573,6 +2580,67 @@ mod goal_disposition_tests {
         };
 
         assert_eq!(tokens_used, 42);
+    }
+
+    #[tokio::test]
+    async fn snapshot_pending_finish_without_active_goal_completes_turn() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let coding_cfg = CodingAgentConfig::new(
+            "sk-test",
+            "https://example.invalid/v1",
+            "model",
+            temp.path().to_str().expect("utf8 temp path"),
+        );
+        let opts_template = PrepareOptions {
+            session: SessionMode::Disabled,
+            skill_dirs: Some(vec![]),
+            mcp: false,
+            memory: false,
+            web: false,
+            review: false,
+        };
+        let parts = prepare(&coding_cfg, opts_template.clone())
+            .await
+            .expect("prepare disabled test parts");
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let (goal_eval_tx, _goal_eval_rx) = mpsc::unbounded_channel();
+        let mut bridge = Bridge {
+            coding_cfg,
+            opts_template,
+            plugin_cc_hooks: vec![],
+            parts,
+            handle: Bridge::noop_handle(),
+            ev_tx,
+            bridge_session: "test-session".to_string(),
+            pending_approval: None,
+            live_tools: Default::default(),
+            stats: TurnStats::default(),
+            last_usage: None,
+            turn_running: true,
+            pending_finish: Some(StopReason::Stopped),
+            pending_sync: false,
+            pending_plan_note: None,
+            pending_undo: None,
+            background_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pending_local_shell: vec![],
+            local_shell_seq: 0,
+            dangerously_skip_permissions: false,
+            degraded: false,
+            goal: None,
+            goal_provider: None,
+            goal_cancel: tokio_util::sync::CancellationToken::new(),
+            pending_goal: None,
+            goal_eval_tx,
+        };
+
+        bridge
+            .on_kernel_event(KEv::Snapshot { snapshot: SessionSnapshot::new(vec![]) })
+            .await;
+
+        assert!(bridge.pending_finish.is_none());
+        assert!(!bridge.turn_running);
+        assert!(matches!(ev_rx.recv().await, Some(CoreEv::TurnComplete { .. })));
+        assert!(matches!(ev_rx.recv().await, Some(CoreEv::PhaseChange(atomcode_core::agent::AgentPhase::Idle))));
     }
 }
 
