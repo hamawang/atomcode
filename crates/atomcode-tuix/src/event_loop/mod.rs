@@ -5886,23 +5886,57 @@ fn handle_idle_key(
         }
     }
 
-    // Tab toggles Plan/Build mode when no completion menu is visible —
-    // there is nothing to complete, so the key is repurposed for mode
-    // switching instead.
+    // Tab toggles Plan/Build mode selector when no completion menu is visible.
+    // First Tab → opens selector (with visual hints), arrows navigate,
+    // Enter confirms, Esc cancels.
     if code == KeyCode::Tab && menu_items.is_none() {
-        app.state.agent_mode = app.state.agent_mode.toggle();
-        let is_plan = matches!(app.state.agent_mode, crate::state::AgentMode::Plan);
-        ctx.agent
-            .cmd_tx
-            .send(AgentCommand::SetPlanMode(is_plan))
-            .ok();
-        renderer.render(UiLine::CommandOutput(format!(
-            "  Switched to {} mode.\n",
-            app.state.agent_mode.label()
-        )));
-        renderer.flush();
-        redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
-        return Ok(());
+        if app.state.mode_selector_open {
+            // Tab while open → toggle selection
+            app.state.pending_mode = app.state.pending_mode.toggle();
+            redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+            return Ok(());
+        } else if app.buf.text.is_empty() {
+            // First Tab → open selector
+            app.state.mode_selector_open = true;
+            app.state.pending_mode = app.state.agent_mode;
+            redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+            return Ok(());
+        }
+    }
+
+    // Left/Right arrows navigate the mode selector when open
+    if app.state.mode_selector_open {
+        match code {
+            KeyCode::Left | KeyCode::Right if menu_items.is_none() => {
+                app.state.pending_mode = app.state.pending_mode.toggle();
+                redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                return Ok(());
+            }
+            KeyCode::Enter if app.buf.text.is_empty() => {
+                // Enter confirms the selection
+                let is_plan = matches!(app.state.pending_mode, crate::state::AgentMode::Plan);
+                app.state.agent_mode = app.state.pending_mode;
+                app.state.mode_selector_open = false;
+                ctx.agent
+                    .cmd_tx
+                    .send(AgentCommand::SetPlanMode(is_plan))
+                    .ok();
+                renderer.render(UiLine::CommandOutput(format!(
+                    "  Switched to {} mode.\n",
+                    app.state.agent_mode.label()
+                )));
+                renderer.flush();
+                redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                return Ok(());
+            }
+            KeyCode::Esc => {
+                // Esc cancels, reverts to previous mode
+                app.state.mode_selector_open = false;
+                redraw_idle_plain(&app.buf, &app.state, ctx, renderer);
+                return Ok(());
+            }
+            _ => {}
+        }
     }
 
     if code == KeyCode::Esc
@@ -6727,6 +6761,10 @@ fn streaming_executable_slash(line: &str) -> Option<(String, String)> {
         return Some(("bg".to_string(), String::new()));
     }
     if matches!(cmd.to_ascii_lowercase().as_str(), "quit" | "exit") && arg.trim().is_empty() {
+        return Some((cmd.to_ascii_lowercase(), String::new()));
+    }
+    // Allow /plan and /build during streaming for mode switching
+    if matches!(cmd.to_ascii_lowercase().as_str(), "plan" | "build") && arg.trim().is_empty() {
         return Some((cmd.to_ascii_lowercase(), String::new()));
     }
     if cmd.eq_ignore_ascii_case("goal") {
@@ -9558,14 +9596,24 @@ pub(crate) fn build_status(state: &UiState, ctx: &LoopCtx) -> crate::render::Sta
     } else {
         ctx.model_name.clone()
     };
-    // Mode indicator: only rendered when the user has explicitly
-    // switched away from the default Build mode. Plan disables file
-    // edits + shell, so making it prominent in the status line guards
-    // against the user being confused why the agent refuses to write
-    // files. Default Build = None, no visual noise.
+    // Mode indicator: always visible when anything other than default Build.
+    // Plan mode shows ◀PLAN▶ to hint at arrow-key / Tab switching.
+    // Build mode shows [Build] as a subtle indicator.
     let mode_indicator = match state.agent_mode {
-        crate::state::AgentMode::Plan => Some("PLAN".to_string()),
-        crate::state::AgentMode::Build => None,
+        crate::state::AgentMode::Plan => {
+            if state.mode_selector_open {
+                Some("◀ PLAN ▶ (Tab/←→ 切换 · Enter 确认)".to_string())
+            } else {
+                Some("◀PLAN▶".to_string())
+            }
+        }
+        crate::state::AgentMode::Build => {
+            if state.mode_selector_open {
+                Some("◀ [Build] [Plan] ▶ (Tab/←→ 切换 · Enter 确认)".to_string())
+            } else {
+                None
+            }
+        }
     };
     // Bypass indicator: right-aligned warning badge when
     // --dangerously-skip-permissions / -y is active. Placed on the

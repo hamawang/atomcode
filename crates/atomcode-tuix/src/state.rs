@@ -142,6 +142,11 @@ pub struct QueuedMessage {
 pub struct UiState {
     pub phase: UiPhase,
     pub agent_mode: AgentMode,
+    /// Mode selector open: the user is choosing between Build and Plan
+    /// with Tab/←→ keys. Enter confirms the selection.
+    pub mode_selector_open: bool,
+    /// The mode currently highlighted in the selector (not yet confirmed).
+    pub pending_mode: AgentMode,
     pub spinner_label: String,
     pub spinner_frame: usize,
     /// A compaction's slow LLM summary is currently running — the footer
@@ -409,6 +414,8 @@ impl UiState {
         Self {
             phase: UiPhase::Idle,
             agent_mode: AgentMode::default(),
+            mode_selector_open: false,
+            pending_mode: AgentMode::default(),
             spinner_label: String::new(),
             spinner_frame: 0,
             compacting: false,
