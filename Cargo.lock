@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-capabilities"
-version = "0.0.0"
+version = "4.25.7"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-coding"
-version = "0.0.0"
+version = "4.25.7"
 dependencies = [
  "async-trait",
  "atomcode-capabilities",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "atomcode-review"
-version = "0.0.0"
+version = "4.25.7"
 dependencies = [
  "async-trait",
  "atomcode-capabilities",
