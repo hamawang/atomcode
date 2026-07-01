@@ -400,13 +400,15 @@ impl SkillRegistry {
     ///
     /// Load order (later entries overwrite earlier ones — higher priority wins):
     ///
-    /// Global (home dir or ATOMCODE_HOME):
-    ///   1. `{home}/.claude/commands/*.md`          legacy flat, Claude Code compat
-    ///   2. `{home}/.atomcode/commands/*.md`         legacy flat, atomcode native
-    ///   3. `{home}/.agents/commands/*.md`           legacy flat, agents compat
-    ///   4. `{home}/.claude/skills/*/SKILL.md`       directory-style, Claude Code compat
-    ///   5. `{home}/.agents/skills/*/SKILL.md`       directory-style, agents compat
-    ///   6. `{home}/.atomcode/skills/*/SKILL.md`     directory-style, atomcode native
+    /// System home (OS home directory, always):
+    ///   1. `$HOME/.claude/commands/*.md`           legacy flat, Claude Code compat
+    ///   2. `$HOME/.agents/commands/*.md`            legacy flat, agents compat
+    ///   3. `$HOME/.claude/skills/*/SKILL.md`        directory-style, Claude Code compat
+    ///   4. `$HOME/.agents/skills/*/SKILL.md`        directory-style, agents compat
+    ///
+    /// AtomCode config dir (ATOMCODE_HOME env var, or ~/.atomcode):
+    ///   5. `{config}/commands/*.md`                 legacy flat, atomcode native
+    ///   6. `{config}/skills/*/SKILL.md`             directory-style, atomcode native
     ///
     /// Project (working dir):
     ///   7. `.claude/commands/*.md`
@@ -419,13 +421,11 @@ impl SkillRegistry {
     /// Same-name skill from a `skills/` directory beats one from `commands/`
     /// at the same level because it is loaded after.
     ///
-    /// Note: If ATOMCODE_HOME env var is set, it overrides the default home directory
-    /// for atomcode-specific paths (.atomcode/commands and .atomcode/skills).
-    /// Claude Code compat paths (.claude/*) always use the system home directory.
-    /// Reload skills. Returns a list of "skipped" diagnostics (one per
-    /// rejected skill on disk). Callers in interactive contexts (TUI) can
-    /// surface these gated behind verbose mode; non-interactive callers
-    /// (agent bootstrap, /cd) drop them.
+    /// Note: `.agents/*` paths (AgentSkills compat) are loaded from the system
+    /// home directory and the project directory only — NOT from the AtomCode
+    /// config dir.  This keeps the `.agents` namespace aligned with the
+    /// AgentSkills spec which places it relative to `$HOME` and the project
+    /// root.
     pub fn reload(&mut self, working_dir: &Path) -> Vec<String> {
         self.skills.clear();
         let mut warnings: Vec<String> = Vec::new();
@@ -447,17 +447,17 @@ impl SkillRegistry {
         // Claude Code's `<plugin>:<skill>` convention (`superpowers:foo`).
         const LOOSE_NS: Option<&str> = Some("skills");
 
-        // Load Claude Code compat paths from system home (always)
+        // Load system home paths (Claude Code compat + AgentSkills)
         if let Some(ref home) = system_home {
             self.load_flat_commands(&home.join(".claude").join("commands"), LOOSE_NS, &mut warnings);
             self.load_flat_commands(&home.join(".agents").join("commands"), LOOSE_NS, &mut warnings);
             self.load_skills_dir(&home.join(".claude").join("skills"), LOOSE_NS, &mut warnings);
+            self.load_skills_dir(&home.join(".agents").join("skills"), LOOSE_NS, &mut warnings);
         }
 
-        // Load atomcode native paths from the unified config dir.
+        // Load atomcode native paths from the unified config dir (no .agents —
+        // those are loaded from system home and project dir only).
         self.load_flat_commands(&atomcode_config_dir.join("commands"), LOOSE_NS, &mut warnings);
-        self.load_flat_commands(&atomcode_config_dir.join(".agents").join("commands"), LOOSE_NS, &mut warnings);
-        self.load_skills_dir(&atomcode_config_dir.join(".agents").join("skills"), LOOSE_NS, &mut warnings);
         self.load_skills_dir(&atomcode_config_dir.join("skills"), LOOSE_NS, &mut warnings);
 
         // Project-level skills (always from working dir)
@@ -1011,6 +1011,9 @@ mod tests {
     fn reload_picks_up_agents_skills_from_home_and_project() {
         let home = tempfile::tempdir().unwrap();
         std::env::set_var("ATOMCODE_HOME", home.path());
+        // Override HOME so real_home_dir() returns the temp dir — this
+        // makes the system-home if-let block load from our test fixture.
+        std::env::set_var("HOME", home.path());
 
         let home_skill_dir = home.path().join(".agents/skills/home-skill");
         std::fs::create_dir_all(&home_skill_dir).unwrap();
@@ -1038,6 +1041,7 @@ mod tests {
             "expected project .agents skill"
         );
 
+        std::env::remove_var("HOME");
         std::env::remove_var("ATOMCODE_HOME");
     }
 
@@ -1046,6 +1050,8 @@ mod tests {
     fn reload_picks_up_agents_commands_from_home_and_project() {
         let home = tempfile::tempdir().unwrap();
         std::env::set_var("ATOMCODE_HOME", home.path());
+        // Override HOME so real_home_dir() returns the temp dir.
+        std::env::set_var("HOME", home.path());
 
         let home_cmd_dir = home.path().join(".agents/commands");
         std::fs::create_dir_all(&home_cmd_dir).unwrap();
@@ -1073,6 +1079,7 @@ mod tests {
             "expected project .agents command"
         );
 
+        std::env::remove_var("HOME");
         std::env::remove_var("ATOMCODE_HOME");
     }
 
