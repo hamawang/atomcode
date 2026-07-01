@@ -490,8 +490,11 @@ fn dedup_provider_tables(content: &str) -> (String, Vec<String>) {
 
     // 对每个 `[providers.KEY]` 直接表头(路径恰好两段),记录 (key, 块起始, 块结束)。
     // 块范围 = 从该表头到下一个表头行(不含),或文件末尾。这样重复块连同其
-    // 键值对都会被整体移除;`[providers.foo.sub]` 子表归属到紧邻它的前一个
-    // 直接表头块,会随之一起删除。
+    // 键值对都会被整体移除。`[providers.foo.sub]` 子表自身是一个表头行
+    // (路径三段,不满足 len==2,不作为 provider 块起点),会作为块边界
+    // 保留在去重后的文本中;它在 TOML 解析时会被合并到保留的
+    // `[providers.foo]` 表下,但由于 ProviderConfig 未启用
+    // deny_unknown_fields,未知子表键会被静默忽略。
     let mut provider_blocks: Vec<(String, usize, usize)> = Vec::new();
     for (idx, &hline) in table_header_lines.iter().enumerate() {
         let trimmed = strip_toml_line_comment(lines[hline].trim());
@@ -1246,6 +1249,39 @@ model = "claude-3"
         assert_eq!(unquote_toml_key("'foo\""), "'foo\"");
         // 空字符串安全。
         assert_eq!(unquote_toml_key(""), "");
+    }
+
+    #[test]
+    fn dedup_provider_tables_subtable_header_is_kept_as_block_boundary() {
+        // 实证:`[providers.foo.sub]` 路径三段,不满足 parts.len()==2,
+        // 不会作为 provider 块起点;但它仍是表头行,会作为前一个
+        // `[providers.foo]` 块的 end 边界,因此保留在去重后的文本中
+        // (skip_lines 只覆盖被删块的 start..end,end 不含)。
+        let content = r#"default_provider = "foo"
+
+[providers.foo]
+type = "openai"
+model = "gpt-4o"
+
+[providers.foo.sub]
+extra = "ignored-by-ProviderConfig"
+
+[providers.foo]
+type = "claude"
+model = "claude-3"
+"#;
+        let (deduped, removed) = dedup_provider_tables(content);
+        assert_eq!(removed, vec!["foo".to_string()]);
+        // 子表头行被保留(它是块边界,不在删除范围内)。
+        assert!(
+            deduped.contains("[providers.foo.sub]"),
+            "subtable header should be kept as block boundary, got:\n{}",
+            deduped
+        );
+        // 子表会被 TOML 合并到保留的 [providers.foo] 下;ProviderConfig
+        // 未启用 deny_unknown_fields,未知键 `extra` 被静默忽略。
+        let parsed: Config = toml::from_str(&deduped).expect("should parse");
+        assert_eq!(parsed.providers["foo"].provider_type, "claude");
     }
 
     #[test]
