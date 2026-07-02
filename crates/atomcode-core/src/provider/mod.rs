@@ -838,6 +838,9 @@ mod tests {
         assert!(!model_name_suggests_vision("Qwen/Qwen3.6-35B-A3B"));
         assert!(!model_name_suggests_vision("gpt-4-turbo")); // text-only base
         assert!(!model_name_suggests_vision("kimi-k2-thinking"));
+        // Kimi K2.7 code models are text-only, NOT vision-capable.
+        assert!(!model_name_suggests_vision("kimi-k2.7-code"));
+        assert!(!model_name_suggests_vision("kimi-k2.7-code-highspeed"));
         assert!(!model_name_suggests_vision("o1-preview")); // not a vision tag
         assert!(!model_name_suggests_vision(""));
     }
