@@ -456,7 +456,7 @@ body {
   padding: 3px 8px;
   cursor: pointer;
   color: var(--app-secondary-foreground);
-  display: inline-flex;
+  display: flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
